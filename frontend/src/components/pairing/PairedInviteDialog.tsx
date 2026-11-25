@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from '@/i18n'
-import { IS_ANDROID, IS_PAIRING_CAPABLE, IS_WEB } from '@/lib/platform'
+import { IS_ANDROID, IS_PAIRING_CAPABLE, IS_TAURI, IS_WEB } from '@/lib/platform'
 import { formatReceiveSavePath } from '@/lib/receive-save-path'
 import { supportsWebSaveLocationPicker } from '@/lib/platform-api'
 import { formatFileSize } from '@/lib/utils'
@@ -58,8 +58,9 @@ export function PairedInviteDialog() {
 
 		setInvite(null)
 		notifyInviteResponse(current.remote_endpoint_id, true)
-		if (location.pathname !== '/') {
-			navigate('/')
+		const targetRoute = IS_TAURI ? '/transfer' : '/'
+		if (location.pathname !== targetRoute) {
+			navigate(targetRoute)
 		}
 		try {
 			await acceptPairedInvite(current)

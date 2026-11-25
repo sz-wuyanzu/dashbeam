@@ -296,6 +296,22 @@ function invokeWebStub<T>(cmd: string, args?: Record<string, unknown>): T {
 		case 'set_tray_labels':
 		case 'show_system_notification':
 			return undefined as unknown as T
+		case 'mail_watcher_list_accounts':
+		case 'mail_watcher_list_statuses':
+			return [] as unknown as T
+		case 'mail_watcher_get_rules':
+			return {
+				senderAllowlist: [],
+				customRegexes: [],
+				enableBuiltinFallback: true,
+			} as unknown as T
+		case 'mail_watcher_upsert_account':
+		case 'mail_watcher_delete_account':
+		case 'mail_watcher_set_enabled':
+		case 'mail_watcher_test_account':
+		case 'mail_watcher_save_rules':
+		case 'mail_watcher_test_sandbox':
+			throw new WebPreviewError(cmd)
 		default:
 			console.warn(`[web] unhandled invoke: ${cmd}`)
 			throw new WebPreviewError()

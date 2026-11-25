@@ -14,6 +14,8 @@ mod commands;
 mod features;
 mod history;
 mod logging;
+#[cfg(desktop)]
+mod mail_watcher;
 mod platform;
 #[cfg(target_os = "android")]
 mod presence_service;
@@ -235,6 +237,24 @@ pub fn run() {
             request_nearby_pair,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             respond_nearby_invite,
+            #[cfg(desktop)]
+            mail_watcher_list_accounts,
+            #[cfg(desktop)]
+            mail_watcher_upsert_account,
+            #[cfg(desktop)]
+            mail_watcher_delete_account,
+            #[cfg(desktop)]
+            mail_watcher_set_enabled,
+            #[cfg(desktop)]
+            mail_watcher_test_account,
+            #[cfg(desktop)]
+            mail_watcher_get_rules,
+            #[cfg(desktop)]
+            mail_watcher_save_rules,
+            #[cfg(desktop)]
+            mail_watcher_test_sandbox,
+            #[cfg(desktop)]
+            mail_watcher_list_statuses,
         ])
         .setup(|app| {
             init_logging(app.handle());
@@ -300,6 +320,19 @@ pub fn run() {
                             }
                         }
                     }
+                });
+            }
+            #[cfg(desktop)]
+            {
+                let watcher_data_dir = app
+                    .path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| engine::storage::temp_dir());
+                let watcher = Arc::new(mail_watcher::MailWatcherManager::new(&watcher_data_dir));
+                app.manage(watcher.clone());
+                let watcher_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    watcher.start_enabled_accounts(watcher_handle).await;
                 });
             }
             #[cfg(desktop)]
@@ -398,6 +431,13 @@ pub fn run() {
                                 tracing::warn!(%error, "node shutdown error");
                             }
                         }
+                    });
+                }
+                #[cfg(desktop)]
+                if let Some(watcher) = app.try_state::<Arc<mail_watcher::MailWatcherManager>>() {
+                    let watcher = watcher.inner().clone();
+                    tauri::async_runtime::block_on(async move {
+                        watcher.shutdown().await;
                     });
                 }
             }

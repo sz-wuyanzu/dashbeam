@@ -1,3 +1,4 @@
+import { IS_DESKTOP } from '@/lib/platform'
 import { useTranslation } from '../../../i18n'
 import { useAppSettingStore } from '../../../store/app-setting'
 import {
@@ -13,6 +14,12 @@ export function Notifications() {
 	const { t } = useTranslation()
 	const enabled = useAppSettingStore((state) => state.enableNotifications)
 	const setEnabled = useAppSettingStore((state) => state.setEnableNotifications)
+	const otpNotify = useAppSettingStore(
+		(state) => state.otpShowSystemNotification
+	)
+	const setOtpNotify = useAppSettingStore(
+		(state) => state.setOtpShowSystemNotification
+	)
 
 	return (
 		<Frame>
@@ -29,6 +36,21 @@ export function Notifications() {
 					</div>
 					<Switch checked={enabled} onCheckedChange={setEnabled} />
 				</div>
+				{IS_DESKTOP ? (
+					<div className="flex items-center justify-between border-t border-border pt-4">
+						<div className="flex-1">
+							<FrameTitle>{t('settings.general.notifications.otpLabel')}</FrameTitle>
+							<FrameDescription>
+								{t('settings.general.notifications.otpDescription')}
+							</FrameDescription>
+						</div>
+						<Switch
+							checked={enabled && otpNotify}
+							disabled={!enabled}
+							onCheckedChange={setOtpNotify}
+						/>
+					</div>
+				) : null}
 			</FramePanel>
 		</Frame>
 	)

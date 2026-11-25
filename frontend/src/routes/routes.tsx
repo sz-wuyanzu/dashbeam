@@ -1,10 +1,13 @@
 import { createBrowserRouter, Navigate } from 'react-router-dom'
 import { RootLayout } from '@/components/layouts/RootLayout'
+import { IS_DESKTOP, IS_TAURI } from '@/lib/platform'
 import { getRouterBasename } from '@/lib/router-basename'
 import { SettingLayout } from '../components/layouts/SettingLayout'
 import { IndexPage } from '.'
 import { HistoryPage } from './history'
 import { NotFoundPage } from './notfound'
+import { OtpPage } from './otp'
+import { OverviewPage } from './overview'
 import { SettingsPage } from './settings'
 import { SettingDevicesPage } from './settings.devices'
 import { SettingGeneralPage } from './settings.general'
@@ -23,12 +26,24 @@ export const routers = createBrowserRouter(
 			children: [
 				{
 					index: true,
+					Component: IS_TAURI ? OverviewPage : IndexPage,
+				},
+				{
+					path: '/transfer',
 					Component: IndexPage,
 				},
 				{
 					path: '/receive',
 					Component: IndexPage,
 				},
+				...(IS_DESKTOP
+					? [
+							{
+								path: '/otp',
+								Component: OtpPage,
+							},
+						]
+					: []),
 				{
 					path: '/history',
 					Component: HistoryPage,

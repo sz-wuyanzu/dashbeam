@@ -3,7 +3,6 @@ import {
 	CoffeeIcon,
 	GithubIcon,
 	GlobeIcon,
-	History as HistoryIcon,
 	MonitorSmartphone,
 	SettingsIcon,
 } from 'lucide-react'
@@ -85,33 +84,7 @@ export function AppFooter() {
 				))}
 			</div>
 			<div className="flex flex-1 items-center justify-end gap-2">
-				{/* Not gated on IS_PAIRING_CAPABLE: same set today, different meaning. */}
-				{IS_TAURI ? (
-					isSharing ? (
-						<span
-							aria-disabled
-							className={cn(
-								buttonVariants({ variant: 'outline', size: 'sm' }),
-								'pointer-events-none opacity-64 text-xs sm:text-sm'
-							)}
-						>
-							<HistoryIcon />
-							{t('common:history.title')}
-						</span>
-					) : (
-						<Link
-							to="/history"
-							className={cn(
-								buttonVariants({ variant: 'outline', size: 'sm' }),
-								'text-xs sm:text-sm'
-							)}
-						>
-							<HistoryIcon />
-							{t('common:history.title')}
-						</Link>
-					)
-				) : null}
-				{IS_PAIRING_CAPABLE ? (
+				{!IS_TAURI && IS_PAIRING_CAPABLE ? (
 					isSharing ? (
 						<span
 							aria-disabled
@@ -143,33 +116,35 @@ export function AppFooter() {
 					)
 				) : null}
 				{showRelayStatus ? <RelayStatusButton /> : null}
-				{isSharing ? (
-					<button
-						type="button"
-						disabled
-						aria-label={t('settings.title')}
-						className={cn(
-							buttonVariants({
+				{!IS_TAURI ? (
+					isSharing ? (
+						<button
+							type="button"
+							disabled
+							aria-label={t('settings.title')}
+							className={cn(
+								buttonVariants({
+									size: 'icon-sm',
+									variant: 'outline',
+								}),
+								'pointer-events-none opacity-64'
+							)}
+						>
+							<SettingsIcon />
+						</button>
+					) : (
+						<Link
+							to="/settings"
+							className={buttonVariants({
 								size: 'icon-sm',
 								variant: 'outline',
-							}),
-							'pointer-events-none opacity-64'
-						)}
-					>
-						<SettingsIcon />
-					</button>
-				) : (
-					<Link
-						to="/settings"
-						className={buttonVariants({
-							size: 'icon-sm',
-							variant: 'outline',
-						})}
-						aria-label={t('settings.title')}
-					>
-						<SettingsIcon />
-					</Link>
-				)}
+							})}
+							aria-label={t('settings.title')}
+						>
+							<SettingsIcon />
+						</Link>
+					)
+				) : null}
 			</div>
 		</div>
 	)

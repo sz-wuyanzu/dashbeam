@@ -8,7 +8,7 @@ export function ShareActionCard({
 	selectedPath,
 	isLoading,
 	onStartSharing,
-}: ShareActionProps & { onStartSharing: () => Promise<void> }) {
+}: ShareActionProps & { onStartSharing: () => Promise<unknown> }) {
 	const { t } = useTranslation()
 	if (!selectedPaths.length && !selectedPath) return null
 

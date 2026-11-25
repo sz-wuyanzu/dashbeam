@@ -52,6 +52,11 @@ export type AppSettingsState = {
 	 * Existing rows are left alone — disabling is not clearing.
 	 */
 	enableTransferHistory: boolean
+	/**
+	 * Whether extracted OTP codes also trigger an OS desktop notification with
+	 * plaintext code when the window is in the background.
+	 */
+	otpShowSystemNotification: boolean
 }
 
 export type AppSettingsActions = {
@@ -76,6 +81,7 @@ export type AppSettingsActions = {
 	setDiscoverability: (value: 'everyone' | 'paired-only' | 'off') => void
 	setAutostartInitialized: (value: boolean) => void
 	setEnableTransferHistory: (value: boolean) => void
+	setOtpShowSystemNotification: (value: boolean) => void
 }
 
 export type AppSettings = AppSettingsState & AppSettingsActions
@@ -152,6 +158,8 @@ export const useAppSettingStore = create<AppSettings>()(
 				set({ autostartInitialized: value }),
 			setEnableTransferHistory: (value: boolean) =>
 				set({ enableTransferHistory: value }),
+			setOtpShowSystemNotification: (value: boolean) =>
+				set({ otpShowSystemNotification: value }),
 		}),
 		{
 			name: AppSettingsKey,

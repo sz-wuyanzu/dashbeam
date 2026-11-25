@@ -218,7 +218,16 @@
 		"avgSpeed": "Avg Speed",
 		"multipleFiles": "{{count}} Files",
 		"donatePrompt": "If you love the experience, please consider {{link}}. Thanks!",
-		"donateLink": "donating"
+		"donateLink": "donating",
+		"pairedPanel": {
+			"title": "Paired devices",
+			"subtitle": "{{online}} / {{total}} online",
+			"manage": "Manage",
+			"trusted": "Trusted",
+			"sent": "Sent",
+			"offline": "Offline",
+			"selectFilesHint": "Select files on the left first, then click a device to send immediately."
+		}
 	},
 	"errors": {
 		"sharingFailed": "Sharing Failed",
@@ -306,7 +315,9 @@
 			"notifications": {
 				"title": "Notifications",
 				"label": "Show system notifications",
-				"description": "Get notified about pair requests, incoming files, and completed downloads when DashBeam isn't in front of you"
+				"description": "Get notified about pair requests, incoming files, and completed downloads when DashBeam isn't in front of you",
+				"otpLabel": "Desktop OTP notifications",
+				"otpDescription": "Show a system notification when a verification code is extracted from a watched mailbox"
 			},
 			"debugMode": {
 				"label": "Debug logging",
@@ -634,6 +645,129 @@
 			"description": "Keep a record of what you send and receive on this device.",
 			"toggle": "Record transfers",
 			"toggleHint": "Turning this off stops new entries. Anything already recorded stays until you clear it."
+		}
+	},
+	"nav": {
+		"overview": "Overview",
+		"transfer": "Transfer",
+		"mailbox": "Mailbox",
+		"history": "History",
+		"settings": "Settings"
+	},
+	"overview": {
+		"title": "Overview",
+		"subtitle": "Inbox verification codes & quick file transfers",
+		"quickSendButton": "Send files",
+		"otpCard": {
+			"title": "Email verification codes",
+			"noAccounts": "No IMAP mailbox connected yet",
+			"activeSummary": "{{running}} / {{total}} mailboxes watching",
+			"manageLink": "Manage mailboxes →",
+			"retentionHint": "In-memory only · auto-expires after 10 min",
+			"clearAll": "Clear all",
+			"empty": "Waiting for incoming verification codes...",
+			"setupButton": "Connect mailbox"
+		},
+		"transferCard": {
+			"title": "Quick file transfer",
+			"subtitle": "Send directly or manage receiving",
+			"openLink": "Open Transfer →",
+			"sharingActive": "Sharing active",
+			"receivingActive": "Receiving active",
+			"viewProgress": "View progress",
+			"idleTitle": "Ready to transfer",
+			"idleDesc": "Pick files to share or switch to receive on the Transfer workspace.",
+			"pickFiles": "Pick files",
+			"receiveTab": "Receive"
+		}
+	},
+	"otp": {
+		"copy": "Copy",
+		"copied": "Copied",
+		"fromSender": "From {{sender}}",
+		"mailboxLabel": "Inbox {{mailbox}}",
+		"receivedAtLabel": "Received {{time}}",
+		"expiresInLabel": "Expires {{countdown}}",
+		"notificationTitle": "{{service}} verification code",
+		"notificationBody": "Code {{code}} (Inbox: {{mailbox}})",
+		"notificationBodyWithSender": "Code {{code}} · From {{sender}} (Inbox: {{mailbox}})",
+		"overlayTitle": "{{service}} verification code",
+		"status": {
+			"active": "Watching · {{mode}}",
+			"connecting": "Connecting…",
+			"error": "Connection error",
+			"stopped": "Paused"
+		},
+		"page": {
+			"title": "Mailbox & OTP Rules",
+			"subtitle": "Connect IMAP mailboxes on desktop to extract verification codes locally in memory."
+		},
+		"accounts": {
+			"addButton": "Add mailbox",
+			"editTitle": "Edit mailbox",
+			"createTitle": "Connect IMAP mailbox",
+			"keychainHint": "Passwords are encrypted and saved locally in the app data directory, never in plain config files.",
+			"labelField": "Display name",
+			"labelPlaceholder": "e.g. Work Gmail / QQ Mail",
+			"hostField": "IMAP host",
+			"portField": "Port",
+			"usernameField": "Email / username",
+			"passwordField": "Password / App password",
+			"passwordKeepHint": "Leave empty to keep existing saved secret",
+			"passwordPlaceholder": "Enter app-specific password",
+			"showPassword": "Show password",
+			"hidePassword": "Hide password",
+			"useTls": "Use TLS (IMAPS)",
+			"enableImmediately": "Start watching immediately",
+			"testButton": "Test",
+			"saveButton": "Save",
+			"listTitle": "Configured mailboxes",
+			"listDesc": "Only new emails arriving after connection are scanned (UIDNEXT baseline).",
+			"empty": "No mailboxes configured yet.",
+			"keychainSaved": "Encrypted & saved",
+			"editButton": "Edit",
+			"disableButton": "Pause",
+			"enableButton": "Enable",
+			"deleteButton": "Delete mailbox",
+			"proxyTypeField": "Network proxy (optional)",
+			"proxyTypeNone": "Direct (no proxy)",
+			"proxyTypeHttp": "HTTP proxy",
+			"proxyTypeSocks5": "SOCKS5 proxy",
+			"proxyHostField": "Proxy host",
+			"proxyPortField": "Proxy port",
+			"proxyUserField": "Proxy username (optional)",
+			"proxyPassField": "Proxy password (optional)",
+			"proxyPassPlaceholder": "Leave empty if no auth required",
+			"proxyPassKeepHint": "Leave empty to keep existing proxy secret",
+			"proxyPassClear": "Clear saved",
+			"proxyPassWillClear": "Will clear on save (Undo)",
+			"proxyBadge": "Proxy",
+			"proxyTitleOk": "{{type}} {{addr}} connected",
+			"proxyTitleError": "{{type}} {{addr}} failed: {{error}}",
+			"proxyTitleUnknown": "{{type}} {{addr}} (not tested yet)"
+		},
+		"rules": {
+			"title": "Extraction rules",
+			"desc": "Filter by sender allowlist first, then apply custom regexes before falling back to built-in OTP heuristics.",
+			"saveButton": "Save rules",
+			"builtinFallback": "Use built-in generic OTP detection as fallback",
+			"allowlistLabel": "Sender allowlist (empty matches all senders)",
+			"regexLabel": "Custom extraction regex (capture group 1 preferred)",
+			"addItem": "Add"
+		},
+		"sandbox": {
+			"title": "Live rule sandbox",
+			"noMatch": "No code matched",
+			"senderPlaceholder": "Sample sender (e.g. security@github.com)",
+			"bodyPlaceholder": "Paste sample email subject or body to test extraction..."
+		},
+		"toast": {
+			"accountSaved": "Mailbox saved",
+			"accountSaveFailed": "Failed to save mailbox",
+			"toggleFailed": "Failed to update mailbox state",
+			"deleteFailed": "Failed to delete mailbox",
+			"rulesSaved": "Extraction rules saved",
+			"rulesSaveFailed": "Failed to save extraction rules"
 		}
 	}
 }

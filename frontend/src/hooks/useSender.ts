@@ -59,8 +59,23 @@ export interface UseSenderReturn {
 	isNodeReady: boolean
 	isNodeStatusPending?: boolean
 	pairedInviteStatus: Record<string, PairedInviteStatus>
-	onInvitePairedDevice: (endpointId: string) => Promise<boolean>
-	onInviteNearbyDevice: (endpointId: string) => Promise<boolean>
+	onInvitePairedDevice: (
+		endpointId: string,
+		ticketOverride?: string
+	) => Promise<boolean>
+	onInviteNearbyDevice: (
+		endpointId: string,
+		ticketOverride?: string
+	) => Promise<boolean>
+	/**
+	 * One-click send to a paired device: starts sharing first when files are
+	 * selected but no ticket has been minted yet, then delivers the invite.
+	 */
+	sendToPairedDevice: (endpointId: string) => Promise<boolean>
+	/**
+	 * One-click pair + send to an unpaired nearby device.
+	 */
+	sendToNearbyDevice: (endpointId: string) => Promise<boolean>
 
 	handleFileSelect: (
 		path: string,
@@ -72,7 +87,7 @@ export interface UseSenderReturn {
 	) => Promise<void>
 	clearSelectedPath: () => void
 	removeSelectedPath: (path: string) => void
-	startSharing: () => Promise<void>
+	startSharing: () => Promise<string | null>
 	stopSharing: () => Promise<void>
 	copyTicket: () => Promise<void>
 	showAlert: (title: string, description: string, type?: AlertType) => void
@@ -652,12 +667,13 @@ export function useSender(): UseSenderReturn {
 		setPathType(null)
 	}
 
-	const startSharing = async () => {
-		if (!selectedPaths.length) {
+	const startSharing = async (): Promise<string | null> => {
+		const pathsToShare = useSenderStore.getState().selectedPaths
+		if (!pathsToShare.length) {
 			console.warn(
 				'[useSender] startSharing: no selectedPaths, returning early'
 			)
-			return
+			return null
 		}
 
 		try {
@@ -671,12 +687,13 @@ export function useSender(): UseSenderReturn {
 
 			setIsLoading(true)
 			const result = await invoke<string>('send_items', {
-				paths: selectedPaths,
+				paths: pathsToShare,
 				relay: getRelayConfigArg(),
 				discovery: getDiscoveryConfigArg(),
 			})
 			setTicket(result)
 			setViewState('SHARING')
+			return result
 		} catch (error) {
 			console.error('[useSender] startSharing: failed:', error)
 			showAlert(
@@ -689,6 +706,7 @@ export function useSender(): UseSenderReturn {
 					: `${t('common:errors.sharingFailedDesc')}: ${error}`,
 				'error'
 			)
+			return null
 		} finally {
 			setIsLoading(false)
 		}
@@ -809,8 +827,12 @@ export function useSender(): UseSenderReturn {
 		}
 	}
 
-	const onInvitePairedDevice = async (endpointId: string): Promise<boolean> => {
-		if (!ticket) {
+	const onInvitePairedDevice = async (
+		endpointId: string,
+		ticketOverride?: string
+	): Promise<boolean> => {
+		const activeTicket = ticketOverride ?? useSenderStore.getState().ticket
+		if (!activeTicket) {
 			return false
 		}
 		if (!isNodeReady) {
@@ -838,13 +860,13 @@ export function useSender(): UseSenderReturn {
 			return false
 		}
 		incrementPairedSendCount(endpointId)
-		const fileCount = Math.max(selectedPaths.length, 1)
+		const fileCount = Math.max(useSenderStore.getState().selectedPaths.length, 1)
 		setInviteStatus(endpointId, 'sending')
 		try {
 			const totalSize = await resolveShareTotalSize()
 			const delivered = await invitePairedDevice(
 				endpointId,
-				ticket,
+				activeTicket,
 				fileCount,
 				totalSize
 			)
@@ -879,8 +901,43 @@ export function useSender(): UseSenderReturn {
 		}
 	}
 
-	const onInviteNearbyDevice = async (endpointId: string): Promise<boolean> => {
-		if (!ticket) {
+	const oneClickShareLockRef = useRef(false)
+
+	const sendWithOneClickShare = async (
+		endpointId: string,
+		deliverInvite: (id: string, activeTicket: string) => Promise<boolean>
+	): Promise<boolean> => {
+		if (oneClickShareLockRef.current || useSenderStore.getState().isLoading) {
+			return false
+		}
+		const currentState = useSenderStore.getState()
+		if (currentState.ticket) {
+			return deliverInvite(endpointId, currentState.ticket)
+		}
+		if (!currentState.selectedPaths.length) {
+			return false
+		}
+		oneClickShareLockRef.current = true
+		try {
+			const mintedTicket = await startSharing()
+			if (!mintedTicket) {
+				return false
+			}
+			return await deliverInvite(endpointId, mintedTicket)
+		} finally {
+			oneClickShareLockRef.current = false
+		}
+	}
+
+	const sendToPairedDevice = (endpointId: string): Promise<boolean> =>
+		sendWithOneClickShare(endpointId, onInvitePairedDevice)
+
+	const onInviteNearbyDevice = async (
+		endpointId: string,
+		ticketOverride?: string
+	): Promise<boolean> => {
+		const activeTicket = ticketOverride ?? useSenderStore.getState().ticket
+		if (!activeTicket) {
 			return false
 		}
 		if (!isNodeReady) {
@@ -913,7 +970,7 @@ export function useSender(): UseSenderReturn {
 			const totalSize = await resolveShareTotalSize()
 			const delivered = await inviteNearbyDevice(
 				endpointId,
-				ticket,
+				activeTicket,
 				fileCount,
 				totalSize
 			)
@@ -953,6 +1010,9 @@ export function useSender(): UseSenderReturn {
 			return false
 		}
 	}
+
+	const sendToNearbyDevice = (endpointId: string): Promise<boolean> =>
+		sendWithOneClickShare(endpointId, onInviteNearbyDevice)
 
 	const copyTicket = async () => {
 		if (ticket) {
@@ -998,6 +1058,8 @@ export function useSender(): UseSenderReturn {
 		pairedInviteStatus,
 		onInvitePairedDevice,
 		onInviteNearbyDevice,
+		sendToPairedDevice,
+		sendToNearbyDevice,
 
 		handleFileSelect,
 		handleFilesSelect,

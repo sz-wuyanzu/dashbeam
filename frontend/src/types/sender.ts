@@ -42,9 +42,12 @@ export interface SharingControlsProps {
 	isNodeReady?: boolean
 	isNodeStatusPending?: boolean
 	pairedInviteStatus?: Record<string, 'sending' | 'sent' | 'failed'>
-	onInvitePairedDevice?: (endpointId: string) => Promise<boolean>
+	onInvitePairedDevice?: (
+		endpointId: string,
+		ticketOverride?: string
+	) => Promise<boolean>
 	onInviteNearbyDevice?: (endpointId: string) => Promise<boolean>
-	onStartSharing: () => Promise<void>
+	onStartSharing: () => Promise<string | null | undefined>
 	onStopSharing: () => Promise<void>
 	onCopyTicket: () => Promise<void>
 	onSetBroadcast: (broadcast: boolean) => void

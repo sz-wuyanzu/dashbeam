@@ -1,60 +1,173 @@
-import { Outlet } from 'react-router-dom'
-
-import { AppFooter } from '../AppFooter'
-import { TitleBar } from '../TitleBar'
+import { useEffect } from 'react'
+import { Outlet, useNavigate } from 'react-router-dom'
+import { toastManager } from '@/components/ui/toast'
+import { useIsWindowsPortable } from '@/hooks/use-windows-portable'
 import { useTranslation } from '@/i18n'
+import {
+	IS_ANDROID,
+	IS_DESKTOP,
+	IS_LINUX,
+	IS_MACOS,
+	IS_PAIRING_CAPABLE,
+	IS_TAURI,
+	IS_UPDATER_AVAILABLE,
+	IS_WEB,
+	IS_WINDOWS,
+} from '@/lib/platform'
+import { invoke, listen, listenForReceiveLinks } from '@/lib/platform-api'
+import { ticketFromReceiveLink } from '@/lib/receive-link'
+import { relayFallbackToastDescriptionKey } from '@/lib/relay-fallback-toast'
+import { useSenderStore } from '@/store/sender-store'
+import { useTransferTabStore } from '@/store/transfer-tab-store'
+import { useAutostartFirstRun } from '../../hooks/useAutostartFirstRun'
+import { useTrayLabels } from '../../hooks/useTrayLabels'
+import { AppFooter } from '../AppFooter'
 import { AppUpdater } from '../common/AppUpdater'
+import { OtpGlobalSync } from '../otp/OtpGlobalSync'
 import { DeviceNodeSync } from '../pairing/DeviceNodeSync'
 import { NearbyInviteDialog } from '../pairing/NearbyInviteDialog'
 import { NearbyPairRequestDialog } from '../pairing/NearbyPairRequestDialog'
 import { NearbyVerificationDialog } from '../pairing/NearbyVerificationDialog'
 import { PairedInviteDialog } from '../pairing/PairedInviteDialog'
-import { ReceiverProvider } from '../receiver/ReceiverProvider'
+import { ReceiverProvider, useReceiverContext } from '../receiver/ReceiverProvider'
+import { SenderProvider } from '../sender/SenderProvider'
 import { WindowsContextMenuSync } from '../settings/system-tray/context-menu-toggle'
-import { useIsWindowsPortable } from '@/hooks/use-windows-portable'
-import { useAutostartFirstRun } from '../../hooks/useAutostartFirstRun'
-import { useTrayLabels } from '../../hooks/useTrayLabels'
+import { TitleBar } from '../TitleBar'
 import {
-	IS_ANDROID,
-	IS_LINUX,
-	IS_MACOS,
-	IS_PAIRING_CAPABLE,
-	IS_UPDATER_AVAILABLE,
-	IS_WEB,
-	IS_WINDOWS,
-} from '@/lib/platform'
+	DesktopWorkbenchRail,
+	MobileWorkbenchBottomNav,
+	WorkbenchTopTransferPill,
+} from './AppShellNav'
+
+function GlobalTransferIntentSync() {
+	const { t } = useTranslation()
+	const navigate = useNavigate()
+	const { handleTicketChange } = useReceiverContext()
+	const setSelectedPath = useSenderStore((state) => state.setSelectedPath)
+	const setPathType = useSenderStore((state) => state.setPathType)
+	const requestTab = useTransferTabStore((state) => state.requestTab)
+
+	useEffect(() => {
+		const applyReceiveLink = (url: string) => {
+			const ticket = ticketFromReceiveLink(url)
+			if (!ticket) return
+			handleTicketChange(ticket)
+			requestTab('receive')
+			if (IS_TAURI) {
+				navigate('/transfer')
+			}
+		}
+
+		const unlisten = listenForReceiveLinks(applyReceiveLink)
+		return () => {
+			void unlisten.then((stop) => stop())
+		}
+	}, [handleTicketChange, navigate, requestTab])
+
+	useEffect(() => {
+		const applyIntent = async (path: string) => {
+			setSelectedPath(path)
+			requestTab('send')
+			if (IS_TAURI) {
+				navigate('/transfer')
+			}
+			try {
+				const type = await invoke<string>('check_path_type', { path })
+				setPathType(type as 'file' | 'directory')
+			} catch {
+				setPathType(null)
+			}
+		}
+
+		invoke<string | null>('check_launch_intent')
+			.then((path) => {
+				if (path) void applyIntent(path)
+			})
+			.catch((e) => console.error('Failed to check launch intent:', e))
+
+		const unlistenPromise = listen<string>('launch-intent', (event) => {
+			if (event.payload) void applyIntent(event.payload)
+		})
+
+		const unlistenFellBackPromise = listen<string>(
+			'relay-fell-back',
+			(event) => {
+				const descriptionKey = relayFallbackToastDescriptionKey(event.payload)
+				if (!descriptionKey) return
+
+				toastManager.add({
+					title: t('footer.relay.fellBackToastTitle'),
+					description: t(descriptionKey),
+					type: 'warning',
+				})
+			}
+		)
+
+		return () => {
+			void unlistenPromise.then((unlisten) => unlisten())
+			void unlistenFellBackPromise.then((unlisten) => unlisten())
+		}
+	}, [navigate, requestTab, setPathType, setSelectedPath, t])
+
+	return null
+}
 
 export function RootLayout() {
 	const { t } = useTranslation('common')
 	const { data: isWindowsPortable = false } = useIsWindowsPortable()
 	useTrayLabels()
 	useAutostartFirstRun()
-	return (
-		<ReceiverProvider>
-			{/* Mounts the periodic check as well as the banner, so this gate decides
-			    whether the app checks for updates at all — Android included. */}
-			{IS_UPDATER_AVAILABLE && !isWindowsPortable && <AppUpdater />}
-			{IS_WINDOWS && <WindowsContextMenuSync />}
-			{IS_PAIRING_CAPABLE && <DeviceNodeSync />}
-			{IS_PAIRING_CAPABLE && <PairedInviteDialog />}
-			{IS_PAIRING_CAPABLE && <NearbyInviteDialog />}
-			{IS_PAIRING_CAPABLE && <NearbyPairRequestDialog />}
-			{IS_PAIRING_CAPABLE && <NearbyVerificationDialog />}
-			<main
-				className={
-					IS_WEB
-						? 'h-full flex flex-col relative glass-background select-none bg-background'
-						: 'h-dvh min-h-screen flex flex-col relative glass-background select-none bg-background'
-				}
-			>
-				{IS_LINUX && !IS_ANDROID && <TitleBar title={t('appTitle')} />}
 
-				{IS_MACOS && (
-					<div className="absolute w-full h-10 z-10" data-tauri-drag-region />
-				)}
-				<Outlet />
-				<AppFooter />
-			</main>
-		</ReceiverProvider>
+	return (
+		<SenderProvider>
+			<ReceiverProvider>
+				<GlobalTransferIntentSync />
+				{IS_UPDATER_AVAILABLE && !isWindowsPortable && <AppUpdater />}
+				{IS_WINDOWS && <WindowsContextMenuSync />}
+				{IS_PAIRING_CAPABLE && <DeviceNodeSync />}
+				{IS_PAIRING_CAPABLE && <PairedInviteDialog />}
+				{IS_PAIRING_CAPABLE && <NearbyInviteDialog />}
+				{IS_PAIRING_CAPABLE && <NearbyPairRequestDialog />}
+				{IS_PAIRING_CAPABLE && <NearbyVerificationDialog />}
+				{IS_DESKTOP && <OtpGlobalSync />}
+				<main
+					className={
+						IS_WEB
+							? 'h-full flex flex-col relative glass-background select-none bg-background'
+							: 'h-dvh min-h-screen flex flex-col relative glass-background select-none bg-background'
+					}
+				>
+					{IS_LINUX && !IS_ANDROID && <TitleBar title={t('appTitle')} />}
+
+					{IS_MACOS && (
+						<div
+							className="h-9 shrink-0 flex items-center justify-end px-4 border-b border-border/50"
+							data-tauri-drag-region
+						>
+							<WorkbenchTopTransferPill />
+						</div>
+					)}
+
+					{IS_TAURI ? (
+						<div className="flex flex-1 min-h-0">
+							<DesktopWorkbenchRail />
+							<div className="flex flex-1 min-w-0 min-h-0 flex-col">
+								{!IS_MACOS ? (
+									<div className="flex justify-end px-4 pt-2 empty:hidden">
+										<WorkbenchTopTransferPill />
+									</div>
+								) : null}
+								<Outlet />
+							</div>
+						</div>
+					) : (
+						<Outlet />
+					)}
+
+					<MobileWorkbenchBottomNav />
+					<AppFooter />
+				</main>
+			</ReceiverProvider>
+		</SenderProvider>
 	)
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { IS_MOBILE, IS_PAIRING_CAPABLE } from '@/lib/platform'
+import { IS_MOBILE, IS_PAIRING_CAPABLE, IS_TAURI } from '@/lib/platform'
 import { useTranslation } from '../../i18n/react-i18next-compat'
 import type { SharingControlsProps } from '../../types/sender'
 import {
@@ -34,10 +34,11 @@ export function SharingActiveCard({
 	onSetBroadcast,
 }: SharingControlsProps) {
 	const { t } = useTranslation()
-	// Desktop shows the device list alongside the share link; mobile has no room,
-	// so it starts collapsed behind the "send to a device" button.
+	// Keep the sheet collapsed by default in the Tauri workbench (where
+	// TransferPairedDevicesCard already lives beside the transfer card) and on
+	// mobile; users can still open it explicitly via "Send to a device".
 	const [devicesOpen, setDevicesOpen] = useState(
-		IS_PAIRING_CAPABLE && !IS_MOBILE
+		IS_PAIRING_CAPABLE && !IS_MOBILE && !IS_TAURI
 	)
 
 	return (

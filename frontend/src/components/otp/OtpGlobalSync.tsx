@@ -1,0 +1,199 @@
+import { Check, Copy, Mail, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { useTranslation } from '@/i18n'
+import {
+	getMailRules,
+	listMailAccounts,
+	listMailStatuses,
+	type MailAccountStatus,
+} from '@/lib/mail-watcher-api'
+import {
+	formatOtpCountdown,
+	formatOtpReceivedTime,
+	type OtpItem,
+} from '@/lib/otp'
+import { IS_DESKTOP } from '@/lib/platform'
+import { listen, type UnlistenFn } from '@/lib/platform-api'
+import { sendSystemNotification } from '@/lib/systemNotification'
+import { copyTextToClipboard } from '@/lib/utils'
+import { useAppSettingStore } from '@/store/app-setting'
+import { useOtpStore } from '@/store/otp-store'
+import { Button } from '../ui/button'
+
+/**
+ * Desktop-only global OTP listener + floating notification card.
+ * Keeps mailbox status hydrated and prunes expired 10-minute OTPs across routes.
+ */
+export function OtpGlobalSync() {
+	const { t } = useTranslation()
+	const overlayItem = useOtpStore((s) => s.overlayItem)
+	const itemsCount = useOtpStore((s) => s.items.length)
+	const dismissOverlay = useOtpStore((s) => s.dismissOverlay)
+	const pruneExpired = useOtpStore((s) => s.pruneExpired)
+	const [copied, setCopied] = useState(false)
+	const [, setTick] = useState(0)
+
+	useEffect(() => {
+		if (!IS_DESKTOP) return
+
+		let disposed = false
+		let unlistenOtp: UnlistenFn | undefined
+		let unlistenStatus: UnlistenFn | undefined
+
+		const hydrate = async () => {
+			try {
+				const [accounts, statuses, rules] = await Promise.all([
+					listMailAccounts(),
+					listMailStatuses(),
+					getMailRules(),
+				])
+				if (disposed) return
+				const store = useOtpStore.getState()
+				store.setAccounts(accounts)
+				store.setStatuses(statuses)
+				store.setRules(rules)
+				store.setHasHydrated(true)
+			} catch (error) {
+				console.error('Failed to hydrate mail watcher state:', error)
+			}
+		}
+
+		void hydrate()
+
+		void listen<OtpItem>('otp-received', (event) => {
+			if (disposed || !event.payload) return
+			useOtpStore.getState().pushOtp(event.payload)
+			setCopied(false)
+
+			if (useAppSettingStore.getState().otpShowSystemNotification) {
+				void sendSystemNotification({
+					title: t('common:otp.notificationTitle', {
+						service: event.payload.service,
+					}),
+					body: event.payload.senderEmail
+						? t('common:otp.notificationBodyWithSender', {
+								code: event.payload.code,
+								sender: event.payload.senderEmail,
+								mailbox: event.payload.accountLabel,
+							})
+						: t('common:otp.notificationBody', {
+								code: event.payload.code,
+								mailbox: event.payload.accountLabel,
+							}),
+				})
+			}
+		}).then((stop) => {
+			if (disposed) stop()
+			else unlistenOtp = stop
+		})
+
+		void listen<MailAccountStatus[]>('mail-watcher-status', (event) => {
+			if (disposed || !Array.isArray(event.payload)) return
+			useOtpStore.getState().setStatuses(event.payload)
+		}).then((stop) => {
+			if (disposed) stop()
+			else unlistenStatus = stop
+		})
+
+		return () => {
+			disposed = true
+			unlistenOtp?.()
+			unlistenStatus?.()
+		}
+	}, [t])
+
+	useEffect(() => {
+		if (!IS_DESKTOP) return
+		if (itemsCount === 0 && !overlayItem) return
+
+		const timer = window.setInterval(() => {
+			pruneExpired()
+			setTick((n) => n + 1)
+		}, 1000)
+
+		return () => window.clearInterval(timer)
+	}, [itemsCount, overlayItem, pruneExpired])
+
+	if (!IS_DESKTOP || !overlayItem) {
+		return null
+	}
+
+	const handleCopy = async () => {
+		try {
+			await copyTextToClipboard(overlayItem.code)
+			setCopied(true)
+			window.setTimeout(() => setCopied(false), 1500)
+		} catch (error) {
+			console.error('Failed to copy OTP:', error)
+		}
+	}
+
+	return (
+		<div className="fixed top-12 right-4 z-50 w-80 rounded-xl border border-primary/50 bg-card/95 p-3.5 shadow-xl backdrop-blur-md">
+			<div className="flex items-start justify-between gap-2">
+				<div className="flex items-center gap-2 min-w-0">
+					<span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
+						<Mail className="h-3.5 w-3.5" />
+					</span>
+					<span className="truncate text-xs font-semibold">
+						{t('common:otp.overlayTitle', { service: overlayItem.service })}
+					</span>
+				</div>
+				<button
+					type="button"
+					onClick={dismissOverlay}
+					aria-label={t('common:close')}
+					className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+				>
+					<X className="h-3.5 w-3.5" />
+				</button>
+			</div>
+
+			<div className="mt-2.5 flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/50 px-3 py-2">
+				<div className="min-w-0 space-y-0.5">
+					<div className="font-mono text-xl font-bold tracking-widest text-foreground">
+						{overlayItem.code}
+					</div>
+					{overlayItem.senderEmail ? (
+						<div
+							className="truncate text-xs text-muted-foreground"
+							title={overlayItem.senderEmail}
+						>
+							{t('common:otp.fromSender', {
+								sender: overlayItem.senderEmail,
+							})}
+						</div>
+					) : null}
+					<div className="truncate text-[11px] text-muted-foreground">
+						{overlayItem.accountLabel} ·{' '}
+						<span className="font-mono">
+							{formatOtpReceivedTime(overlayItem.receivedAt)}
+						</span>{' '}
+						·{' '}
+						<span className="font-mono">
+							{formatOtpCountdown(overlayItem.expiresAt)}
+						</span>
+					</div>
+				</div>
+				<Button
+					type="button"
+					size="sm"
+					onClick={handleCopy}
+					className="shrink-0"
+				>
+					{copied ? (
+						<>
+							<Check className="h-3.5 w-3.5 mr-1" />
+							{t('common:otp.copied')}
+						</>
+					) : (
+						<>
+							<Copy className="h-3.5 w-3.5 mr-1" />
+							{t('common:otp.copy')}
+						</>
+					)}
+				</Button>
+			</div>
+		</div>
+	)
+}
