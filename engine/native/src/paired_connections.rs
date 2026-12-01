@@ -16,6 +16,7 @@ use protocol::{
 use tokio::sync::{Mutex, Notify, OnceCell, RwLock};
 use tokio::task::JoinHandle;
 
+use crate::chat::ChatStore;
 use crate::device_identity::{DeviceIdentity, PairedDeviceStore};
 use crate::node::AccessState;
 use crate::pairing_util::{
@@ -34,6 +35,7 @@ pub struct PairedConnectionManager {
     runtime: Arc<OnceCell<Arc<Mutex<crate::runtime::NodeRuntime>>>>,
     identity: Arc<DeviceIdentity>,
     paired_store: Arc<PairedDeviceStore>,
+    chat_store: Arc<ChatStore>,
     access: Arc<RwLock<AccessState>>,
     presence: Arc<std::sync::RwLock<HashMap<String, bool>>>,
     app_handle: AppHandle,
@@ -47,6 +49,7 @@ impl PairedConnectionManager {
     pub(crate) fn new(
         identity: Arc<DeviceIdentity>,
         paired_store: Arc<PairedDeviceStore>,
+        chat_store: Arc<ChatStore>,
         access: Arc<RwLock<AccessState>>,
         presence: Arc<std::sync::RwLock<HashMap<String, bool>>>,
         app_handle: AppHandle,
@@ -56,6 +59,7 @@ impl PairedConnectionManager {
             runtime: Arc::new(OnceCell::new()),
             identity,
             paired_store,
+            chat_store,
             access,
             presence,
             app_handle,
@@ -287,6 +291,7 @@ impl PairedConnectionManager {
             runtime: self.runtime.clone(),
             identity: self.identity.clone(),
             paired_store: self.paired_store.clone(),
+            chat_store: self.chat_store.clone(),
             access: self.access.clone(),
             presence: self.presence.clone(),
             app_handle: self.app_handle.clone(),
@@ -436,7 +441,7 @@ impl PairedConnectionManager {
             }
         };
         loop {
-            let (_send, mut recv) = match conn.accept_bi().await {
+            let (send, mut recv) = match conn.accept_bi().await {
                 Ok(streams) => streams,
                 Err(_err) => {
 
@@ -505,6 +510,25 @@ impl PairedConnectionManager {
                     {
                         return true;
                     }
+                }
+                ControlMessage::TextMessage {
+                    message_id,
+                    text,
+                    sent_at,
+                    sender_name,
+                } => {
+                    crate::chat::handle_incoming_text_message(
+                        &self.app_handle,
+                        &self.paired_store,
+                        &self.chat_store,
+                        &remote_id,
+                        message_id,
+                        text,
+                        sent_at,
+                        sender_name,
+                        send,
+                    )
+                    .await;
                 }
                 _other => {
 

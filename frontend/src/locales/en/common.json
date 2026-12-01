@@ -650,6 +650,7 @@
 	"nav": {
 		"overview": "Overview",
 		"transfer": "Transfer",
+		"chat": "Chat",
 		"mailbox": "Mailbox",
 		"history": "History",
 		"settings": "Settings"
@@ -769,5 +770,39 @@
 			"rulesSaved": "Extraction rules saved",
 			"rulesSaveFailed": "Failed to save extraction rules"
 		}
+	},
+	"chat": {
+		"title": "Device Chat",
+		"subtitle": "Direct encrypted text between paired devices",
+		"online": "Online",
+		"offline": "Offline",
+		"onlineReady": "Online · ready to send text",
+		"directHint": "Messages land directly without prompts · up to 200 kept per device",
+		"noDevicesTitle": "No paired devices yet",
+		"noDevicesDesc": "Pair your phone or another computer first to exchange text snippets and links directly.",
+		"pairDeviceLink": "Manage paired devices",
+		"selectDevicePrompt": "Select a paired device on the left to start chatting",
+		"emptyTitle": "Send text to {{name}}",
+		"emptyDesc": "Share links, commands, logs, or quick notes. Only online devices can receive messages; your clipboard is never overwritten automatically.",
+		"statusSending": "Sending…",
+		"statusDelivered": "Delivered",
+		"retry": "Retry",
+		"deleteMessage": "Delete message",
+		"clearButton": "Clear chat",
+		"clearConfirmTitle": "Clear this conversation?",
+		"clearConfirmDesc": "This removes all locally saved messages with {{name}} on this device and cannot be undone.",
+		"offlineComposerNotice": "This device is currently offline. Sending will re-enable automatically once it comes back online.",
+		"placeholderDesktop": "Type text or paste a link (Enter to send, Shift+Enter for newline)…",
+		"placeholderMobile": "Type text or paste a link…",
+		"placeholderOffline": "Device is offline",
+		"shortcutHint": "Enter to send · Shift+Enter for newline",
+		"limitHint": "Up to {{limit}} per message",
+		"tooLongTitle": "Message is too long",
+		"tooLongDesc": "Quick chat supports up to {{limit}} per message. Use File Transfer for larger content.",
+		"sendFailedTitle": "Failed to send message",
+		"sendFailedDesc": "Delivery could not be confirmed. Check that the device is online and retry.",
+		"deleteFailed": "Failed to delete message",
+		"clearFailed": "Failed to clear conversation",
+		"notificationTitle": "New message from {{sender}}"
 	}
 }

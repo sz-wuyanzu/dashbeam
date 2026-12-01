@@ -99,6 +99,25 @@ fn init_transfer_history(app: &tauri::App) {
     app.manage(history);
 }
 
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn init_chat_store(app: &tauri::App) {
+    let data_dir = match app.path().app_data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            tracing::warn!("no app data dir; chat history disabled: {e}");
+            return;
+        }
+    };
+
+    let chat_store = Arc::new(engine::ChatStore::new(&data_dir));
+    match chat_store.reconcile_interrupted() {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("marked {n} unfinished chat message(s) as failed"),
+        Err(e) => tracing::warn!("could not reconcile unfinished chat messages: {e}"),
+    }
+    app.manage(chat_store);
+}
+
 /// Entry point for both desktop (from main.rs) and mobile (from native app via mobile_entry_point).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -237,6 +256,18 @@ pub fn run() {
             request_nearby_pair,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             respond_nearby_invite,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_list_summaries,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_list_messages,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_send_message,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_mark_read,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_delete_message,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_clear_conversation,
             #[cfg(desktop)]
             mail_watcher_list_accounts,
             #[cfg(desktop)]
@@ -496,6 +527,8 @@ fn init_logging(app: &tauri::AppHandle) {
 fn setup_common(app: &tauri::App) {
     cleanup_orphaned_directories();
     init_transfer_history(app);
+    #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+    init_chat_store(app);
     tracing::debug!("File drop support enabled via dragDropEnabled config");
 
     #[cfg(target_os = "linux")]

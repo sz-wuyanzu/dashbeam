@@ -5,6 +5,7 @@ use iroh::endpoint::Endpoint;
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use protocol::{apply_options, AddrInfoOptions, AppHandle};
 
+use crate::chat::ChatMessageRecord;
 use crate::device_identity::PairedDeviceStore;
 
 pub fn build_control_connect_addr(
@@ -110,6 +111,23 @@ pub fn emit_paired_invite_response(
         return;
     };
     let _ = handle.emit_event_with_payload("paired-invite-response", &payload.to_string());
+}
+
+/// Emit `chat-message-received` when an inbound quick-chat message arrives from a paired device.
+pub fn emit_chat_message_received(
+    app_handle: &AppHandle,
+    message: &ChatMessageRecord,
+    sender_name: &str,
+) {
+    let payload = serde_json::json!({
+        "message": message,
+        "sender_name": sender_name,
+    });
+
+    let Some(handle) = app_handle else {
+        return;
+    };
+    let _ = handle.emit_event_with_payload("chat-message-received", &payload.to_string());
 }
 
 pub fn set_presence(

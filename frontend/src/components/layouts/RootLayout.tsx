@@ -22,6 +22,7 @@ import { useTransferTabStore } from '@/store/transfer-tab-store'
 import { useAutostartFirstRun } from '../../hooks/useAutostartFirstRun'
 import { useTrayLabels } from '../../hooks/useTrayLabels'
 import { AppFooter } from '../AppFooter'
+import { ChatGlobalSync } from '../chat/ChatGlobalSync'
 import { AppUpdater } from '../common/AppUpdater'
 import { OtpGlobalSync } from '../otp/OtpGlobalSync'
 import { DeviceNodeSync } from '../pairing/DeviceNodeSync'
@@ -129,6 +130,7 @@ export function RootLayout() {
 				{IS_PAIRING_CAPABLE && <NearbyInviteDialog />}
 				{IS_PAIRING_CAPABLE && <NearbyPairRequestDialog />}
 				{IS_PAIRING_CAPABLE && <NearbyVerificationDialog />}
+				{IS_PAIRING_CAPABLE && <ChatGlobalSync />}
 				{IS_DESKTOP && <OtpGlobalSync />}
 				<main
 					className={

@@ -4,6 +4,7 @@ import { IS_DESKTOP, IS_TAURI } from '@/lib/platform'
 import { getRouterBasename } from '@/lib/router-basename'
 import { SettingLayout } from '../components/layouts/SettingLayout'
 import { IndexPage } from '.'
+import { ChatPage } from './chat'
 import { HistoryPage } from './history'
 import { NotFoundPage } from './notfound'
 import { OtpPage } from './otp'
@@ -36,6 +37,14 @@ export const routers = createBrowserRouter(
 					path: '/receive',
 					Component: IndexPage,
 				},
+				...(IS_TAURI
+					? [
+							{
+								path: '/chat',
+								Component: ChatPage,
+							},
+						]
+					: []),
 				...(IS_DESKTOP
 					? [
 							{

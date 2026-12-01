@@ -4,6 +4,9 @@ pub const CONTROL_ALPN: &[u8] = b"altsendme/control/1";
 
 pub const AUTH_LABEL: &[u8] = b"altsendme-device-auth-v1";
 
+/// Maximum UTF-8 byte length for a single inline quick-chat text message.
+pub const CHAT_MAX_TEXT_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ControlMessage {
@@ -59,6 +62,19 @@ pub enum ControlMessage {
         #[serde(default)]
         os: String,
     },
+    /// Paired quick-chat plain text message delivered directly over `CONTROL_ALPN`.
+    TextMessage {
+        message_id: String,
+        text: String,
+        sent_at: u64,
+        #[serde(default)]
+        sender_name: String,
+    },
+    /// Receiver acknowledgement confirming `TextMessage` was persisted locally.
+    TextAck {
+        message_id: String,
+        received_at: u64,
+    },
 }
 
 impl ControlMessage {
@@ -75,6 +91,8 @@ impl ControlMessage {
             Self::WhoAreYou => "who-are-you",
             Self::Identity { .. } => "identity",
             Self::PairRequest { .. } => "pair-request",
+            Self::TextMessage { .. } => "text-message",
+            Self::TextAck { .. } => "text-ack",
         }
     }
 }
@@ -312,6 +330,16 @@ mod nearby_message_tests {
                 device_type: String::new(),
                 os: String::new(),
             },
+            ControlMessage::TextMessage {
+                message_id: String::new(),
+                text: String::new(),
+                sent_at: 0,
+                sender_name: String::new(),
+            },
+            ControlMessage::TextAck {
+                message_id: String::new(),
+                received_at: 0,
+            },
         ];
 
         for message in samples {
@@ -335,6 +363,48 @@ mod nearby_message_tests {
         match serde_json::from_value::<ControlMessage>(json).unwrap() {
             ControlMessage::Identity { os, .. } => assert_eq!(os, ""),
             other => panic!("expected Identity, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn text_message_and_ack_round_trip() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let msg = ControlMessage::TextMessage {
+            message_id: "msg-1".to_string(),
+            text: "hello 世界\nline2".to_string(),
+            sent_at: 1_700_000_000_000,
+            sender_name: "MacBook".to_string(),
+        };
+        write_message(&mut client, &msg).await.unwrap();
+        match read_message(&mut server).await.unwrap() {
+            ControlMessage::TextMessage {
+                message_id,
+                text,
+                sent_at,
+                sender_name,
+            } => {
+                assert_eq!(message_id, "msg-1");
+                assert_eq!(text, "hello 世界\nline2");
+                assert_eq!(sent_at, 1_700_000_000_000);
+                assert_eq!(sender_name, "MacBook");
+            }
+            other => panic!("expected TextMessage, got {other:?}"),
+        }
+
+        let ack = ControlMessage::TextAck {
+            message_id: "msg-1".to_string(),
+            received_at: 1_700_000_000_123,
+        };
+        write_message(&mut server, &ack).await.unwrap();
+        match read_message(&mut client).await.unwrap() {
+            ControlMessage::TextAck {
+                message_id,
+                received_at,
+            } => {
+                assert_eq!(message_id, "msg-1");
+                assert_eq!(received_at, 1_700_000_000_123);
+            }
+            other => panic!("expected TextAck, got {other:?}"),
         }
     }
 }

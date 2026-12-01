@@ -599,6 +599,7 @@
 	"nav": {
 		"overview": "总览",
 		"transfer": "传输",
+		"chat": "对话",
 		"mailbox": "邮箱",
 		"history": "记录",
 		"settings": "设置"
@@ -718,5 +719,39 @@
 			"rulesSaved": "提取规则已保存",
 			"rulesSaveFailed": "保存提取规则失败"
 		}
+	},
+	"chat": {
+		"title": "设备对话",
+		"subtitle": "已配对设备端到端直传文本",
+		"online": "在线",
+		"offline": "离线",
+		"onlineReady": "在线，可快速发送文本",
+		"directHint": "已配对设备免弹窗直达，每台设备本地保留最近 200 条",
+		"noDevicesTitle": "暂无已配对设备",
+		"noDevicesDesc": "先与常用电脑或手机完成一次设备配对，之后即可直接在线互发文本与链接。",
+		"pairDeviceLink": "前往配对设备",
+		"selectDevicePrompt": "在左侧选择一台已配对设备开始发送文本",
+		"emptyTitle": "开始与 {{name}} 互发文本",
+		"emptyDesc": "直接发送链接、代码、命令行或临时备注；仅在线设备可发送，不会自动覆盖剪贴板。",
+		"statusSending": "发送中…",
+		"statusDelivered": "已送达",
+		"retry": "重试",
+		"deleteMessage": "删除消息",
+		"clearButton": "清空对话",
+		"clearConfirmTitle": "清空当前对话？",
+		"clearConfirmDesc": "将从本机移除与 {{name}} 的全部本地文本记录，且无法恢复。",
+		"offlineComposerNotice": "对方设备当前不在线，已暂停发送。对方上线后输入框会自动恢复。",
+		"placeholderDesktop": "输入文本或粘贴链接（Enter 发送，Shift+Enter 换行）…",
+		"placeholderMobile": "输入要发送的文本或链接…",
+		"placeholderOffline": "对方设备不在线，暂无法发送",
+		"shortcutHint": "Enter 发送 · Shift+Enter 换行",
+		"limitHint": "单条上限 {{limit}}",
+		"tooLongTitle": "文本超出长度限制",
+		"tooLongDesc": "单条文本最多支持 {{limit}}，更长内容请改用文件传输。",
+		"sendFailedTitle": "文本发送失败",
+		"sendFailedDesc": "未能确认送达，请检查对方设备是否在线后重试。",
+		"deleteFailed": "删除消息失败",
+		"clearFailed": "清空对话失败",
+		"notificationTitle": "来自 {{sender}} 的新消息"
 	}
 }

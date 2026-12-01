@@ -24,6 +24,10 @@ use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
+use crate::chat::{
+    handle_incoming_text_message, validate_chat_text, ChatDeliveryStatus, ChatDirection,
+    ChatMessageRecord, ChatStore,
+};
 use crate::device_identity::{
     load_or_create_identity, DeviceIdentity, DeviceInfo, PairedDeviceInfo, PairedDeviceStore,
 };
@@ -118,6 +122,7 @@ impl EndpointHooks for PairedOnlyHook {
 struct ControlCtx {
     identity: Arc<DeviceIdentity>,
     paired_store: Arc<PairedDeviceStore>,
+    chat_store: Arc<ChatStore>,
     access: Arc<RwLock<AccessState>>,
     pairing_host_persistent: Arc<AtomicBool>,
     app_handle: AppHandle,
@@ -333,8 +338,10 @@ impl ControlProtocol {
                 }
                 ControlMessage::WhoAreYou
                 | ControlMessage::Identity { .. }
-                | ControlMessage::PairRequest { .. } => {
-                    // Discovery / pair-request messages; ignore on pairing-host sessions
+                | ControlMessage::PairRequest { .. }
+                | ControlMessage::TextMessage { .. }
+                | ControlMessage::TextAck { .. } => {
+                    // Discovery / pair-request / chat messages; ignore on pairing-host sessions
                 }
             }
 
@@ -519,6 +526,30 @@ impl ControlProtocol {
                     .register_inbound(&endpoint_id, conn.clone())
                     .await;
                 registered = true;
+            }
+
+            if let ControlMessage::TextMessage {
+                message_id,
+                text,
+                sent_at,
+                sender_name,
+            } = msg
+            {
+                if peer_is_paired {
+                    handle_incoming_text_message(
+                        &self.ctx.app_handle,
+                        &self.ctx.paired_store,
+                        &self.ctx.chat_store,
+                        &endpoint_id,
+                        message_id,
+                        text,
+                        sent_at,
+                        sender_name,
+                        send,
+                    )
+                    .await;
+                }
+                continue;
             }
 
             let unpaired_now = self
@@ -771,6 +802,7 @@ pub struct NodeService {
     pub(crate) runtime: Arc<Mutex<NodeRuntime>>,
     pub(crate) identity: Arc<DeviceIdentity>,
     pub(crate) paired_store: Arc<PairedDeviceStore>,
+    pub(crate) chat_store: Arc<ChatStore>,
     pub(crate) access: Arc<RwLock<AccessState>>,
     pub(crate) pairing_host_open: Arc<AtomicBool>,
     pub(crate) pairing_host_persistent: Arc<AtomicBool>,
@@ -814,6 +846,26 @@ impl NodeService {
         discovery_mode: DiscoveryModeOption,
         discoverability: Discoverability,
         app_handle: AppHandle,
+    ) -> anyhow::Result<Self> {
+        let chat_store = Arc::new(ChatStore::new(data_dir));
+        Self::start_with_chat_store(
+            data_dir,
+            relay_mode,
+            discovery_mode,
+            discoverability,
+            app_handle,
+            chat_store,
+        )
+        .await
+    }
+
+    pub async fn start_with_chat_store(
+        data_dir: &Path,
+        relay_mode: RelayMode,
+        discovery_mode: DiscoveryModeOption,
+        discoverability: Discoverability,
+        app_handle: AppHandle,
+        chat_store: Arc<ChatStore>,
     ) -> anyhow::Result<Self> {
 
         let identity = Arc::new(load_or_create_identity(data_dir)?);
@@ -862,6 +914,7 @@ impl NodeService {
         let paired_connections = Arc::new(PairedConnectionManager::new(
             identity.clone(),
             paired_store.clone(),
+            chat_store.clone(),
             access.clone(),
             presence.clone(),
             app_handle.clone(),
@@ -870,6 +923,7 @@ impl NodeService {
         let runtime = build_runtime(
             identity.clone(),
             paired_store.clone(),
+            chat_store.clone(),
             access.clone(),
             blocked.clone(),
             pending_nearby_invites.clone(),
@@ -910,6 +964,7 @@ impl NodeService {
             runtime,
             identity,
             paired_store,
+            chat_store,
             access,
             pairing_host_open,
             pairing_host_persistent,
@@ -1000,6 +1055,7 @@ impl NodeService {
         let new_runtime = build_runtime(
             self.identity.clone(),
             self.paired_store.clone(),
+            self.chat_store.clone(),
             self.access.clone(),
             self.blocked.clone(),
             self.pending_nearby_invites.clone(),
@@ -1216,6 +1272,123 @@ impl NodeService {
 
         self.deliver_invite(remote_endpoint_id, blob_ticket, file_count, total_size, true)
             .await
+    }
+
+    /// Sends a plain-text quick-chat message to an online paired device over
+    /// the persistent `CONTROL_ALPN` session and waits briefly for `TextAck`.
+    pub async fn send_text_message(
+        &self,
+        remote_endpoint_id: &str,
+        text: &str,
+        retry_message_id: Option<String>,
+    ) -> anyhow::Result<ChatMessageRecord> {
+        validate_chat_text(text)?;
+
+        let remote = EndpointId::from_str(remote_endpoint_id)?;
+        let in_allowlist = self.access.read().await.allowed.contains(&remote);
+        if !in_allowlist {
+            anyhow::bail!("unknown paired device");
+        }
+
+        let peer_id = remote_endpoint_id.trim().to_lowercase();
+        let conn = match self.paired_connections.live_session(&peer_id).await {
+            Some(c) => c,
+            None => self
+                .paired_connections
+                .wait_for_connection(&peer_id, Duration::from_secs(2))
+                .await
+                .ok_or_else(|| anyhow::anyhow!("Device is offline"))?,
+        };
+
+        let record = match retry_message_id {
+            Some(ref id) => match self.chat_store.prepare_retry(&peer_id, id, text)? {
+                Some(updated) => updated,
+                None => {
+                    let created = ChatMessageRecord {
+                        id: id.clone(),
+                        peer_endpoint_id: peer_id.clone(),
+                        direction: ChatDirection::Send,
+                        text: text.to_string(),
+                        created_at: protocol::identity::unix_now_ms(),
+                        status: ChatDeliveryStatus::Sending,
+                        error: None,
+                        unread: false,
+                    };
+                    self.chat_store.append_message(created)?.0
+                }
+            },
+            None => {
+                let created = ChatMessageRecord {
+                    id: uuid::Uuid::new_v4().simple().to_string(),
+                    peer_endpoint_id: peer_id.clone(),
+                    direction: ChatDirection::Send,
+                    text: text.to_string(),
+                    created_at: protocol::identity::unix_now_ms(),
+                    status: ChatDeliveryStatus::Sending,
+                    error: None,
+                    unread: false,
+                };
+                self.chat_store.append_message(created)?.0
+            }
+        };
+
+        let wire = ControlMessage::TextMessage {
+            message_id: record.id.clone(),
+            text: record.text.clone(),
+            sent_at: record.created_at,
+            sender_name: self.identity.display_name(),
+        };
+
+        let delivery_result: Result<(), String> = async {
+            let (mut send, mut recv) = conn
+                .open_bi()
+                .await
+                .map_err(|e| format!("Failed to open stream: {e}"))?;
+            write_message(&mut send, &wire)
+                .await
+                .map_err(|e| format!("Failed to send text: {e}"))?;
+            let _ = send.finish();
+
+            match tokio::time::timeout(Duration::from_secs(5), read_message(&mut recv)).await {
+                Ok(Ok(ControlMessage::TextAck { message_id, .. }))
+                    if message_id == record.id =>
+                {
+                    Ok(())
+                }
+                Ok(Ok(_)) => Err("Unexpected response from peer".to_string()),
+                Ok(Err(_)) => {
+                    Err("Peer did not acknowledge (offline or older app version)".to_string())
+                }
+                Err(_) => Err("Delivery acknowledgement timed out".to_string()),
+            }
+        }
+        .await;
+
+        let updated = match delivery_result {
+            Ok(()) => self
+                .chat_store
+                .update_status(&peer_id, &record.id, ChatDeliveryStatus::Delivered, None)?
+                .unwrap_or(ChatMessageRecord {
+                    status: ChatDeliveryStatus::Delivered,
+                    error: None,
+                    ..record
+                }),
+            Err(err_msg) => self
+                .chat_store
+                .update_status(
+                    &peer_id,
+                    &record.id,
+                    ChatDeliveryStatus::Failed,
+                    Some(err_msg.clone()),
+                )?
+                .unwrap_or(ChatMessageRecord {
+                    status: ChatDeliveryStatus::Failed,
+                    error: Some(err_msg),
+                    ..record
+                }),
+        };
+
+        Ok(updated)
     }
 
     /// Sends an already-minted share ticket to a nearby device — the same wire
@@ -2197,6 +2370,7 @@ fn endpoint_home_relay_url(endpoint: &Endpoint) -> Option<String> {
 async fn build_runtime(
     identity: Arc<DeviceIdentity>,
     paired_store: Arc<PairedDeviceStore>,
+    chat_store: Arc<ChatStore>,
     access: Arc<RwLock<AccessState>>,
     blocked: Arc<RwLock<HashSet<String>>>,
     pending_nearby_invites: Arc<RwLock<HashMap<String, PendingNearbyInvite>>>,
@@ -2260,6 +2434,7 @@ async fn build_runtime(
         ctx: ControlCtx {
             identity,
             paired_store,
+            chat_store,
             access,
             pairing_host_persistent,
             app_handle: app_handle.clone(),

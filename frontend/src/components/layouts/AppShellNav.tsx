@@ -3,12 +3,14 @@ import {
 	History,
 	LayoutGrid,
 	Mail,
+	MessageSquare,
 	Settings,
 } from 'lucide-react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from '@/i18n'
 import { IS_DESKTOP, IS_MOBILE, IS_TAURI } from '@/lib/platform'
 import { cn } from '@/lib/utils'
+import { useChatStore } from '@/store/chat-store'
 import { useOtpStore } from '@/store/otp-store'
 import { useReceiverContext } from '../receiver/ReceiverProvider'
 import { useSenderContext } from '../sender/SenderProvider'
@@ -63,6 +65,7 @@ export function DesktopWorkbenchRail() {
 	const { t } = useTranslation()
 	const location = useLocation()
 	const otpCount = useOtpStore((s) => s.items.length)
+	const chatUnread = useChatStore((s) => s.totalUnread)
 	const { isSharing, isTransporting } = useSenderContext()
 	const { isReceiving } = useReceiverContext()
 
@@ -81,6 +84,11 @@ export function DesktopWorkbenchRail() {
 			to: '/transfer',
 			labelKey: 'common:nav.transfer',
 			icon: ArrowLeftRight,
+		},
+		{
+			to: '/chat',
+			labelKey: 'common:nav.chat',
+			icon: MessageSquare,
 		},
 		...(IS_DESKTOP
 			? [
@@ -135,6 +143,11 @@ export function DesktopWorkbenchRail() {
 						{otpCount}
 					</span>
 				) : null}
+				{item.to === '/chat' && chatUnread > 0 ? (
+					<span className="absolute top-1.5 right-2 rounded-full bg-primary px-1 text-[10px] leading-tight text-primary-foreground">
+						{chatUnread > 99 ? '99+' : chatUnread}
+					</span>
+				) : null}
 				{item.to === '/transfer' && transferActive ? (
 					<span className="absolute top-2 right-2.5 h-2 w-2 rounded-full bg-primary" />
 				) : null}
@@ -157,6 +170,7 @@ export function DesktopWorkbenchRail() {
 export function MobileWorkbenchBottomNav() {
 	const { t } = useTranslation()
 	const location = useLocation()
+	const chatUnread = useChatStore((s) => s.totalUnread)
 	const { isSharing, isTransporting } = useSenderContext()
 	const { isReceiving } = useReceiverContext()
 
@@ -177,6 +191,11 @@ export function MobileWorkbenchBottomNav() {
 			icon: ArrowLeftRight,
 		},
 		{
+			to: '/chat',
+			labelKey: 'common:nav.chat',
+			icon: MessageSquare,
+		},
+		{
 			to: '/history',
 			labelKey: 'common:nav.history',
 			icon: History,
@@ -191,7 +210,7 @@ export function MobileWorkbenchBottomNav() {
 
 	return (
 		<nav
-			className="grid grid-cols-4 border-t border-border bg-background/85 backdrop-blur-md shrink-0"
+			className="grid grid-cols-5 border-t border-border bg-background/85 backdrop-blur-md shrink-0"
 			style={{
 				paddingBottom: 'var(--safe-area-bottom)',
 				paddingLeft: 'var(--safe-area-left)',
@@ -222,7 +241,12 @@ export function MobileWorkbenchBottomNav() {
 						<Icon className="h-4 w-4" />
 						<span>{t(item.labelKey)}</span>
 						{item.to === '/transfer' && transferActive ? (
-							<span className="absolute top-1.5 right-6 h-2 w-2 rounded-full bg-primary" />
+							<span className="absolute top-1.5 right-4 h-2 w-2 rounded-full bg-primary" />
+						) : null}
+						{item.to === '/chat' && chatUnread > 0 ? (
+							<span className="absolute top-1 right-3 rounded-full bg-primary px-1 text-[10px] leading-tight text-primary-foreground">
+								{chatUnread > 99 ? '99+' : chatUnread}
+							</span>
 						) : null}
 					</NavLink>
 				)

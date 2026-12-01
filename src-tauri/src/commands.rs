@@ -1417,12 +1417,17 @@ pub async fn init_node_service(app_handle: tauri::AppHandle) -> Result<(), Strin
         app_handle: app_handle.clone(),
     });
     let boxed_handle: AppHandle = Some(emitter);
-    let node = NodeService::start(
+    let chat_store = app_handle
+        .try_state::<Arc<engine::ChatStore>>()
+        .map(|s| s.inner().clone())
+        .unwrap_or_else(|| Arc::new(engine::ChatStore::new(&data_dir)));
+    let node = NodeService::start_with_chat_store(
         &data_dir,
         relay_mode,
         discovery_mode,
         discoverability,
         boxed_handle,
+        chat_store,
     )
     .await
     .map_err(|e| format!("Failed to start device node: {e}"))?;
@@ -2582,4 +2587,145 @@ pub async fn mail_watcher_list_statuses(
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,
 ) -> Result<Vec<crate::mail_watcher::config::MailAccountStatus>, String> {
     Ok(watcher.list_statuses())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_list_summaries(
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<Vec<engine::ChatConversationSummary>, String> {
+    chat_store.list_summaries().map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_list_messages(
+    peer_endpoint_id: String,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<Vec<engine::ChatMessageRecord>, String> {
+    chat_store
+        .list_messages(&peer_endpoint_id)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_send_message(
+    peer_endpoint_id: String,
+    text: String,
+    retry_message_id: Option<String>,
+    state: State<'_, AppStateMutex>,
+) -> Result<engine::ChatMessageRecord, String> {
+    let node = {
+        let guard = state.lock().await;
+        require_node_arc(&guard)?
+    };
+    node.send_text_message(&peer_endpoint_id, &text, retry_message_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_mark_read(
+    peer_endpoint_id: String,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<usize, String> {
+    chat_store
+        .mark_conversation_read(&peer_endpoint_id)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_delete_message(
+    peer_endpoint_id: String,
+    message_id: String,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<bool, String> {
+    chat_store
+        .delete_message(&peer_endpoint_id, &message_id)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_clear_conversation(
+    peer_endpoint_id: String,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<usize, String> {
+    chat_store
+        .clear_conversation(&peer_endpoint_id)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, any(desktop, target_os = "android", target_os = "ios")))]
+mod chat_store_tests {
+    use engine::{
+        ChatDeliveryStatus, ChatDirection, ChatMessageRecord, ChatStore, CHAT_MAX_TEXT_BYTES,
+        MAX_MESSAGES_PER_PEER,
+    };
+
+    fn unique_temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dashbeam-chat-test-{label}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn validates_and_persists_chat_lifecycle() {
+        let dir = unique_temp_dir("lifecycle");
+        let store = ChatStore::new(&dir);
+        let peer = "AA".repeat(32);
+
+        let (saved, inserted) = store
+            .append_message(ChatMessageRecord {
+                id: "m1".to_string(),
+                peer_endpoint_id: peer.clone(),
+                direction: ChatDirection::Receive,
+                text: "https://example.com".to_string(),
+                created_at: 100,
+                status: ChatDeliveryStatus::Delivered,
+                error: None,
+                unread: true,
+            })
+            .unwrap();
+        assert!(inserted);
+        assert_eq!(saved.peer_endpoint_id, "aa".repeat(32));
+
+        let summaries = store.list_summaries().unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].unread_count, 1);
+
+        assert_eq!(store.mark_conversation_read(&peer).unwrap(), 1);
+        assert_eq!(store.list_summaries().unwrap()[0].unread_count, 0);
+
+        for idx in 0..(MAX_MESSAGES_PER_PEER + 5) {
+            store
+                .append_message(ChatMessageRecord {
+                    id: format!("cap-{idx}"),
+                    peer_endpoint_id: peer.clone(),
+                    direction: ChatDirection::Send,
+                    text: format!("msg {idx}"),
+                    created_at: 200 + idx as u64,
+                    status: ChatDeliveryStatus::Delivered,
+                    error: None,
+                    unread: false,
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            store.list_messages(&peer).unwrap().len(),
+            MAX_MESSAGES_PER_PEER
+        );
+
+        assert!(engine::chat::validate_chat_text("ok").is_ok());
+        assert!(engine::chat::validate_chat_text("   ").is_err());
+        assert!(engine::chat::validate_chat_text(&"x".repeat(CHAT_MAX_TEXT_BYTES + 1)).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -178,4 +178,18 @@ mod tests {
             "\"paired-only\""
         );
     }
+
+    #[test]
+    fn chat_messages_require_pairing() {
+        assert!(!unpaired_message_allowed(&ControlMessage::TextMessage {
+            message_id: "1".to_string(),
+            text: "hi".to_string(),
+            sent_at: 1,
+            sender_name: "stranger".to_string(),
+        }));
+        assert!(!unpaired_message_allowed(&ControlMessage::TextAck {
+            message_id: "1".to_string(),
+            received_at: 1,
+        }));
+    }
 }

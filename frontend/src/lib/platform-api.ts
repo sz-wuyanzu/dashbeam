@@ -312,6 +312,16 @@ function invokeWebStub<T>(cmd: string, args?: Record<string, unknown>): T {
 		case 'mail_watcher_save_rules':
 		case 'mail_watcher_test_sandbox':
 			throw new WebPreviewError(cmd)
+		case 'chat_list_summaries':
+		case 'chat_list_messages':
+			return [] as unknown as T
+		case 'chat_mark_read':
+		case 'chat_clear_conversation':
+			return 0 as unknown as T
+		case 'chat_delete_message':
+			return false as unknown as T
+		case 'chat_send_message':
+			throw new WebPreviewError(cmd)
 		default:
 			console.warn(`[web] unhandled invoke: ${cmd}`)
 			throw new WebPreviewError()

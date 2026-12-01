@@ -1,3 +1,4 @@
+pub mod chat;
 pub mod device_identity;
 pub mod export;
 pub mod history;
@@ -22,6 +23,10 @@ pub use protocol::{
     apply_options, build_discovery_mode, fetch_metadata, get_or_create_secret, verify_discovery,
     AddrInfoOptions, AppHandle, DiscoveryConfigArg, DiscoveryModeOption, EventEmitter, FileMetadata,
     FilePreviewItem, ReceiveOptions, RelayModeOption, SendOptions, VerifyDiscoveryResponse,
+};
+pub use chat::{
+    ChatConversationSummary, ChatDeliveryStatus, ChatDirection, ChatMessageRecord, ChatStore,
+    MAX_MESSAGES_PER_PEER,
 };
 pub use device_identity::{
     load_or_create_identity, DeviceIdentity, DeviceInfo, PairedDeviceInfo, PairedDeviceStore,
