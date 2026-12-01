@@ -25,8 +25,8 @@ pub use protocol::{
     FilePreviewItem, ReceiveOptions, RelayModeOption, SendOptions, VerifyDiscoveryResponse,
 };
 pub use chat::{
-    ChatConversationSummary, ChatDeliveryStatus, ChatDirection, ChatMessageRecord, ChatStore,
-    MAX_MESSAGES_PER_PEER,
+    ChatAttachment, ChatConversationSummary, ChatDeliveryStatus, ChatDirection, ChatMessageKind,
+    ChatMessageRecord, ChatStore, MAX_MESSAGES_PER_PEER,
 };
 pub use device_identity::{
     load_or_create_identity, DeviceIdentity, DeviceInfo, PairedDeviceInfo, PairedDeviceStore,

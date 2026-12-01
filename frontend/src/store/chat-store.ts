@@ -2,13 +2,16 @@ import { create } from 'zustand'
 import { CHAT_MAX_MESSAGES_PER_PEER } from '@/lib/chat'
 import {
 	type ChatConversationSummary,
+	type ChatDeliveryStatus,
 	type ChatMessageRecord,
 	clearChatConversation,
 	deleteChatMessage,
 	listChatMessages,
 	listChatSummaries,
 	markChatRead,
+	recordChatAttachmentMessage,
 	sendChatMessage,
+	updateChatMessageStatus,
 } from '@/lib/chat-api'
 
 function normalizePeer(peerEndpointId: string): string {
@@ -75,6 +78,18 @@ interface ChatState {
 		text: string,
 		retryMessageId?: string
 	) => Promise<ChatMessageRecord>
+	recordAttachmentMessage: (
+		peerEndpointId: string,
+		paths: string[],
+		status?: ChatDeliveryStatus,
+		error?: string | null
+	) => Promise<ChatMessageRecord>
+	updateMessageStatus: (
+		peerEndpointId: string,
+		messageId: string,
+		status: ChatDeliveryStatus,
+		error?: string | null
+	) => Promise<ChatMessageRecord | null>
 	receiveIncoming: (
 		message: ChatMessageRecord,
 		markReadImmediately: boolean
@@ -225,6 +240,87 @@ export const useChatStore = create<ChatState>((set, get) => ({
 		})
 
 		return record
+	},
+
+	recordAttachmentMessage: async (peerEndpointId, paths, status, error) => {
+		const peer = normalizePeer(peerEndpointId)
+		const record = await recordChatAttachmentMessage(peer, paths, status, error)
+		set((state) => {
+			const existing = state.messagesByPeer[peer] ?? []
+			const updated = upsertMessageList(existing, record)
+			const prevSummary = state.summariesByPeer[peer]
+			const summary: ChatConversationSummary = state.loadedPeers[peer]
+				? (buildSummaryFromMessages(peer, updated) ?? {
+						peerEndpointId: peer,
+						lastMessage: record,
+						unreadCount: prevSummary?.unreadCount ?? 0,
+						totalCount: 1,
+					})
+				: {
+						peerEndpointId: peer,
+						lastMessage: record,
+						unreadCount: prevSummary?.unreadCount ?? 0,
+						totalCount: (prevSummary?.totalCount ?? 0) + 1,
+					}
+			const summariesByPeer = {
+				...state.summariesByPeer,
+				[peer]: summary,
+			}
+			return {
+				messagesByPeer: {
+					...state.messagesByPeer,
+					[peer]: updated,
+				},
+				summariesByPeer,
+				totalUnread: computeTotalUnread(summariesByPeer),
+			}
+		})
+		return record
+	},
+
+	updateMessageStatus: async (peerEndpointId, messageId, status, error) => {
+		const peer = normalizePeer(peerEndpointId)
+		const updatedRecord = await updateChatMessageStatus(
+			peer,
+			messageId,
+			status,
+			error
+		)
+		if (!updatedRecord) return null
+		set((state) => {
+			const existing = state.messagesByPeer[peer] ?? []
+			const updated = upsertMessageList(existing, updatedRecord)
+			const prevSummary = state.summariesByPeer[peer]
+			const summary: ChatConversationSummary = state.loadedPeers[peer]
+				? (buildSummaryFromMessages(peer, updated) ?? {
+						peerEndpointId: peer,
+						lastMessage: updatedRecord,
+						unreadCount: prevSummary?.unreadCount ?? 0,
+						totalCount: 1,
+					})
+				: {
+						peerEndpointId: peer,
+						lastMessage:
+							prevSummary?.lastMessage?.id === updatedRecord.id
+								? updatedRecord
+								: (prevSummary?.lastMessage ?? updatedRecord),
+						unreadCount: prevSummary?.unreadCount ?? 0,
+						totalCount: prevSummary?.totalCount ?? 1,
+					}
+			const summariesByPeer = {
+				...state.summariesByPeer,
+				[peer]: summary,
+			}
+			return {
+				messagesByPeer: {
+					...state.messagesByPeer,
+					[peer]: updated,
+				},
+				summariesByPeer,
+				totalUnread: computeTotalUnread(summariesByPeer),
+			}
+		})
+		return updatedRecord
 	},
 
 	receiveIncoming: (rawMessage, markReadImmediately) => {

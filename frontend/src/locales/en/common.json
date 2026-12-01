@@ -680,6 +680,16 @@
 			"idleDesc": "Pick files to share or switch to receive on the Transfer workspace.",
 			"pickFiles": "Pick files",
 			"receiveTab": "Receive"
+		},
+		"chatCard": {
+			"title": "Recent messages",
+			"subtitle": "Copy recent text or fire off a quick line to an online device",
+			"openLink": "Open Chat →",
+			"unreadBadge": "{{count}} unread",
+			"empty": "No device text messages yet. Open Chat to exchange text with paired devices.",
+			"selectDevice": "Select online device",
+			"quickInputPlaceholder": "Type a quick message and press Enter to send…",
+			"noOnlineDevices": "No paired devices are online right now. Quick send enables when a peer connects."
 		}
 	},
 	"otp": {
@@ -803,6 +813,23 @@
 		"sendFailedDesc": "Delivery could not be confirmed. Check that the device is online and retry.",
 		"deleteFailed": "Failed to delete message",
 		"clearFailed": "Failed to clear conversation",
-		"notificationTitle": "New message from {{sender}}"
+		"notificationTitle": "New message from {{sender}}",
+		"shortcutHintWithFile": "Enter to send · Shift+Enter for newline · Drop files or paste images to send",
+		"sendFileButton": "Send file to current device",
+		"dropToSendTitle": "Drop to send to {{name}}",
+		"dropToSendDesc": "Starts an encrypted P2P transfer and notifies the device",
+		"activeFileTransfer": "Sending {{name}} ({{pct}}%)",
+		"fileSendRequiresOnlineTitle": "Device is offline",
+		"fileSendRequiresOnlineDesc": "Select an online paired device before sending files or screenshots.",
+		"fileTransferBusyTitle": "Transfer already in progress",
+		"fileTransferBusyDesc": "Finish or stop the current transfer on the Transfer page first.",
+		"fileInviteSentTitle": "File transfer started",
+		"fileInviteSentDesc": "Sent {{count}} item(s) invite to {{name}}.",
+		"fileSendFailedTitle": "Failed to send file",
+		"fileSendFailedDesc": "Could not start the file transfer to this device.",
+		"statusSentAttachment": "Sent",
+		"attachmentMultiName": "{{name}} + {{count}} items",
+		"imageTooLargeTitle": "Clipboard image is too large",
+		"imageTooLargeDesc": "Pasted images support up to 20 MB. Drop larger images directly as files."
 	}
 }

@@ -629,6 +629,16 @@
 			"idleDesc": "选择文件即可发起共享，或前往传输工作区直接发给已配对设备。",
 			"pickFiles": "选择文件",
 			"receiveTab": "接收"
+		},
+		"chatCard": {
+			"title": "最近消息",
+			"subtitle": "快速复制最新文本或向在线设备发一句话",
+			"openLink": "进入对话 →",
+			"unreadBadge": "{{count}} 条未读",
+			"empty": "暂无设备文本消息，前往「对话」即可与在线设备互发文本。",
+			"selectDevice": "选择在线设备",
+			"quickInputPlaceholder": "输入一句话，按 Enter 快速发送给所选设备…",
+			"noOnlineDevices": "当前没有在线的已配对设备，设备上线后可在此快捷发送文本。"
 		}
 	},
 	"otp": {
@@ -752,6 +762,23 @@
 		"sendFailedDesc": "未能确认送达，请检查对方设备是否在线后重试。",
 		"deleteFailed": "删除消息失败",
 		"clearFailed": "清空对话失败",
-		"notificationTitle": "来自 {{sender}} 的新消息"
+		"notificationTitle": "来自 {{sender}} 的新消息",
+		"shortcutHintWithFile": "Enter 发送 · Shift+Enter 换行 · 支持拖入文件或粘贴截图直接发送",
+		"sendFileButton": "选择文件发送给当前设备",
+		"dropToSendTitle": "松手将文件发送给 {{name}}",
+		"dropToSendDesc": "将立即发起 P2P 加密传输并通知对方设备接收",
+		"activeFileTransfer": "正在发送 {{name}}（{{pct}}%）",
+		"fileSendRequiresOnlineTitle": "对方设备不在线",
+		"fileSendRequiresOnlineDesc": "请先选择一台在线的已配对设备再发送文件或截图。",
+		"fileTransferBusyTitle": "已有文件正在传输中",
+		"fileTransferBusyDesc": "请等待当前文件传输完成或前往「传输」页停止后再发。",
+		"fileInviteSentTitle": "已发起文件发送",
+		"fileInviteSentDesc": "已向 {{name}} 发送 {{count}} 项文件传输邀请。",
+		"fileSendFailedTitle": "发起文件发送失败",
+		"fileSendFailedDesc": "无法向对方发起文件传输，请重试。",
+		"statusSentAttachment": "已发出",
+		"attachmentMultiName": "{{name}} 等 {{count}} 项",
+		"imageTooLargeTitle": "剪贴板图片过大",
+		"imageTooLargeDesc": "粘贴截图最大支持 20 MB，更大图片请直接作为文件拖入发送。"
 	}
 }

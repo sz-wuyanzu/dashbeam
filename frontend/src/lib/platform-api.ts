@@ -321,6 +321,9 @@ function invokeWebStub<T>(cmd: string, args?: Record<string, unknown>): T {
 		case 'chat_delete_message':
 			return false as unknown as T
 		case 'chat_send_message':
+		case 'chat_record_attachment_message':
+		case 'chat_update_message_status':
+		case 'stage_clipboard_image':
 			throw new WebPreviewError(cmd)
 		default:
 			console.warn(`[web] unhandled invoke: ${cmd}`)

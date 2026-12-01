@@ -37,6 +37,29 @@ pub enum ChatDeliveryStatus {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatMessageKind {
+    #[default]
+    Text,
+    Image,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAttachment {
+    pub name: String,
+    #[serde(default)]
+    pub item_count: u32,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub thumbnail_data_url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessageRecord {
@@ -50,6 +73,10 @@ pub struct ChatMessageRecord {
     pub error: Option<String>,
     #[serde(default)]
     pub unread: bool,
+    #[serde(default)]
+    pub kind: ChatMessageKind,
+    #[serde(default)]
+    pub attachment: Option<ChatAttachment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,6 +407,8 @@ pub(crate) async fn handle_incoming_text_message(
         status: ChatDeliveryStatus::Delivered,
         error: None,
         unread: true,
+        kind: ChatMessageKind::Text,
+        attachment: None,
     };
 
     let Ok((saved, inserted)) = chat_store.append_message(record) else {
@@ -414,6 +443,8 @@ mod tests {
             status: ChatDeliveryStatus::Delivered,
             error: None,
             unread,
+            kind: ChatMessageKind::Text,
+            attachment: None,
         }
     }
 

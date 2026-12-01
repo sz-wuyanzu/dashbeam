@@ -268,6 +268,12 @@ pub fn run() {
             chat_delete_message,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_clear_conversation,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_record_attachment_message,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_update_message_status,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            stage_clipboard_image,
             #[cfg(desktop)]
             mail_watcher_list_accounts,
             #[cfg(desktop)]

@@ -1,9 +1,10 @@
-import { Check, Copy, Mail, Plus, Send, Trash2, Upload } from 'lucide-react'
-import { useState } from 'react'
+import { Check, Copy, Loader2, Mail, MessageSquare, Plus, Send, Trash2, Upload } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { MailProxyBadge } from '@/components/otp/MailProxyBadge'
 import { useReceiverContext } from '@/components/receiver/ReceiverProvider'
 import { useSenderContext } from '@/components/sender/SenderProvider'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
 	Frame,
@@ -12,13 +13,26 @@ import {
 	FramePanel,
 	FrameTitle,
 } from '@/components/ui/frame'
+import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
+import {
+	Select,
+	SelectItem,
+	SelectPopup,
+	SelectTrigger,
+	SelectValue,
+} from '@/components/ui/select'
+import { toastManager } from '@/components/ui/toast'
 import { useTranslation } from '@/i18n'
+import { formatChatTimestamp, shouldSendOnKeyDown, validateChatDraft } from '@/lib/chat'
 import { formatOtpCountdown, formatOtpReceivedTime } from '@/lib/otp'
-import { IS_DESKTOP } from '@/lib/platform'
+import { isPairedDeviceActive } from '@/lib/pairing-api'
+import { IS_DESKTOP, IS_TAURI } from '@/lib/platform'
 import { openDialog } from '@/lib/platform-api'
 import { copyTextToClipboard } from '@/lib/utils'
+import { useChatStore } from '@/store/chat-store'
 import { useOtpStore } from '@/store/otp-store'
+import { usePairingDataStore } from '@/store/pairing-data-store'
 import { useTransferTabStore } from '@/store/transfer-tab-store'
 
 function statusDotClass(state?: string) {
@@ -60,6 +74,104 @@ export function OverviewPage() {
 	} = useReceiverContext()
 
 	const [copiedId, setCopiedId] = useState<string | null>(null)
+	const [copiedChatId, setCopiedChatId] = useState<string | null>(null)
+	const [quickChatTarget, setQuickChatTarget] = useState<string>('')
+	const [quickChatText, setQuickChatText] = useState('')
+	const [isSendingQuickChat, setIsSendingQuickChat] = useState(false)
+
+	const pairedDevices = usePairingDataStore((s) => s.devices)
+	const summariesByPeer = useChatStore((s) => s.summariesByPeer)
+	const totalUnread = useChatStore((s) => s.totalUnread)
+	const selectChatPeer = useChatStore((s) => s.selectPeer)
+	const sendChat = useChatStore((s) => s.sendMessage)
+
+	const activeDevices = useMemo(
+		() => pairedDevices.filter(isPairedDeviceActive),
+		[pairedDevices]
+	)
+	const deviceById = useMemo(
+		() =>
+			new Map(
+				activeDevices.map((d) => [d.endpoint_id.toLowerCase(), d])
+			),
+		[activeDevices]
+	)
+	const onlineDevices = useMemo(
+		() => activeDevices.filter((d) => d.online),
+		[activeDevices]
+	)
+	const recentChats = useMemo(
+		() =>
+			Object.values(summariesByPeer)
+				.filter((s) => Boolean(s.lastMessage))
+				.sort(
+					(a, b) =>
+						(b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0)
+				)
+				.slice(0, 3),
+		[summariesByPeer]
+	)
+
+	useEffect(() => {
+		if (onlineDevices.length === 0) {
+			if (quickChatTarget !== '') setQuickChatTarget('')
+			return
+		}
+		const stillOnline = onlineDevices.some(
+			(d) => d.endpoint_id.toLowerCase() === quickChatTarget
+		)
+		if (!stillOnline) {
+			const preferred =
+				recentChats.find((c) =>
+					onlineDevices.some(
+						(d) => d.endpoint_id.toLowerCase() === c.peerEndpointId
+					)
+				)?.peerEndpointId ?? onlineDevices[0].endpoint_id.toLowerCase()
+			setQuickChatTarget(preferred)
+		}
+	}, [onlineDevices, quickChatTarget, recentChats])
+
+	const handleCopyChat = async (id: string, text: string) => {
+		try {
+			await copyTextToClipboard(text)
+			setCopiedChatId(id)
+			window.setTimeout(
+				() => setCopiedChatId((cur) => (cur === id ? null : cur)),
+				1500
+			)
+		} catch (error) {
+			console.error('Failed to copy recent chat message:', error)
+		}
+	}
+
+	const handleQuickChatSend = async () => {
+		if (!quickChatTarget || isSendingQuickChat) return
+		const check = validateChatDraft(quickChatText)
+		if (!check.ok) return
+		const text = quickChatText
+		setIsSendingQuickChat(true)
+		setQuickChatText('')
+		try {
+			const record = await sendChat(quickChatTarget, text)
+			if (record.status === 'failed') {
+				toastManager.add({
+					title: t('common:chat.sendFailedTitle'),
+					description: record.error || t('common:chat.sendFailedDesc'),
+					type: 'error',
+				})
+			}
+		} catch (error) {
+			setQuickChatText(text)
+			toastManager.add({
+				title: t('common:chat.sendFailedTitle'),
+				description:
+					error instanceof Error ? error.message : t('common:chat.sendFailedDesc'),
+				type: 'error',
+			})
+		} finally {
+			setIsSendingQuickChat(false)
+		}
+	}
 
 	const statusByAccount = new Map(statuses.map((s) => [s.accountId, s]))
 	const runningCount = accounts.filter((acc) => {
@@ -365,6 +477,183 @@ export function OverviewPage() {
 					</FramePanel>
 				</Frame>
 			</div>
+
+			{IS_TAURI ? (
+				<Frame className="flex flex-col">
+					<FrameHeader className="flex-row items-center justify-between gap-2">
+						<div className="flex items-center gap-2 min-w-0">
+							<MessageSquare className="h-4 w-4 text-muted-foreground shrink-0" />
+							<div className="min-w-0">
+								<div className="flex items-center gap-2">
+									<FrameTitle>{t('common:overview.chatCard.title')}</FrameTitle>
+									{totalUnread > 0 ? (
+										<Badge className="text-[11px] px-1.5 py-0">
+											{t('common:overview.chatCard.unreadBadge', {
+												count: totalUnread,
+											})}
+										</Badge>
+									) : null}
+								</div>
+								<FrameDescription>
+									{t('common:overview.chatCard.subtitle')}
+								</FrameDescription>
+							</div>
+						</div>
+						<Link
+							to="/chat"
+							className="text-xs text-primary hover:underline shrink-0"
+						>
+							{t('common:overview.chatCard.openLink')}
+						</Link>
+					</FrameHeader>
+					<FramePanel className="space-y-3">
+						{recentChats.length === 0 ? (
+							<div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-5 text-center text-xs text-muted-foreground">
+								{t('common:overview.chatCard.empty')}
+							</div>
+						) : (
+							<div className="space-y-2">
+								{recentChats.map((summary) => {
+									const last = summary.lastMessage
+									if (!last) return null
+									const peer = deviceById.get(summary.peerEndpointId)
+									const peerName =
+										peer?.display_name ??
+										summary.peerEndpointId.slice(0, 8)
+									const isCopied = copiedChatId === last.id
+									return (
+										<div
+											key={summary.peerEndpointId}
+											className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2"
+										>
+											<button
+												type="button"
+												onClick={() => {
+													void selectChatPeer(summary.peerEndpointId)
+													navigate('/chat')
+												}}
+												className="min-w-0 flex-1 text-left cursor-pointer group"
+											>
+												<div className="flex items-center gap-2">
+													<span
+														className={`h-2 w-2 rounded-full shrink-0 ${
+															peer?.online
+																? 'bg-emerald-500'
+																: 'bg-muted-foreground/40'
+														}`}
+													/>
+													<span className="truncate text-xs font-medium group-hover:text-primary transition-colors">
+														{peerName}
+													</span>
+													{summary.unreadCount > 0 ? (
+														<span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground">
+															{summary.unreadCount}
+														</span>
+													) : null}
+													<span className="font-mono text-[11px] text-muted-foreground">
+														{formatChatTimestamp(last.createdAt)}
+													</span>
+												</div>
+												<p className="mt-0.5 truncate text-xs text-muted-foreground">
+													{last.text.replace(/\s+/g, ' ')}
+												</p>
+											</button>
+											{last.kind !== 'image' && last.kind !== 'file' ? (
+												<Button
+													type="button"
+													size="sm"
+													variant="outline"
+													className="shrink-0"
+													onClick={() => void handleCopyChat(last.id, last.text)}
+												>
+													{isCopied ? (
+														<>
+															<Check className="h-3.5 w-3.5 mr-1" />
+															{t('common:otp.copied')}
+														</>
+													) : (
+														<>
+															<Copy className="h-3.5 w-3.5 mr-1" />
+															{t('common:otp.copy')}
+														</>
+													)}
+												</Button>
+											) : null}
+										</div>
+									)
+								})}
+							</div>
+						)}
+
+						{onlineDevices.length > 0 ? (
+							<div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1 border-t border-border">
+								<Select
+									value={quickChatTarget}
+									onValueChange={(value) => {
+										if (value) setQuickChatTarget(value)
+									}}
+								>
+									<SelectTrigger className="w-full sm:w-44 shrink-0 text-xs">
+										<SelectValue>
+											{deviceById.get(quickChatTarget)?.display_name ??
+												t('common:overview.chatCard.selectDevice')}
+										</SelectValue>
+									</SelectTrigger>
+									<SelectPopup>
+										{onlineDevices.map((d) => (
+											<SelectItem
+												key={d.endpoint_id}
+												value={d.endpoint_id.toLowerCase()}
+											>
+												{d.display_name}
+											</SelectItem>
+										))}
+									</SelectPopup>
+								</Select>
+								<Input
+									value={quickChatText}
+									onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+										setQuickChatText(e.target.value)
+									}
+									onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+										if (shouldSendOnKeyDown(e)) {
+											e.preventDefault()
+											void handleQuickChatSend()
+										}
+									}}
+									disabled={isSendingQuickChat}
+									placeholder={t('common:overview.chatCard.quickInputPlaceholder')}
+									className="flex-1 text-xs"
+								/>
+								<Button
+									type="button"
+									size="sm"
+									disabled={
+										isSendingQuickChat ||
+										!quickChatTarget ||
+										!validateChatDraft(quickChatText).ok
+									}
+									onClick={() => void handleQuickChatSend()}
+									className="shrink-0"
+								>
+									{isSendingQuickChat ? (
+										<Loader2 className="h-3.5 w-3.5 animate-spin" />
+									) : (
+										<>
+											<Send className="h-3.5 w-3.5 mr-1" />
+											{t('common:send')}
+										</>
+									)}
+								</Button>
+							</div>
+						) : (
+							<p className="text-xs text-muted-foreground pt-1 border-t border-border">
+								{t('common:overview.chatCard.noOnlineDevices')}
+							</p>
+						)}
+					</FramePanel>
+				</Frame>
+			) : null}
 		</div>
 	)
 }

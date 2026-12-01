@@ -3,16 +3,22 @@ import {
 	ArrowLeft,
 	Check,
 	Copy,
+	FileText,
+	Image as ImageIcon,
 	Loader2,
 	MessageSquare,
+	Paperclip,
 	RotateCcw,
 	Send,
 	ShieldCheck,
 	Trash2,
+	Upload,
 	WifiOff,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { FileCopyProgressDialog } from '@/components/common/FileCopyProgressDialog'
+import { useSenderContext } from '@/components/sender/SenderProvider'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -24,6 +30,7 @@ import {
 	DialogTitle,
 } from '@/components/ui/dialog'
 import { toastManager } from '@/components/ui/toast'
+import { useDragDrop } from '@/hooks/useDragDrop'
 import { useTranslation } from '@/i18n'
 import {
 	CHAT_MAX_TEXT_BYTES,
@@ -33,13 +40,14 @@ import {
 	splitTextSegments,
 	validateChatDraft,
 } from '@/lib/chat'
-import type { ChatMessageRecord } from '@/lib/chat-api'
+import { type ChatMessageRecord, stageClipboardImage } from '@/lib/chat-api'
 import { deviceTypeIcon } from '@/lib/device-icon'
 import { isPairedDeviceActive, isTrustedDevice, type PairedDevice } from '@/lib/pairing-api'
 import { IS_MOBILE } from '@/lib/platform'
-import { cn, copyTextToClipboard } from '@/lib/utils'
+import { cn, copyTextToClipboard, formatFileSize } from '@/lib/utils'
 import { useChatStore } from '@/store/chat-store'
 import { usePairingDataStore } from '@/store/pairing-data-store'
+import { useSenderStore } from '@/store/sender-store'
 
 function ChatMessageBody({ text }: { text: string }) {
 	const keyedSegments = useMemo(() => {
@@ -82,15 +90,34 @@ export function ChatPage() {
 	const setActiveViewPeer = useChatStore((s) => s.setActiveViewPeer)
 	const markRead = useChatStore((s) => s.markRead)
 	const sendMessage = useChatStore((s) => s.sendMessage)
+	const recordAttachmentMessage = useChatStore((s) => s.recordAttachmentMessage)
+	const updateMessageStatus = useChatStore((s) => s.updateMessageStatus)
 	const deleteMessage = useChatStore((s) => s.deleteMessage)
 	const clearConversation = useChatStore((s) => s.clearConversation)
 
 	const [draftByPeer, setDraftByPeer] = useState<Record<string, string>>({})
 	const [isSending, setIsSending] = useState(false)
+	const [isSendingFiles, setIsSendingFiles] = useState(false)
 	const [retryingId, setRetryingId] = useState<string | null>(null)
 	const [copiedId, setCopiedId] = useState<string | null>(null)
 	const [mobileShowDetail, setMobileShowDetail] = useState(false)
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false)
+	const [previewImage, setPreviewImage] = useState<{
+		src: string
+		title: string
+	} | null>(null)
+
+	const {
+		isSharing,
+		isTransporting,
+		isCompleted,
+		transferProgress,
+		selectedPath,
+		handleFilesSelect,
+		clearSelectedPath,
+		resetForNewTransfer,
+		sendToPairedDevice,
+	} = useSenderContext()
 
 	const messagesEndRef = useRef<HTMLDivElement | null>(null)
 
@@ -224,9 +251,137 @@ export function ChatPage() {
 		}
 	}, [draftByPeer, isSending, selectedDevice, selectedKey, sendMessage, t])
 
+	const handleChatFilesSelected = useCallback(
+		async (
+			paths: string[],
+			pathType?: 'file' | 'directory',
+			existingMessageId?: string
+		) => {
+			if (paths.length === 0) return
+			if (!selectedDevice?.online) {
+				toastManager.add({
+					title: t('common:chat.fileSendRequiresOnlineTitle'),
+					description: t('common:chat.fileSendRequiresOnlineDesc'),
+					type: 'warning',
+				})
+				return
+			}
+			if (isSharing || isTransporting || isSendingFiles) {
+				toastManager.add({
+					title: t('common:chat.fileTransferBusyTitle'),
+					description: t('common:chat.fileTransferBusyDesc'),
+					type: 'warning',
+				})
+				return
+			}
+
+			setIsSendingFiles(true)
+			let recordedId = existingMessageId ?? null
+			try {
+				if (recordedId) {
+					await updateMessageStatus(
+						selectedDevice.endpoint_id,
+						recordedId,
+						'sending',
+						null
+					)
+				} else {
+					const created = await recordAttachmentMessage(
+						selectedDevice.endpoint_id,
+						paths,
+						'sending',
+						null
+					)
+					recordedId = created.id
+				}
+
+				if (isCompleted || useSenderStore.getState().ticket) {
+					await resetForNewTransfer()
+				}
+				clearSelectedPath()
+				await handleFilesSelect(paths, pathType)
+				const ok = await sendToPairedDevice(selectedDevice.endpoint_id)
+				if (ok) {
+					if (recordedId) {
+						await updateMessageStatus(
+							selectedDevice.endpoint_id,
+							recordedId,
+							'delivered',
+							null
+						)
+					}
+					toastManager.add({
+						title: t('common:chat.fileInviteSentTitle'),
+						description: t('common:chat.fileInviteSentDesc', {
+							name: selectedDevice.display_name,
+							count: paths.length,
+						}),
+						type: 'success',
+					})
+				} else {
+					if (recordedId) {
+						await updateMessageStatus(
+							selectedDevice.endpoint_id,
+							recordedId,
+							'failed',
+							t('common:chat.fileSendFailedDesc')
+						)
+					}
+					clearSelectedPath()
+				}
+			} catch (error) {
+				const errMsg =
+					error instanceof Error
+						? error.message
+						: t('common:chat.fileSendFailedDesc')
+				if (recordedId) {
+					await updateMessageStatus(
+						selectedDevice.endpoint_id,
+						recordedId,
+						'failed',
+						errMsg
+					).catch(() => {})
+				}
+				clearSelectedPath()
+				toastManager.add({
+					title: t('common:chat.fileSendFailedTitle'),
+					description: errMsg,
+					type: 'error',
+				})
+			} finally {
+				setIsSendingFiles(false)
+			}
+		},
+		[
+			clearSelectedPath,
+			handleFilesSelect,
+			isCompleted,
+			isSendingFiles,
+			isSharing,
+			isTransporting,
+			recordAttachmentMessage,
+			resetForNewTransfer,
+			selectedDevice,
+			sendToPairedDevice,
+			t,
+			updateMessageStatus,
+		]
+	)
+
 	const handleRetry = useCallback(
 		async (msg: ChatMessageRecord) => {
 			if (!selectedDevice?.online || retryingId) return
+			if (msg.kind === 'image' || msg.kind === 'file') {
+				const paths = msg.attachment?.paths ?? []
+				if (paths.length === 0) return
+				setRetryingId(msg.id)
+				try {
+					await handleChatFilesSelected(paths, undefined, msg.id)
+				} finally {
+					setRetryingId(null)
+				}
+				return
+			}
 			setRetryingId(msg.id)
 			try {
 				const updated = await sendMessage(
@@ -254,7 +409,7 @@ export function ChatPage() {
 				setRetryingId(null)
 			}
 		},
-		[retryingId, selectedDevice, sendMessage, t]
+		[handleChatFilesSelected, retryingId, selectedDevice, sendMessage, t]
 	)
 
 	const handleCopyMessage = useCallback(
@@ -301,6 +456,74 @@ export function ChatPage() {
 			})
 		}
 	}, [clearConversation, selectedKey, t])
+
+	const handleChatSingleFile = useCallback(
+		async (path: string, pathType?: 'file' | 'directory') => {
+			await handleChatFilesSelected([path], pathType)
+		},
+		[handleChatFilesSelected]
+	)
+
+	const {
+		isDragActive,
+		isCopying,
+		copyProgress,
+		copyFileName,
+		copyTotalBytes,
+		cancelCopy,
+		browseFile,
+	} = useDragDrop(handleChatSingleFile, handleChatFilesSelected)
+
+	const handlePaste = useCallback(
+		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+			const items = Array.from(e.clipboardData?.items ?? [])
+			const imageItem = items.find(
+				(item) => item.kind === 'file' && item.type.startsWith('image/')
+			)
+			const imageFile =
+				imageItem?.getAsFile() ??
+				Array.from(e.clipboardData?.files ?? []).find((f) =>
+					f.type.startsWith('image/')
+				)
+			if (!imageFile) return
+
+			e.preventDefault()
+			if (!selectedDevice?.online) {
+				toastManager.add({
+					title: t('common:chat.fileSendRequiresOnlineTitle'),
+					description: t('common:chat.fileSendRequiresOnlineDesc'),
+					type: 'warning',
+				})
+				return
+			}
+			if (imageFile.size > 20 * 1024 * 1024) {
+				toastManager.add({
+					title: t('common:chat.imageTooLargeTitle'),
+					description: t('common:chat.imageTooLargeDesc'),
+					type: 'warning',
+				})
+				return
+			}
+
+			void (async () => {
+				try {
+					const buf = await imageFile.arrayBuffer()
+					const stagedPath = await stageClipboardImage(
+						new Uint8Array(buf),
+						imageFile.type
+					)
+					await handleChatFilesSelected([stagedPath], 'file')
+				} catch (error) {
+					toastManager.add({
+						title: t('common:chat.fileSendFailedTitle'),
+						description: error instanceof Error ? error.message : undefined,
+						type: 'error',
+					})
+				}
+			})()
+		},
+		[handleChatFilesSelected, selectedDevice, t]
+	)
 
 	const showListPane = !IS_MOBILE || !mobileShowDetail || !selectedDevice
 	const showDetailPane = !IS_MOBILE || (mobileShowDetail && Boolean(selectedDevice))
@@ -411,7 +634,7 @@ export function ChatPage() {
 											{trusted ? (
 												<div className="mt-1 inline-flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400">
 													<ShieldCheck className="h-3 w-3" />
-													<span>{t('common:settings.devices.trusted')}</span>
+													<span>{t('common:transfer.pairedPanel.trusted')}</span>
 												</div>
 											) : null}
 										</div>
@@ -424,10 +647,23 @@ export function ChatPage() {
 					{/* Active Conversation Pane */}
 					<section
 						className={cn(
-							'flex min-h-0 flex-col bg-background/40',
+							'relative flex min-h-0 flex-col bg-background/40',
 							showDetailPane ? 'flex' : 'hidden md:flex'
 						)}
 					>
+						{isDragActive && selectedDevice?.online ? (
+							<div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary bg-background/85 backdrop-blur-xs text-center p-6">
+								<Upload className="h-8 w-8 text-primary" />
+								<p className="text-sm font-semibold text-foreground">
+									{t('common:chat.dropToSendTitle', {
+										name: selectedDevice.display_name,
+									})}
+								</p>
+								<p className="text-xs text-muted-foreground">
+									{t('common:chat.dropToSendDesc')}
+								</p>
+							</div>
+						) : null}
 						{selectedDevice ? (
 							<>
 								{/* Conversation Header */}
@@ -519,7 +755,80 @@ export function ChatPage() {
 																: 'bg-card text-foreground border-border rounded-bl-sm'
 														)}
 													>
-														<ChatMessageBody text={msg.text} />
+														{msg.kind === 'image' && msg.attachment ? (
+															<div className="space-y-1.5">
+																{msg.attachment.thumbnailDataUrl ? (
+																	<button
+																		type="button"
+																		onClick={() =>
+																			setPreviewImage({
+																				src: msg.attachment?.thumbnailDataUrl ?? '',
+																				title: msg.attachment?.name ?? '',
+																			})
+																		}
+																		className="block overflow-hidden rounded-xl border border-black/10 dark:border-white/10 bg-black/5 cursor-zoom-in"
+																	>
+																		<img
+																			src={msg.attachment.thumbnailDataUrl}
+																			alt={msg.attachment.name}
+																			className="max-h-60 max-w-[260px] sm:max-w-[320px] object-contain"
+																		/>
+																	</button>
+																) : (
+																	<div className="flex items-center gap-2 rounded-lg bg-black/10 dark:bg-white/10 px-3 py-2 text-xs">
+																		<ImageIcon className="h-4 w-4 shrink-0" />
+																		<span className="truncate font-medium">
+																			{msg.attachment.name}
+																		</span>
+																	</div>
+																)}
+																<div
+																	className={cn(
+																		'flex items-center justify-between gap-2 text-[11px]',
+																		isOutgoing
+																			? 'text-primary-foreground/80'
+																			: 'text-muted-foreground'
+																	)}
+																>
+																	<span className="truncate max-w-[200px]">
+																		{msg.attachment.name}
+																	</span>
+																	{msg.attachment.totalBytes > 0 ? (
+																		<span className="font-mono shrink-0">
+																			{formatFileSize(msg.attachment.totalBytes)}
+																		</span>
+																	) : null}
+																</div>
+															</div>
+														) : msg.kind === 'file' && msg.attachment ? (
+															<div className="flex items-center gap-2.5 rounded-xl bg-black/10 dark:bg-white/10 px-3 py-2">
+																<FileText className="h-5 w-5 shrink-0 opacity-85" />
+																<div className="min-w-0 flex-1">
+																	<div className="truncate text-sm font-medium">
+																		{msg.attachment.itemCount > 1
+																			? t('common:chat.attachmentMultiName', {
+																					name: msg.attachment.name,
+																					count: msg.attachment.itemCount,
+																				})
+																			: msg.attachment.name}
+																	</div>
+																	{msg.attachment.totalBytes > 0 ? (
+																		<div
+																			className={cn(
+																				'text-[11px] font-mono',
+																				isOutgoing
+																					? 'text-primary-foreground/75'
+																					: 'text-muted-foreground'
+																			)}
+																		>
+																			{formatFileSize(msg.attachment.totalBytes)}
+																		</div>
+																	) : null}
+																</div>
+															</div>
+														) : (
+															<ChatMessageBody text={msg.text} />
+														)}
 
 														<div
 															className={cn(
@@ -543,7 +852,9 @@ export function ChatPage() {
 															{isOutgoing && msg.status === 'delivered' ? (
 																<span className="inline-flex items-center gap-0.5">
 																	<Check className="h-3 w-3" />
-																	{t('common:chat.statusDelivered')}
+																	{msg.kind === 'image' || msg.kind === 'file'
+																		? t('common:chat.statusSentAttachment')
+																		: t('common:chat.statusDelivered')}
 																</span>
 															) : null}
 
@@ -564,28 +875,30 @@ export function ChatPage() {
 																</button>
 															) : null}
 
-															<button
-																type="button"
-																onClick={() => void handleCopyMessage(msg)}
-																className={cn(
-																	'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
-																	isOutgoing
-																		? 'hover:bg-primary-foreground/15'
-																		: 'hover:bg-muted'
-																)}
-															>
-																{isCopied ? (
-																	<>
-																		<Check className="h-3 w-3" />
-																		<span>{t('common:otp.copied')}</span>
-																	</>
-																) : (
-																	<>
-																		<Copy className="h-3 w-3" />
-																		<span>{t('common:otp.copy')}</span>
-																	</>
-																)}
-															</button>
+															{msg.kind !== 'image' && msg.kind !== 'file' ? (
+																<button
+																	type="button"
+																	onClick={() => void handleCopyMessage(msg)}
+																	className={cn(
+																		'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
+																		isOutgoing
+																			? 'hover:bg-primary-foreground/15'
+																			: 'hover:bg-muted'
+																	)}
+																>
+																	{isCopied ? (
+																		<>
+																			<Check className="h-3 w-3" />
+																			<span>{t('common:otp.copied')}</span>
+																		</>
+																	) : (
+																		<>
+																			<Copy className="h-3 w-3" />
+																			<span>{t('common:otp.copy')}</span>
+																		</>
+																	)}
+																</button>
+															) : null}
 
 															<button
 																type="button"
@@ -619,6 +932,25 @@ export function ChatPage() {
 
 								{/* Bottom Composer */}
 								<div className="border-t border-border bg-card/70 p-3 space-y-2">
+									{isSharing || isTransporting ? (
+										<div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-1.5 text-xs">
+											<span className="truncate text-muted-foreground">
+												{t('common:chat.activeFileTransfer', {
+													name:
+														selectedPath?.split(/[/\\]/).pop() ??
+														t('common:overview.transferCard.sharingActive'),
+													pct: Math.round(transferProgress?.percentage ?? 0),
+												})}
+											</span>
+											<Link
+												to="/transfer"
+												className="shrink-0 font-medium text-primary hover:underline"
+											>
+												{t('common:overview.transferCard.viewProgress')}
+											</Link>
+										</div>
+									) : null}
+
 									{!selectedDevice.online ? (
 										<div className="flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
 											<WifiOff className="h-4 w-4 shrink-0" />
@@ -627,6 +959,27 @@ export function ChatPage() {
 									) : null}
 
 									<div className="flex items-end gap-2">
+										<Button
+											type="button"
+											variant="outline"
+											size="icon"
+											disabled={
+												!selectedDevice.online ||
+												isSendingFiles ||
+												isSharing ||
+												isTransporting
+											}
+											onClick={() => void browseFile()}
+											className="shrink-0 h-10 w-10"
+											title={t('common:chat.sendFileButton')}
+											aria-label={t('common:chat.sendFileButton')}
+										>
+											{isSendingFiles ? (
+												<Loader2 className="h-4 w-4 animate-spin" />
+											) : (
+												<Paperclip className="h-4 w-4" />
+											)}
+										</Button>
 										<textarea
 											rows={2}
 											disabled={!selectedDevice.online || isSending}
@@ -639,6 +992,7 @@ export function ChatPage() {
 													[selectedKey]: val,
 												}))
 											}}
+											onPaste={handlePaste}
 											onKeyDown={(e) => {
 												if (shouldSendOnKeyDown(e)) {
 													e.preventDefault()
@@ -681,7 +1035,7 @@ export function ChatPage() {
 												? t('common:chat.limitHint', {
 														limit: formatChatBytes(CHAT_MAX_TEXT_BYTES),
 													})
-												: t('common:chat.shortcutHint')}
+												: t('common:chat.shortcutHintWithFile')}
 										</span>
 										<span
 											className={cn(
@@ -737,6 +1091,38 @@ export function ChatPage() {
 							{t('common:chat.clearButton')}
 						</Button>
 					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			<FileCopyProgressDialog
+				open={isCopying}
+				fileName={copyFileName}
+				progress={copyProgress}
+				totalBytes={copyTotalBytes}
+				onCancel={cancelCopy}
+			/>
+
+			<Dialog
+				open={Boolean(previewImage)}
+				onOpenChange={(open) => {
+					if (!open) setPreviewImage(null)
+				}}
+			>
+				<DialogContent className="max-w-3xl">
+					<DialogHeader>
+						<DialogTitle className="truncate pr-6">
+							{previewImage?.title}
+						</DialogTitle>
+					</DialogHeader>
+					{previewImage ? (
+						<div className="flex items-center justify-center rounded-lg bg-black/5 dark:bg-black/30 p-2 max-h-[70vh] overflow-auto">
+							<img
+								src={previewImage.src}
+								alt={previewImage.title}
+								className="max-h-[65vh] w-auto rounded object-contain"
+							/>
+						</div>
+					) : null}
 				</DialogContent>
 			</Dialog>
 		</div>

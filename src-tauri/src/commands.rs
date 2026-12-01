@@ -2659,11 +2659,184 @@ pub async fn chat_clear_conversation(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn clipboard_image_extension(mime_type: Option<&str>) -> &'static str {
+    match mime_type.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("image/jpeg" | "image/jpg") => "jpg",
+        Some("image/webp") => "webp",
+        Some("image/gif") => "gif",
+        _ => "png",
+    }
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn write_staged_clipboard_image(
+    base_temp_dir: &std::path::Path,
+    bytes: &[u8],
+    mime_type: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    const MAX_CLIPBOARD_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+    if bytes.is_empty() {
+        return Err("Clipboard image is empty".to_string());
+    }
+    if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err("Clipboard image exceeds 20 MB limit".to_string());
+    }
+    let ext = clipboard_image_extension(mime_type);
+    let dir = base_temp_dir.join(format!(
+        "{}clip-{}",
+        engine::storage::SEND_DIR_PREFIX,
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file_path = dir.join(format!("clipboard-image.{ext}"));
+    std::fs::write(&file_path, bytes).map_err(|e| e.to_string())?;
+    Ok(file_path)
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn is_previewable_image_path(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
+    )
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn generate_chat_image_data_url(file_path: &std::path::Path) -> Option<String> {
+    use base64::{engine::general_purpose, Engine as _};
+    use image::codecs::jpeg::JpegEncoder;
+    use std::io::Cursor;
+
+    if !file_path.is_file() {
+        return None;
+    }
+    let img = image::open(file_path).ok()?;
+    let thumb = img.thumbnail(640, 640);
+    let mut buf = Cursor::new(Vec::new());
+    let mut encoder = JpegEncoder::new_with_quality(&mut buf, 78);
+    encoder.encode_image(&thumb).ok()?;
+    let b64 = general_purpose::STANDARD.encode(buf.into_inner());
+    Some(format!("data:image/jpeg;base64,{b64}"))
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn build_chat_attachment_record(
+    peer_endpoint_id: &str,
+    paths: Vec<String>,
+    status: engine::ChatDeliveryStatus,
+    error: Option<String>,
+) -> Result<engine::ChatMessageRecord, String> {
+    if paths.is_empty() {
+        return Err("No attachment paths provided".to_string());
+    }
+    let first_path = std::path::Path::new(&paths[0]);
+    let name = first_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("file")
+        .to_string();
+    let item_count = paths.len() as u32;
+    let total_bytes: u64 = paths
+        .iter()
+        .map(|p| {
+            std::fs::metadata(p)
+                .map(|m| if m.is_file() { m.len() } else { 0 })
+                .unwrap_or(0)
+        })
+        .sum();
+
+    let is_single_image = paths.len() == 1 && is_previewable_image_path(first_path);
+    let (kind, thumbnail_data_url, text) = if is_single_image {
+        let thumb = generate_chat_image_data_url(first_path);
+        (engine::ChatMessageKind::Image, thumb, format!("[图片] {name}"))
+    } else {
+        let summary = if item_count > 1 {
+            format!("[文件] {name} (+{})", item_count - 1)
+        } else {
+            format!("[文件] {name}")
+        };
+        (engine::ChatMessageKind::File, None, summary)
+    };
+
+    Ok(engine::ChatMessageRecord {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        peer_endpoint_id: peer_endpoint_id.trim().to_lowercase(),
+        direction: engine::ChatDirection::Send,
+        text,
+        created_at: engine::unix_now_ms(),
+        status,
+        error,
+        unread: false,
+        kind,
+        attachment: Some(engine::ChatAttachment {
+            name,
+            item_count,
+            total_bytes,
+            paths,
+            thumbnail_data_url,
+        }),
+    })
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_record_attachment_message(
+    peer_endpoint_id: String,
+    paths: Vec<String>,
+    status: Option<engine::ChatDeliveryStatus>,
+    error: Option<String>,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<engine::ChatMessageRecord, String> {
+    let record = build_chat_attachment_record(
+        &peer_endpoint_id,
+        paths,
+        status.unwrap_or(engine::ChatDeliveryStatus::Sending),
+        error,
+    )?;
+    chat_store
+        .append_message(record)
+        .map(|(saved, _)| saved)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_update_message_status(
+    peer_endpoint_id: String,
+    message_id: String,
+    status: engine::ChatDeliveryStatus,
+    error: Option<String>,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<Option<engine::ChatMessageRecord>, String> {
+    chat_store
+        .update_status(&peer_endpoint_id, &message_id, status, error)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn stage_clipboard_image(
+    bytes: Vec<u8>,
+    mime_type: Option<String>,
+) -> Result<String, String> {
+    let file_path = write_staged_clipboard_image(
+        &engine::storage::temp_dir(),
+        &bytes,
+        mime_type.as_deref(),
+    )?;
+    Ok(file_path.to_string_lossy().into_owned())
+}
+
 #[cfg(all(test, any(desktop, target_os = "android", target_os = "ios")))]
 mod chat_store_tests {
     use engine::{
-        ChatDeliveryStatus, ChatDirection, ChatMessageRecord, ChatStore, CHAT_MAX_TEXT_BYTES,
-        MAX_MESSAGES_PER_PEER,
+        ChatDeliveryStatus, ChatDirection, ChatMessageKind, ChatMessageRecord, ChatStore,
+        CHAT_MAX_TEXT_BYTES, MAX_MESSAGES_PER_PEER,
     };
 
     fn unique_temp_dir(label: &str) -> std::path::PathBuf {
@@ -2691,6 +2864,8 @@ mod chat_store_tests {
                 status: ChatDeliveryStatus::Delivered,
                 error: None,
                 unread: true,
+                kind: ChatMessageKind::Text,
+                attachment: None,
             })
             .unwrap();
         assert!(inserted);
@@ -2714,6 +2889,8 @@ mod chat_store_tests {
                     status: ChatDeliveryStatus::Delivered,
                     error: None,
                     unread: false,
+                    kind: ChatMessageKind::Text,
+                    attachment: None,
                 })
                 .unwrap();
         }
@@ -2725,6 +2902,27 @@ mod chat_store_tests {
         assert!(engine::chat::validate_chat_text("ok").is_ok());
         assert!(engine::chat::validate_chat_text("   ").is_err());
         assert!(engine::chat::validate_chat_text(&"x".repeat(CHAT_MAX_TEXT_BYTES + 1)).is_err());
+
+        let staged = super::write_staged_clipboard_image(&dir, b"pngbytes", Some("image/webp"))
+            .unwrap();
+        assert!(staged.exists());
+        assert_eq!(staged.extension().and_then(|e| e.to_str()), Some("webp"));
+        assert!(staged
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(engine::storage::SEND_DIR_PREFIX)));
+        assert!(super::write_staged_clipboard_image(&dir, &[], Some("image/png")).is_err());
+
+        let img_record = super::build_chat_attachment_record(
+            &peer,
+            vec![staged.to_string_lossy().into_owned()],
+            ChatDeliveryStatus::Delivered,
+            None,
+        )
+        .unwrap();
+        assert_eq!(img_record.kind, ChatMessageKind::Image);
+        assert_eq!(img_record.attachment.as_ref().unwrap().item_count, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

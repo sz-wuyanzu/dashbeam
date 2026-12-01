@@ -26,7 +26,7 @@ use tracing::debug;
 
 use crate::chat::{
     handle_incoming_text_message, validate_chat_text, ChatDeliveryStatus, ChatDirection,
-    ChatMessageRecord, ChatStore,
+    ChatMessageKind, ChatMessageRecord, ChatStore,
 };
 use crate::device_identity::{
     load_or_create_identity, DeviceIdentity, DeviceInfo, PairedDeviceInfo, PairedDeviceStore,
@@ -1313,6 +1313,8 @@ impl NodeService {
                         status: ChatDeliveryStatus::Sending,
                         error: None,
                         unread: false,
+                        kind: ChatMessageKind::Text,
+                        attachment: None,
                     };
                     self.chat_store.append_message(created)?.0
                 }
@@ -1327,6 +1329,8 @@ impl NodeService {
                     status: ChatDeliveryStatus::Sending,
                     error: None,
                     unread: false,
+                    kind: ChatMessageKind::Text,
+                    attachment: None,
                 };
                 self.chat_store.append_message(created)?.0
             }
