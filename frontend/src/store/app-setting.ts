@@ -27,6 +27,8 @@ export type AppSettingsState = {
 	discoveryMode: 'default' | 'custom'
 	pkarrRelayUrl: string
 	dnsOrigin: string
+	proxyMode: 'system' | 'direct' | 'custom'
+	proxyUrl: string
 	showBroadcastToggle: boolean
 	/**
 	 * Whether the footer shows the relay status button. Off by default — the
@@ -76,6 +78,8 @@ export type AppSettingsActions = {
 	setDiscoveryMode: (value: 'default' | 'custom') => void
 	setPkarrRelayUrl: (value: string) => void
 	setDnsOrigin: (value: string) => void
+	setProxyMode: (value: 'system' | 'direct' | 'custom') => void
+	setProxyUrl: (value: string) => void
 	setShowBroadcastToggle: (value: boolean) => void
 	setShowRelayStatus: (value: boolean) => void
 	setDiscoverability: (value: 'everyone' | 'paired-only' | 'off') => void
@@ -149,6 +153,9 @@ export const useAppSettingStore = create<AppSettings>()(
 				set({ discoveryMode: value }),
 			setPkarrRelayUrl: (value: string) => set({ pkarrRelayUrl: value }),
 			setDnsOrigin: (value: string) => set({ dnsOrigin: value }),
+			setProxyMode: (value: 'system' | 'direct' | 'custom') =>
+				set({ proxyMode: value }),
+			setProxyUrl: (value: string) => set({ proxyUrl: value }),
 			setShowBroadcastToggle: (value: boolean) =>
 				set({ showBroadcastToggle: value }),
 			setShowRelayStatus: (value: boolean) => set({ showRelayStatus: value }),

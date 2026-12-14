@@ -233,10 +233,29 @@ pub async fn download_to_store(
 
     let collection = Collection::load(hash_and_format.hash, db).await?;
 
+    let mut manifest_hash = None;
     let mut file_names: Vec<String> = Vec::new();
-    for (name, _hash) in collection.iter() {
+    for (name, hash) in collection.iter() {
+        if name == crate::EMPTY_DIRS_MANIFEST_NAME {
+            manifest_hash = Some(*hash);
+            continue;
+        }
         file_names.push(name.to_string());
     }
+
+    let (total_files, payload_size) = if let Some(hash) = manifest_hash {
+        let manifest_len = db
+            .get_bytes(hash)
+            .await
+            .map(|b| b.len() as u64)
+            .unwrap_or(0);
+        (
+            total_files.saturating_sub(1),
+            payload_size.saturating_sub(manifest_len),
+        )
+    } else {
+        (total_files, payload_size)
+    };
 
     if !file_names.is_empty() {
         let file_names_json =
@@ -263,7 +282,7 @@ pub async fn fetch_metadata(
 ) -> anyhow::Result<FileMetadata> {
     // parse ticket and extract address
     let ticket = BlobTicket::from_str(&ticket_str)?;
-    let addr = ticket.addr().clone();
+    let addr = crate::types::normalize_endpoint_addr_relays(ticket.addr().clone());
 
     // Create a temporary endpoint to connect and fetch metadata
     let secret_key = get_or_create_secret()?;
@@ -283,6 +302,7 @@ pub async fn fetch_metadata(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
+        builder = crate::proxy::apply_proxy_to_builder(builder, &options.proxy_mode);
         if ticket.addr().relay_urls().count() == 0 && ticket.addr().ip_addrs().count() == 0 {
             builder = match &discovery_mode {
                 DiscoveryModeOption::Custom {

@@ -5,6 +5,7 @@ pub mod nearby;
 pub mod pairing;
 pub mod pairing_auth;
 pub mod progress;
+pub mod proxy;
 pub mod receive;
 pub mod relay;
 pub mod send;
@@ -13,7 +14,9 @@ pub mod tls_config;
 pub mod types;
 
 pub use control::{
-    ControlMessage, InviteResponse, PairingTicket, RememberVote, CHAT_MAX_TEXT_BYTES, CONTROL_ALPN,
+    ChatAttachmentKind, ChatInviteAttachment, ControlMessage, InviteResponse, PairingTicket,
+    RememberVote, CHAT_INVITE_MAX_NAME_BYTES, CHAT_INVITE_MAX_THUMBNAIL_BYTES,
+    CHAT_MAX_TEXT_BYTES, CONTROL_ALPN,
 };
 pub use identity::{
     default_device_type, default_display_name, detect_os, device_type_from_chassis,
@@ -33,19 +36,30 @@ pub use nearby::{
 pub use progress::duration_ms;
 pub use receive::{download_to_store, fetch_metadata, DownloadToStoreResult};
 pub use relay::{
-    build_relay_mode, get_relay_status, relay_fallback_policy, resolve_relay_mode_with_fallback,
-    verify_relays, RelayConfigArg, RelayFallbackPolicy, RelayStatusResponse, VerifyRelaysResponse,
+    build_relay_mode, get_relay_status, get_relay_status_with_proxy, is_public_relay_url,
+    relay_fallback_policy, resolve_relay_mode_with_fallback,
+    resolve_relay_mode_with_fallback_and_proxy, verify_relays, verify_relays_with_proxy,
+    RelayConfigArg, RelayFallbackPolicy, RelayStatusResponse, VerifyRelaysResponse,
 };
 pub use discovery::{
     build_discovery_mode, parse_dns_origin, parse_pkarr_relay_url, DiscoveryConfigArg,
     VerifyDiscoveryResponse,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use discovery::verify_discovery;
+pub use discovery::{verify_discovery, verify_discovery_with_proxy};
+pub use proxy::{build_proxy_mode, parse_proxy_url, ProxyConfigArg};
+#[cfg(not(target_arch = "wasm32"))]
+pub use proxy::{
+    apply_proxy_to_builder, detect_system_proxy, diagnose_network, NetworkDiagnosticsResponse,
+    SystemProxyInfo,
+};
 pub use tls_config::{uses_custom_infra, with_system_ca_if_custom};
 pub use control::{read_message, write_message};
 pub use send::{run_share_on_endpoint, run_share_session, MetadataProtocol, ShareSessionOutcome, METADATA_ALPN};
 pub use types::*;
+
+/// Reserved `iroh-blobs` collection entry name storing empty directory relative paths.
+pub const EMPTY_DIRS_MANIFEST_NAME: &str = ".dashbeam-empty-dirs.json";
 
 #[cfg(target_arch = "wasm32")]
 pub use types::set_wasm_secret_key;

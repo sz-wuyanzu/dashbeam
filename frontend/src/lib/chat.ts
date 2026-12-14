@@ -1,3 +1,9 @@
+import type {
+	ChatConversationSummary,
+	ChatDirection,
+	ChatMessageRecord,
+} from './chat-api.js'
+
 export const CHAT_MAX_TEXT_BYTES = 64 * 1024
 export const CHAT_MAX_MESSAGES_PER_PEER = 200
 
@@ -100,6 +106,43 @@ export interface KeyEventLike {
  * Desktop composer send shortcut: bare `Enter` sends when not inside an IME
  * composition session; `Shift+Enter` inserts a newline.
  */
+export interface ChatPreviewLabels {
+	imageLabel: string
+	fileLabel: string
+	multiName: (name: string, count: number) => string
+}
+
+export function formatChatAttachmentLabel(
+	kind: 'text' | 'image' | 'file' | undefined,
+	attachment: { name: string; itemCount: number } | null | undefined,
+	labels: ChatPreviewLabels
+): string | null {
+	if ((kind !== 'image' && kind !== 'file') || !attachment) return null
+	const displayName =
+		attachment.itemCount > 1
+			? labels.multiName(attachment.name, attachment.itemCount)
+			: attachment.name
+	const prefix = kind === 'image' ? labels.imageLabel : labels.fileLabel
+	return `${prefix} ${displayName}`.trim()
+}
+
+export function formatChatMessagePreview(
+	message: {
+		text: string
+		kind?: 'text' | 'image' | 'file'
+		attachment?: { name: string; itemCount: number } | null
+	},
+	labels: ChatPreviewLabels
+): string {
+	const attachmentLabel = formatChatAttachmentLabel(
+		message.kind,
+		message.attachment,
+		labels
+	)
+	if (attachmentLabel) return attachmentLabel
+	return message.text.replace(/\s+/g, ' ').trim()
+}
+
 export function shouldSendOnKeyDown(event: KeyEventLike): boolean {
 	if (event.key !== 'Enter') return false
 	if (event.isComposing || event.nativeEvent?.isComposing) return false
@@ -107,4 +150,117 @@ export function shouldSendOnKeyDown(event: KeyEventLike): boolean {
 		return false
 	}
 	return true
+}
+
+export function computeChatTotalUnread(
+	summariesByPeer: Record<string, ChatConversationSummary>
+): number {
+	let sum = 0
+	for (const summary of Object.values(summariesByPeer)) {
+		sum += summary.unreadCount
+	}
+	return sum
+}
+
+export function buildChatSummaryFromMessages(
+	peerEndpointId: string,
+	messages: ChatMessageRecord[]
+): ChatConversationSummary | null {
+	if (messages.length === 0) return null
+	const unreadCount = messages.filter(
+		(m) => m.direction === 'receive' && m.unread
+	).length
+	return {
+		peerEndpointId,
+		lastMessage: messages[messages.length - 1],
+		unreadCount,
+		totalCount: messages.length,
+	}
+}
+
+export function upsertChatMessageList(
+	existing: ChatMessageRecord[],
+	incoming: ChatMessageRecord
+): ChatMessageRecord[] {
+	const idx = existing.findIndex(
+		(m) => m.id === incoming.id && m.direction === incoming.direction
+	)
+	const next =
+		idx >= 0
+			? existing.map((m, i) => (i === idx ? incoming : m))
+			: [...existing, incoming]
+	if (next.length > CHAT_MAX_MESSAGES_PER_PEER) {
+		return next.slice(next.length - CHAT_MAX_MESSAGES_PER_PEER)
+	}
+	return next
+}
+
+export function filterChatMessageList(
+	existing: ChatMessageRecord[],
+	messageId: string,
+	direction?: ChatDirection
+): ChatMessageRecord[] {
+	return existing.filter((m) =>
+		direction
+			? !(m.id === messageId && m.direction === direction)
+			: m.id !== messageId
+	)
+}
+
+export function applyIncomingChatUpdate(params: {
+	peer: string
+	rawMessage: ChatMessageRecord
+	existingMessages: ChatMessageRecord[]
+	prevSummary?: ChatConversationSummary
+	isPeerLoaded: boolean
+	markReadImmediately: boolean
+	isUpdate?: boolean
+}): {
+	messages: ChatMessageRecord[]
+	summary: ChatConversationSummary
+} {
+	const {
+		peer,
+		rawMessage,
+		existingMessages,
+		prevSummary,
+		isPeerLoaded,
+		markReadImmediately,
+		isUpdate = false,
+	} = params
+	const message: ChatMessageRecord = {
+		...rawMessage,
+		peerEndpointId: peer,
+		unread: markReadImmediately ? false : rawMessage.unread,
+	}
+	const alreadyExists = existingMessages.some(
+		(m) => m.id === message.id && m.direction === message.direction
+	)
+	const isKnownUpdate = alreadyExists || isUpdate
+	const messages = upsertChatMessageList(existingMessages, message)
+	const nextUnread = markReadImmediately
+		? 0
+		: (prevSummary?.unreadCount ?? 0) +
+			(message.direction === 'receive' && !isKnownUpdate ? 1 : 0)
+	const isSameAsLast =
+		prevSummary?.lastMessage?.id === message.id &&
+		prevSummary?.lastMessage?.direction === message.direction
+	const nextLastMessage =
+		isKnownUpdate && prevSummary?.lastMessage && !isSameAsLast
+			? prevSummary.lastMessage
+			: message
+	const summary: ChatConversationSummary = isPeerLoaded
+		? (buildChatSummaryFromMessages(peer, messages) ?? {
+				peerEndpointId: peer,
+				lastMessage: nextLastMessage,
+				unreadCount: nextUnread,
+				totalCount: 1,
+			})
+		: {
+				peerEndpointId: peer,
+				lastMessage: nextLastMessage,
+				unreadCount: nextUnread,
+				totalCount: (prevSummary?.totalCount ?? 0) + (isKnownUpdate ? 0 : 1),
+			}
+	return { messages, summary }
 }

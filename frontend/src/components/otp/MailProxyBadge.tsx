@@ -1,8 +1,5 @@
 import { useTranslation } from '@/i18n'
-import type {
-	MailAccountStatus,
-	MailProxyView,
-} from '@/lib/mail-watcher-api'
+import type { MailAccountStatus, MailProxyView } from '@/lib/mail-watcher-api'
 import { cn } from '@/lib/utils'
 
 interface MailProxyBadgeProps {

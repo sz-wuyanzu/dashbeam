@@ -70,6 +70,7 @@ pub async fn start_share_items(
     if let Some(addr) = options.magic_ipv6_addr {
         builder = builder.bind_addr(addr)?;
     }
+    builder = protocol::apply_proxy_to_builder(builder, &options.proxy_mode);
 
     let blobs_data_dir = storage::new_send_blobs_dir();
     let canonical_paths = canonicalize_input_paths(paths)?;
@@ -87,7 +88,6 @@ pub async fn start_share_items(
     let ticket_type = options.ticket_type;
 
     let setup = async move {
-        let endpoint = builder.bind().await?;
         let store = storage::create_send_store(&blobs_data_dir2).await?;
 
         let blobs = BlobsProtocol::new(
@@ -104,6 +104,8 @@ pub async fn start_share_items(
 
         let (temp_tag, size, _collection) =
             crate::import::import_paths(canonical_paths, blobs.store()).await?;
+
+        let endpoint = builder.bind().await?;
 
         run_share_session(
             endpoint,
@@ -134,5 +136,5 @@ pub async fn start_share_items(
         })
     };
 
-    Ok(setup.await?)
+    setup.await
 }

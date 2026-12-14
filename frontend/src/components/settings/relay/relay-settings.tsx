@@ -18,6 +18,7 @@ import {
 	isValidRelayUrl,
 } from '../../../lib/relay-url-validation'
 import { getRelayRegion } from '../../../lib/relay'
+import { getProxyConfigArg } from '../../../lib/proxy'
 import type { VerifyRelaysResponse } from '../../../lib/relay'
 import { cn, randomUUID } from '../../../lib/utils'
 import { Button } from '../../ui/button'
@@ -177,6 +178,7 @@ export function RelaySettings() {
 							auth_token: authToken,
 							fallback: relayFallback,
 						},
+						proxy: getProxyConfigArg(),
 					})
 					return { url, ok: true }
 				} catch {
@@ -236,6 +238,7 @@ export function RelaySettings() {
 					auth_token: null,
 					fallback: relayFallback,
 				},
+				proxy: getProxyConfigArg(),
 			})
 			toastManager.add({
 				title: t('settings.network.relay.verifySuccess'),

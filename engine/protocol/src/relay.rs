@@ -1,5 +1,5 @@
 use crate::time_compat::{sleep, timeout, Duration, Instant};
-use crate::types::{get_or_create_secret, RelayModeOption};
+use crate::types::{get_or_create_secret, ProxyModeOption, RelayModeOption};
 use iroh::{endpoint::presets, Endpoint, Watcher};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -169,20 +169,26 @@ fn relay_status_kind_for_url(url: &Option<String>, custom: bool) -> String {
     }
 }
 
-async fn probe_relay_mode(relay_mode: RelayModeOption) -> Result<Option<String>, String> {
+async fn probe_relay_mode(
+    relay_mode: RelayModeOption,
+    #[allow(unused_variables)] proxy_mode: &ProxyModeOption,
+) -> Result<Option<String>, String> {
     if matches!(relay_mode, RelayModeOption::Disabled) {
         return Ok(None);
     }
 
     let secret_key = get_or_create_secret().map_err(|e| e.to_string())?;
     let custom_infra = matches!(relay_mode, RelayModeOption::Custom { .. });
-    let endpoint =
+    let builder =
         crate::tls_config::with_system_ca_if_custom(Endpoint::builder(presets::Minimal), custom_infra)
             .secret_key(secret_key)
-            .relay_mode(relay_mode.into())
-            .bind()
-            .await
-            .map_err(|e| format!("Failed to bind endpoint: {e}"))?;
+            .relay_mode(relay_mode.into());
+    #[cfg(not(target_arch = "wasm32"))]
+    let builder = crate::proxy::apply_proxy_to_builder(builder, proxy_mode);
+    let endpoint = builder
+        .bind()
+        .await
+        .map_err(|e| format!("Failed to bind endpoint: {e}"))?;
 
     let online_result = timeout(RELAY_PROBE_TIMEOUT, endpoint.online()).await;
 
@@ -219,6 +225,13 @@ fn apply_custom_relay_probe_result(
 pub async fn resolve_relay_mode_with_fallback(
     arg: Option<RelayConfigArg>,
 ) -> Result<(RelayModeOption, bool), String> {
+    resolve_relay_mode_with_fallback_and_proxy(arg, ProxyModeOption::System).await
+}
+
+pub async fn resolve_relay_mode_with_fallback_and_proxy(
+    arg: Option<RelayConfigArg>,
+    proxy_mode: ProxyModeOption,
+) -> Result<(RelayModeOption, bool), String> {
     let fallback = arg
         .as_ref()
         .map(relay_fallback_policy)
@@ -229,9 +242,11 @@ pub async fn resolve_relay_mode_with_fallback(
     match &preferred {
         RelayModeOption::Disabled | RelayModeOption::Default => Ok((preferred, false)),
         RelayModeOption::Custom { .. } => {
-            let probe =
-                timeout(RELAY_PROBE_TIMEOUT, probe_relay_mode(preferred.clone()))
-                    .await;
+            let probe = timeout(
+                RELAY_PROBE_TIMEOUT,
+                probe_relay_mode(preferred.clone(), &proxy_mode),
+            )
+            .await;
 
             let probe_result = match probe {
                 Ok(result) => result,
@@ -245,6 +260,13 @@ pub async fn resolve_relay_mode_with_fallback(
 /// Check which relay the app can reach, with public fallback only when selected.
 pub async fn get_relay_status(
     relay: Option<RelayConfigArg>,
+) -> Result<RelayStatusResponse, String> {
+    get_relay_status_with_proxy(relay, ProxyModeOption::System).await
+}
+
+pub async fn get_relay_status_with_proxy(
+    relay: Option<RelayConfigArg>,
+    proxy_mode: ProxyModeOption,
 ) -> Result<RelayStatusResponse, String> {
     let fallback = relay
         .as_ref()
@@ -263,8 +285,11 @@ pub async fn get_relay_status(
     }
 
     if let RelayModeOption::Custom { .. } = &preferred {
-        let custom_probe =
-            timeout(RELAY_PROBE_TIMEOUT, probe_relay_mode(preferred.clone())).await;
+        let custom_probe = timeout(
+            RELAY_PROBE_TIMEOUT,
+            probe_relay_mode(preferred.clone(), &proxy_mode),
+        )
+        .await;
 
         if let Ok(Ok(url)) = custom_probe {
             return Ok(RelayStatusResponse {
@@ -287,7 +312,7 @@ pub async fn get_relay_status(
         tracing::warn!("Custom relay unreachable; checking public relay fallback");
         let public_probe = timeout(
             RELAY_PROBE_TIMEOUT,
-            probe_relay_mode(RelayModeOption::Default),
+            probe_relay_mode(RelayModeOption::Default, &proxy_mode),
         )
         .await;
 
@@ -310,7 +335,7 @@ pub async fn get_relay_status(
 
     let public_probe = timeout(
         RELAY_PROBE_TIMEOUT,
-        probe_relay_mode(RelayModeOption::Default),
+        probe_relay_mode(RelayModeOption::Default, &proxy_mode),
     )
     .await;
 
@@ -333,6 +358,13 @@ pub async fn get_relay_status(
 
 /// Verify connectivity to configured relay servers.
 pub async fn verify_relays(relay: RelayConfigArg) -> Result<VerifyRelaysResponse, String> {
+    verify_relays_with_proxy(relay, ProxyModeOption::System).await
+}
+
+pub async fn verify_relays_with_proxy(
+    relay: RelayConfigArg,
+    #[allow(unused_variables)] proxy_mode: ProxyModeOption,
+) -> Result<VerifyRelaysResponse, String> {
     let relay_mode = build_relay_mode(Some(relay))?;
 
     if matches!(relay_mode, RelayModeOption::Disabled) {
@@ -342,13 +374,16 @@ pub async fn verify_relays(relay: RelayConfigArg) -> Result<VerifyRelaysResponse
     let secret_key = get_or_create_secret().map_err(|e| e.to_string())?;
     let custom_infra = matches!(relay_mode, RelayModeOption::Custom { .. });
 
-    let endpoint =
+    let builder =
         crate::tls_config::with_system_ca_if_custom(Endpoint::builder(presets::Minimal), custom_infra)
             .secret_key(secret_key)
-            .relay_mode(relay_mode.into())
-            .bind()
-            .await
-            .map_err(|e| format!("Failed to bind endpoint: {e}"))?;
+            .relay_mode(relay_mode.into());
+    #[cfg(not(target_arch = "wasm32"))]
+    let builder = crate::proxy::apply_proxy_to_builder(builder, &proxy_mode);
+    let endpoint = builder
+        .bind()
+        .await
+        .map_err(|e| format!("Failed to bind endpoint: {e}"))?;
 
     let started = Instant::now();
 

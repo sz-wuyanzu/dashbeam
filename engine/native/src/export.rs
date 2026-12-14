@@ -17,6 +17,12 @@ pub struct ExportConflict {
     pub resolved: String,
 }
 
+#[derive(Debug, Default)]
+pub struct ExportSummary {
+    pub conflicts: Vec<ExportConflict>,
+    pub saved_paths: Vec<PathBuf>,
+}
+
 /// Export a collection into `output_dir`, resolving filename conflicts when needed.
 ///
 /// `ExportMode::TryReference` moves each blob out of the store instead of
@@ -27,10 +33,22 @@ pub async fn export_to_directory(
     collection: Collection,
     output_dir: &Path,
     mode: ExportMode,
-) -> anyhow::Result<Vec<ExportConflict>> {
+) -> anyhow::Result<ExportSummary> {
     let mut conflicts = Vec::new();
+    let mut saved_paths = Vec::new();
+    let mut empty_dirs_manifest_hash = None;
+    let mut regular_entries = Vec::new();
 
     for (name, hash) in collection.iter() {
+        if name == protocol::EMPTY_DIRS_MANIFEST_NAME {
+            empty_dirs_manifest_hash = Some(*hash);
+            continue;
+        }
+        regular_entries.push((name.as_str(), *hash));
+    }
+    let has_regular_files = !regular_entries.is_empty();
+
+    for (name, hash) in regular_entries {
         let desired_target = get_export_path(output_dir, name)?;
         let target = if desired_target.exists() {
             let resolved = resolve_conflict_path(&desired_target)?;
@@ -50,8 +68,11 @@ pub async fn export_to_directory(
         }
 
         if mode == ExportMode::TryReference {
-            match export_blob(db, *hash, &target, mode).await {
-                Ok(()) => continue,
+            match export_blob(db, hash, &target, mode).await {
+                Ok(()) => {
+                    saved_paths.push(target);
+                    continue;
+                }
                 // A failed move leaves the blob in the store (e.g. the target
                 // sits behind a mount point), so a plain copy can still succeed.
                 Err(cause) => {
@@ -59,12 +80,73 @@ pub async fn export_to_directory(
                 }
             }
         }
-        export_blob(db, *hash, &target, ExportMode::Copy)
+        export_blob(db, hash, &target, ExportMode::Copy)
             .await
             .map_err(|cause| anyhow::anyhow!("error exporting {}: {}", name, cause))?;
+        saved_paths.push(target);
     }
 
-    Ok(conflicts)
+    if let Some(manifest_hash) = empty_dirs_manifest_hash {
+        let bytes = db
+            .blobs()
+            .get_bytes(manifest_hash)
+            .await
+            .map_err(|e| anyhow::anyhow!("error reading empty dirs manifest: {e}"))?;
+        let empty_dirs: Vec<String> = serde_json::from_slice(&bytes)
+            .map_err(|e| anyhow::anyhow!("invalid empty dirs manifest: {e}"))?;
+        let mut resolved_tops: std::collections::HashMap<String, PathBuf> =
+            std::collections::HashMap::new();
+
+        for dir_rel in empty_dirs {
+            let desired_dir = get_export_path(output_dir, &dir_rel)?;
+            let target = if !has_regular_files {
+                let mut parts = dir_rel.split('/');
+                let top = parts.next().unwrap_or("");
+                let top_target = if let Some(mapped) = resolved_tops.get(top) {
+                    mapped.clone()
+                } else {
+                    let top_desired = get_export_path(output_dir, top)?;
+                    let resolved_top = if top_desired.exists() {
+                        let resolved = resolve_conflict_path(&top_desired)?;
+                        conflicts.push(ExportConflict {
+                            original: top_desired.to_string_lossy().to_string(),
+                            resolved: resolved.to_string_lossy().to_string(),
+                        });
+                        resolved
+                    } else {
+                        top_desired
+                    };
+                    resolved_tops.insert(top.to_string(), resolved_top.clone());
+                    resolved_top
+                };
+                let mut full = top_target;
+                for rest in parts {
+                    validate_path_component(rest)?;
+                    full.push(rest);
+                }
+                full
+            } else if desired_dir.is_file() {
+                let resolved = resolve_conflict_path(&desired_dir)?;
+                conflicts.push(ExportConflict {
+                    original: desired_dir.to_string_lossy().to_string(),
+                    resolved: resolved.to_string_lossy().to_string(),
+                });
+                resolved
+            } else {
+                desired_dir
+            };
+
+            tokio::fs::create_dir_all(&target).await.map_err(|e| {
+                anyhow::anyhow!("failed creating empty dir {}: {}", target.display(), e)
+            })?;
+            saved_paths.push(target);
+        }
+    }
+
+    Ok(ExportSummary {
+        conflicts,
+        saved_paths,
+    })
 }
 
 async fn export_blob(
@@ -109,7 +191,12 @@ fn resolve_conflict_path(path: &Path) -> anyhow::Result<PathBuf> {
         .and_then(|x| x.to_str())
         .ok_or_else(|| anyhow::anyhow!("invalid file stem: {}", path.display()))?;
 
-    let extension = path.extension().and_then(|x| x.to_str());
+    let is_dir = path.is_dir();
+    let extension = if is_dir {
+        None
+    } else {
+        path.extension().and_then(|x| x.to_str())
+    };
 
     for index in 1..10_000u32 {
         let candidate_name = if let Some(ext) = extension {
@@ -214,5 +301,73 @@ mod tests {
     fn get_export_path_allows_normal() {
         let p = get_export_path(Path::new("/tmp/test"), "subdir/file.txt").unwrap();
         assert_eq!(p, PathBuf::from("/tmp/test/subdir/file.txt"));
+    }
+
+    #[tokio::test]
+    async fn import_and_export_empty_and_mixed_directories() {
+        use tempfile::TempDir;
+
+        let src = TempDir::new().unwrap();
+        let empty_root = src.path().join("EmptyOnly");
+        std::fs::create_dir_all(&empty_root).unwrap();
+
+        let mixed_root = src.path().join("MixedProject");
+        std::fs::create_dir_all(mixed_root.join("src")).unwrap();
+        std::fs::create_dir_all(mixed_root.join("empty_sub/nested_empty")).unwrap();
+        std::fs::write(mixed_root.join("src/main.rs"), b"fn main() {}").unwrap();
+
+        let store_dir = TempDir::new().unwrap();
+        let store = crate::storage::create_send_store(store_dir.path())
+            .await
+            .unwrap();
+
+        // 1. Pure empty directory roundtrip + conflict check.
+        let (_tag1, size1, col1) =
+            crate::import::import_paths(vec![empty_root.clone()], &store)
+                .await
+                .unwrap();
+        assert_eq!(size1, 0);
+
+        let out1 = TempDir::new().unwrap();
+        let sum1 = export_to_directory(&store, col1.clone(), out1.path(), ExportMode::Copy)
+            .await
+            .unwrap();
+        assert!(out1.path().join("EmptyOnly").is_dir());
+        assert!(!out1
+            .path()
+            .join(protocol::EMPTY_DIRS_MANIFEST_NAME)
+            .exists());
+        assert!(sum1.conflicts.is_empty());
+        assert_eq!(sum1.saved_paths, vec![out1.path().join("EmptyOnly")]);
+
+        let sum1_conflict = export_to_directory(&store, col1, out1.path(), ExportMode::Copy)
+            .await
+            .unwrap();
+        assert!(out1.path().join("EmptyOnly (1)").is_dir());
+        assert_eq!(sum1_conflict.conflicts.len(), 1);
+
+        // 2. Mixed folder with file + nested empty directory.
+        let (_tag2, size2, col2) =
+            crate::import::import_paths(vec![mixed_root], &store)
+                .await
+                .unwrap();
+        assert_eq!(size2, b"fn main() {}".len() as u64);
+
+        let out2 = TempDir::new().unwrap();
+        let sum2 = export_to_directory(&store, col2, out2.path(), ExportMode::Copy)
+            .await
+            .unwrap();
+        assert!(out2.path().join("MixedProject/src/main.rs").is_file());
+        assert!(out2
+            .path()
+            .join("MixedProject/empty_sub/nested_empty")
+            .is_dir());
+        assert!(!out2
+            .path()
+            .join(protocol::EMPTY_DIRS_MANIFEST_NAME)
+            .exists());
+        assert!(sum2.conflicts.is_empty());
+
+        store.shutdown().await.unwrap();
     }
 }

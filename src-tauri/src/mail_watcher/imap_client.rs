@@ -130,13 +130,14 @@ async fn connect_and_login(
             proxy_ok,
             proxy_error: None,
         })?;
-        let server_name = ServerName::try_from(account.imap_host.trim().to_string()).map_err(|_| {
-            ConnectFailure {
-                message: "Invalid IMAP server hostname for TLS".to_string(),
-                proxy_ok,
-                proxy_error: None,
-            }
-        })?;
+        let server_name =
+            ServerName::try_from(account.imap_host.trim().to_string()).map_err(|_| {
+                ConnectFailure {
+                    message: "Invalid IMAP server hostname for TLS".to_string(),
+                    proxy_ok,
+                    proxy_error: None,
+                }
+            })?;
         let tls = tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(server_name, tcp))
             .await
             .map_err(|_| ConnectFailure {
@@ -334,21 +335,97 @@ fn extract_sender_email(addr: Option<&Address<'_>>, fallback_sender: &str) -> St
     fallback_sender.trim().to_string()
 }
 
+fn decode_html_entity(entity: &str) -> Option<char> {
+    match entity {
+        "nbsp" => Some(' '),
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" | "#39" => Some('\''),
+        _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+            u32::from_str_radix(&entity[2..], 16)
+                .ok()
+                .and_then(char::from_u32)
+        }
+        _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
+        _ => None,
+    }
+}
+
 fn strip_html_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
+    let mut rest = html;
+    let mut skip_until_end_tag: Option<&'static str> = None;
+
+    while let Some(lt_idx) = rest.find('<') {
+        let before = &rest[..lt_idx];
+        if skip_until_end_tag.is_none() {
+            push_decoded_html_text(&mut out, before);
+        }
+
+        let after_lt = &rest[lt_idx + 1..];
+        let Some(gt_rel) = after_lt.find('>') else {
+            break;
+        };
+        let tag_inner = after_lt[..gt_rel].trim();
+        let tag_lower = tag_inner
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_closing = tag_inner.starts_with('/');
+        let closing_name = tag_inner
+            .trim_start_matches('/')
+            .split(|c: char| c.is_ascii_whitespace())
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if let Some(target) = skip_until_end_tag {
+            if is_closing && closing_name == target {
+                skip_until_end_tag = None;
                 out.push(' ');
             }
-            _ if !in_tag => out.push(ch),
-            _ => {}
+        } else if !is_closing && !tag_inner.ends_with('/') {
+            match tag_lower.as_str() {
+                "script" => skip_until_end_tag = Some("script"),
+                "style" => skip_until_end_tag = Some("style"),
+                "head" => skip_until_end_tag = Some("head"),
+                _ => out.push(' '),
+            }
+        } else {
+            out.push(' ');
         }
+
+        rest = &after_lt[gt_rel + 1..];
+    }
+
+    if skip_until_end_tag.is_none() {
+        push_decoded_html_text(&mut out, rest);
     }
     out
+}
+
+fn push_decoded_html_text(out: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        let after_amp = &rest[amp_idx + 1..];
+        if let Some(semi_idx) = after_amp.find(';') {
+            if semi_idx > 0 && semi_idx <= 12 {
+                let entity = &after_amp[..semi_idx];
+                if let Some(ch) = decode_html_entity(entity) {
+                    out.push(ch);
+                    rest = &after_amp[semi_idx + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push('&');
+        rest = after_amp;
+    }
+    out.push_str(rest);
 }
 
 struct StatusReporter<'a, F>
@@ -484,6 +561,7 @@ where
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_account_loop<FStatus, FOtp>(
     account: MailAccountConfig,
     password: String,
@@ -518,7 +596,6 @@ pub async fn run_account_loop<FStatus, FOtp>(
         let mut session =
             match connect_and_login(&account, &password, proxy_password.as_deref()).await {
                 Ok(session) => {
-                    backoff_idx = 0;
                     if account.proxy.is_enabled() {
                         reporter.set_proxy_ok(true, None);
                     }
@@ -563,8 +640,11 @@ pub async fn run_account_loop<FStatus, FOtp>(
                 let msg = sanitize_imap_error(&err);
                 reporter.emit("error", None, Some(msg));
                 let _ = session.logout().await;
+                let delay =
+                    Duration::from_secs(BACKOFF_SECS[backoff_idx.min(BACKOFF_SECS.len() - 1)]);
+                backoff_idx = (backoff_idx + 1).min(BACKOFF_SECS.len() - 1);
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(5)) => continue,
+                    _ = tokio::time::sleep(delay) => continue,
                     _ = shutdown_rx.changed() => break,
                 }
             }
@@ -574,7 +654,11 @@ pub async fn run_account_loop<FStatus, FOtp>(
         let min_uid = baseline_uid.get_or_insert_with(|| mailbox.uid_next.unwrap_or(1));
 
         let mode_label = if supports_idle { "IDLE" } else { "POLL" };
-        let state_label = if supports_idle { "listening" } else { "polling" };
+        let state_label = if supports_idle {
+            "listening"
+        } else {
+            "polling"
+        };
         reporter.emit(state_label, Some(mode_label), None);
 
         // Drain anything that arrived between reconnects (above initial baseline).
@@ -589,8 +673,15 @@ pub async fn run_account_loop<FStatus, FOtp>(
         .await
         {
             reporter.emit("error", None, Some(err));
-            continue;
+            let _ = session.logout().await;
+            let delay = Duration::from_secs(BACKOFF_SECS[backoff_idx.min(BACKOFF_SECS.len() - 1)]);
+            backoff_idx = (backoff_idx + 1).min(BACKOFF_SECS.len() - 1);
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => continue,
+                _ = shutdown_rx.changed() => break,
+            }
         }
+        backoff_idx = 0;
 
         loop {
             if *shutdown_rx.borrow() {
@@ -645,13 +736,18 @@ pub async fn run_account_loop<FStatus, FOtp>(
                         .await
                         {
                             reporter.emit("error", None, Some(err));
+                            let _ = session.logout().await;
                             break;
                         }
+                        backoff_idx = 0;
                     }
-                    Some(Ok(IdleResponse::ManualInterrupt)) => {}
+                    Some(Ok(IdleResponse::ManualInterrupt)) => {
+                        backoff_idx = 0;
+                    }
                     Some(Err(err)) => {
                         let msg = sanitize_imap_error(&err);
                         reporter.emit("error", None, Some(msg));
+                        let _ = session.logout().await;
                         break;
                     }
                 }
@@ -675,9 +771,18 @@ pub async fn run_account_loop<FStatus, FOtp>(
                 .await
                 {
                     reporter.emit("error", None, Some(err));
+                    let _ = session.logout().await;
                     break;
                 }
+                backoff_idx = 0;
             }
+        }
+
+        let delay = Duration::from_secs(BACKOFF_SECS[backoff_idx.min(BACKOFF_SECS.len() - 1)]);
+        backoff_idx = (backoff_idx + 1).min(BACKOFF_SECS.len() - 1);
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => continue,
+            _ = shutdown_rx.changed() => break,
         }
     }
 
@@ -765,7 +870,11 @@ mod tests {
             assert!(n > 0);
             let tag = line.split_whitespace().next().unwrap();
             let reply = format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n");
-            reader.into_inner().write_all(reply.as_bytes()).await.unwrap();
+            reader
+                .into_inner()
+                .write_all(reply.as_bytes())
+                .await
+                .unwrap();
         });
 
         let account = proxied_plain_account(port);
@@ -902,5 +1011,14 @@ mod tests {
             extract_sender_email(None, "security@github.com"),
             "security@github.com"
         );
+    }
+
+    #[test]
+    fn strip_html_tags_drops_style_script_and_decodes_entities() {
+        let html = "<html><head><style>.code{color:#123456;font-size:14px;}</style><script>const x=999999;</script></head><body><script src=\"x.js\"/><p>Your&nbsp;code&amp;key:&nbsp;<b>482910</b>&#33;</p></body></html>";
+        let text = strip_html_tags(html);
+        assert!(!text.contains("123456"));
+        assert!(!text.contains("999999"));
+        assert!(text.contains("Your code&key:  482910 !"));
     }
 }

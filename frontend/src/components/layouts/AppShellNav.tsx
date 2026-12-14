@@ -1,5 +1,4 @@
 import {
-	ArrowLeftRight,
 	History,
 	LayoutGrid,
 	Mail,
@@ -66,12 +65,8 @@ export function DesktopWorkbenchRail() {
 	const location = useLocation()
 	const otpCount = useOtpStore((s) => s.items.length)
 	const chatUnread = useChatStore((s) => s.totalUnread)
-	const { isSharing, isTransporting } = useSenderContext()
-	const { isReceiving } = useReceiverContext()
 
 	if (!IS_TAURI || IS_MOBILE) return null
-
-	const transferActive = isSharing || isTransporting || isReceiving
 
 	const workspaceItems: NavEntry[] = [
 		{
@@ -79,11 +74,6 @@ export function DesktopWorkbenchRail() {
 			labelKey: 'common:nav.overview',
 			icon: LayoutGrid,
 			end: true,
-		},
-		{
-			to: '/transfer',
-			labelKey: 'common:nav.transfer',
-			icon: ArrowLeftRight,
 		},
 		{
 			to: '/chat',
@@ -148,9 +138,6 @@ export function DesktopWorkbenchRail() {
 						{chatUnread > 99 ? '99+' : chatUnread}
 					</span>
 				) : null}
-				{item.to === '/transfer' && transferActive ? (
-					<span className="absolute top-2 right-2.5 h-2 w-2 rounded-full bg-primary" />
-				) : null}
 			</NavLink>
 		)
 	}
@@ -171,12 +158,8 @@ export function MobileWorkbenchBottomNav() {
 	const { t } = useTranslation()
 	const location = useLocation()
 	const chatUnread = useChatStore((s) => s.totalUnread)
-	const { isSharing, isTransporting } = useSenderContext()
-	const { isReceiving } = useReceiverContext()
 
 	if (!IS_TAURI || !IS_MOBILE) return null
-
-	const transferActive = isSharing || isTransporting || isReceiving
 
 	const items: NavEntry[] = [
 		{
@@ -184,11 +167,6 @@ export function MobileWorkbenchBottomNav() {
 			labelKey: 'common:nav.overview',
 			icon: LayoutGrid,
 			end: true,
-		},
-		{
-			to: '/transfer',
-			labelKey: 'common:nav.transfer',
-			icon: ArrowLeftRight,
 		},
 		{
 			to: '/chat',
@@ -210,7 +188,7 @@ export function MobileWorkbenchBottomNav() {
 
 	return (
 		<nav
-			className="grid grid-cols-5 border-t border-border bg-background/85 backdrop-blur-md shrink-0"
+			className="grid grid-cols-4 border-t border-border bg-background/85 backdrop-blur-md shrink-0"
 			style={{
 				paddingBottom: 'var(--safe-area-bottom)',
 				paddingLeft: 'var(--safe-area-left)',
@@ -240,9 +218,6 @@ export function MobileWorkbenchBottomNav() {
 					>
 						<Icon className="h-4 w-4" />
 						<span>{t(item.labelKey)}</span>
-						{item.to === '/transfer' && transferActive ? (
-							<span className="absolute top-1.5 right-4 h-2 w-2 rounded-full bg-primary" />
-						) : null}
 						{item.to === '/chat' && chatUnread > 0 ? (
 							<span className="absolute top-1 right-3 rounded-full bg-primary px-1 text-[10px] leading-tight text-primary-foreground">
 								{chatUnread > 99 ? '99+' : chatUnread}

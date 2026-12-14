@@ -1,7 +1,7 @@
 export type { UnlistenFn } from '@tauri-apps/api/event'
 
 import type { UnlistenFn } from '@tauri-apps/api/event'
-import { IS_IOS, IS_TAURI, IS_WEB } from './platform'
+import { IS_IOS, IS_MOBILE, IS_TAURI, IS_WEB } from './platform'
 import type { RelayConfigArg } from './relay-config'
 import {
 	ensureWasmBridge,
@@ -262,6 +262,8 @@ function invokeWebStub<T>(cmd: string, args?: Record<string, unknown>): T {
 		case 'stop_pairing_host':
 		case 'reconfigure_node_relay':
 			return undefined as T
+		case 'diagnose_network':
+			throw new WebPreviewError(cmd)
 		case 'list_nearby':
 			// Browsers have no multicast; Nearby is native-only.
 			return [] as unknown as T
@@ -320,6 +322,8 @@ function invokeWebStub<T>(cmd: string, args?: Record<string, unknown>): T {
 			return 0 as unknown as T
 		case 'chat_delete_message':
 			return false as unknown as T
+		case 'chat_resolve_attachment_target':
+			return null as unknown as T
 		case 'chat_send_message':
 		case 'chat_record_attachment_message':
 		case 'chat_update_message_status':
@@ -362,7 +366,7 @@ export async function listenForReceiveLinks(
 	handler: (url: string) => void
 ): Promise<UnlistenFn> {
 	handler(window.location.href)
-	if (IS_WEB) return noopUnlisten
+	if (IS_WEB || !IS_MOBILE) return noopUnlisten
 
 	try {
 		const { getCurrent, onOpenUrl } = await import(

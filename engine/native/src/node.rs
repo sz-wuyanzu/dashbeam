@@ -17,7 +17,7 @@ use protocol::{
     allows_unpaired_control, apply_options, export_connection_keying_material, read_message,
     should_answer_identity, should_publish_mdns, sign_challenge, unpaired_message_allowed,
     verify_challenge, write_message, AddrInfoOptions, AppHandle, ControlMessage, Discoverability,
-    DiscoveryModeOption, InviteResponse, PairedDevice, PairingStatus, RememberVote,
+    DiscoveryModeOption, InviteResponse, PairedDevice, PairingStatus, ProxyModeOption, RememberVote,
     CONTROL_ALPN, PRESENCE_CONNECT_TIMEOUT_SECS,
 };
 use tokio::sync::{mpsc, Mutex, RwLock};
@@ -25,8 +25,8 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use crate::chat::{
-    handle_incoming_text_message, validate_chat_text, ChatDeliveryStatus, ChatDirection,
-    ChatMessageKind, ChatMessageRecord, ChatStore,
+    handle_incoming_text_message, validate_chat_text, ChatDeliveryStatus, ChatMessageRecord,
+    ChatStore,
 };
 use crate::device_identity::{
     load_or_create_identity, DeviceIdentity, DeviceInfo, PairedDeviceInfo, PairedDeviceStore,
@@ -248,6 +248,7 @@ impl ControlProtocol {
                     file_count,
                     total_size,
                     sender_name,
+                    chat_attachment,
                 } => {
                     let allowed = self.is_allowed(&remote).await;
 
@@ -257,19 +258,15 @@ impl ControlProtocol {
                         continue;
                     }
                     invite_received = true;
-                    let payload = serde_json::json!({
-                        "blob_ticket": blob_ticket,
-                        "file_count": file_count,
-                        "total_size": total_size,
-                        "sender_name": sender_name,
-                        "remote_endpoint_id": remote.to_string(),
-                    });
-                    if let Some(handle) = &self.ctx.app_handle {
-                        let _ = handle.emit_event_with_payload(
-                            "paired-invite-received",
-                            &payload.to_string(),
-                        );
-                    }
+                    crate::pairing_util::emit_paired_invite_received(
+                        &self.ctx.app_handle,
+                        &remote.to_string(),
+                        &blob_ticket,
+                        file_count,
+                        total_size,
+                        &sender_name,
+                        chat_attachment.as_ref(),
+                    );
                 }
                 ControlMessage::InviteResponse { response, .. } => {
                     let response_str = match response {
@@ -406,21 +403,13 @@ impl ControlProtocol {
             drop(send);
             drop(recv);
 
-            match tokio::time::timeout(Duration::from_secs(30), conn.closed()).await {
-                Ok(_closed) => {},
-                Err(_) => {
-                    }
-            }
+            let _ = tokio::time::timeout(Duration::from_secs(30), conn.closed()).await;
         } else if invite_received {
             // Keep the session open until the sender finishes reading our side.
             drop(send);
             drop(recv);
 
-            match tokio::time::timeout(Duration::from_secs(15), conn.closed()).await {
-                Ok(_closed) => {},
-                Err(_) => {
-                    }
-            }
+            let _ = tokio::time::timeout(Duration::from_secs(15), conn.closed()).await;
         }
 
         Ok(())
@@ -586,8 +575,14 @@ impl ControlProtocol {
                 file_count,
                 total_size,
                 sender_name,
+                chat_attachment,
             } => {
-
+                // Only paired peers may attach chat conversation metadata to an invite.
+                let chat_attachment = if peer_is_paired {
+                    chat_attachment.as_ref()
+                } else {
+                    None
+                };
                 crate::pairing_util::emit_paired_invite_received(
                     &self.ctx.app_handle,
                     &remote.to_string(),
@@ -595,6 +590,7 @@ impl ControlProtocol {
                     file_count,
                     total_size,
                     &sender_name,
+                    chat_attachment,
                 );
             }
             ControlMessage::PairRequest {
@@ -815,6 +811,7 @@ pub struct NodeService {
     pub(crate) app_handle: AppHandle,
     relay_mode: Mutex<RelayMode>,
     discovery_mode: Mutex<DiscoveryModeOption>,
+    proxy_mode: Mutex<ProxyModeOption>,
     /// Devices seen on the local network but not yet paired. Fed by
     /// `lan_discovery`'s mDNS pump; see `spawn_lan_event_loop`.
     nearby: Arc<Mutex<NearbyRegistry>>,
@@ -863,6 +860,27 @@ impl NodeService {
         data_dir: &Path,
         relay_mode: RelayMode,
         discovery_mode: DiscoveryModeOption,
+        discoverability: Discoverability,
+        app_handle: AppHandle,
+        chat_store: Arc<ChatStore>,
+    ) -> anyhow::Result<Self> {
+        Self::start_with_proxy_and_chat_store(
+            data_dir,
+            relay_mode,
+            discovery_mode,
+            ProxyModeOption::System,
+            discoverability,
+            app_handle,
+            chat_store,
+        )
+        .await
+    }
+
+    pub async fn start_with_proxy_and_chat_store(
+        data_dir: &Path,
+        relay_mode: RelayMode,
+        discovery_mode: DiscoveryModeOption,
+        proxy_mode: ProxyModeOption,
         discoverability: Discoverability,
         app_handle: AppHandle,
         chat_store: Arc<ChatStore>,
@@ -936,6 +954,7 @@ impl NodeService {
             network_ready.clone(),
             relay_mode.clone(),
             discovery_mode.clone(),
+            proxy_mode.clone(),
         )
         .await?;
         let runtime = Arc::new(Mutex::new(runtime));
@@ -976,6 +995,7 @@ impl NodeService {
             app_handle,
             relay_mode: Mutex::new(relay_mode),
             discovery_mode: Mutex::new(discovery_mode),
+            proxy_mode: Mutex::new(proxy_mode),
             nearby,
             lan_discovery: Mutex::new(lan_discovery),
             nearby_unavailable,
@@ -1010,19 +1030,33 @@ impl NodeService {
         relay_mode: RelayMode,
         discovery_mode: DiscoveryModeOption,
     ) -> anyhow::Result<()> {
+        let proxy_mode = self.proxy_mode.lock().await.clone();
+        self.reconfigure_network_with_proxy(relay_mode, discovery_mode, proxy_mode)
+            .await
+    }
+
+    pub async fn reconfigure_network_with_proxy(
+        &self,
+        relay_mode: RelayMode,
+        discovery_mode: DiscoveryModeOption,
+        proxy_mode: ProxyModeOption,
+    ) -> anyhow::Result<()> {
         let _guard = self.network_transition.lock().await;
 
         {
             let current_relay = self.relay_mode.lock().await;
             let current_discovery = self.discovery_mode.lock().await;
+            let current_proxy = self.proxy_mode.lock().await;
             if format!("{current_relay:?}") == format!("{relay_mode:?}")
                 && format!("{current_discovery:?}") == format!("{discovery_mode:?}")
+                && *current_proxy == proxy_mode
             {
                 return Ok(());
             }
         }
 
-        self.rebuild_network(relay_mode, discovery_mode).await
+        self.rebuild_network(relay_mode, discovery_mode, proxy_mode)
+            .await
     }
 
     /// Rebuilds the endpoint and router, then restarts LAN discovery per the
@@ -1036,6 +1070,7 @@ impl NodeService {
         &self,
         relay_mode: RelayMode,
         discovery_mode: DiscoveryModeOption,
+        proxy_mode: ProxyModeOption,
     ) -> anyhow::Result<()> {
         self.stop_pairing_host().await;
 
@@ -1068,6 +1103,7 @@ impl NodeService {
             self.network_ready.clone(),
             relay_mode.clone(),
             discovery_mode.clone(),
+            proxy_mode.clone(),
         )
         .await?;
 
@@ -1078,6 +1114,7 @@ impl NodeService {
         self.paired_connections.refresh().await;
         *self.relay_mode.lock().await = relay_mode;
         *self.discovery_mode.lock().await = discovery_mode;
+        *self.proxy_mode.lock().await = proxy_mode;
 
         if should_publish_mdns(self.access.read().await.discoverability) {
             let discovery = start_lan_discovery(
@@ -1253,6 +1290,7 @@ impl NodeService {
         blob_ticket: &str,
         file_count: u32,
         total_size: u64,
+        chat_attachment: Option<protocol::ChatInviteAttachment>,
     ) -> anyhow::Result<bool> {
         let remote = EndpointId::from_str(remote_endpoint_id)?;
         debug!(
@@ -1270,12 +1308,20 @@ impl NodeService {
             anyhow::bail!("unknown paired device");
         }
 
-        self.deliver_invite(remote_endpoint_id, blob_ticket, file_count, total_size, true)
-            .await
+        self.deliver_invite(
+            remote_endpoint_id,
+            blob_ticket,
+            file_count,
+            total_size,
+            true,
+            chat_attachment,
+        )
+        .await
     }
 
-    /// Sends a plain-text quick-chat message to an online paired device over
-    /// the persistent `CONTROL_ALPN` session and waits briefly for `TextAck`.
+    /// Sends a plain-text quick-chat message to a paired device over the persistent
+    /// `CONTROL_ALPN` session. When the peer is offline, persists the message as
+    /// `Queued` and triggers an immediate reconnect nudge so it flushes on arrival.
     pub async fn send_text_message(
         &self,
         remote_endpoint_id: &str,
@@ -1292,81 +1338,34 @@ impl NodeService {
 
         let peer_id = remote_endpoint_id.trim().to_lowercase();
         let conn = match self.paired_connections.live_session(&peer_id).await {
-            Some(c) => c,
-            None => self
+            Some(c) if c.close_reason().is_none() => Some(c),
+            _ => self
                 .paired_connections
-                .wait_for_connection(&peer_id, Duration::from_secs(2))
+                .wait_for_connection(&peer_id, Duration::from_millis(400))
                 .await
-                .ok_or_else(|| anyhow::anyhow!("Device is offline"))?,
+                .filter(|c| c.close_reason().is_none()),
         };
 
-        let record = match retry_message_id {
-            Some(ref id) => match self.chat_store.prepare_retry(&peer_id, id, text)? {
-                Some(updated) => updated,
-                None => {
-                    let created = ChatMessageRecord {
-                        id: id.clone(),
-                        peer_endpoint_id: peer_id.clone(),
-                        direction: ChatDirection::Send,
-                        text: text.to_string(),
-                        created_at: protocol::identity::unix_now_ms(),
-                        status: ChatDeliveryStatus::Sending,
-                        error: None,
-                        unread: false,
-                        kind: ChatMessageKind::Text,
-                        attachment: None,
-                    };
-                    self.chat_store.append_message(created)?.0
-                }
-            },
-            None => {
-                let created = ChatMessageRecord {
-                    id: uuid::Uuid::new_v4().simple().to_string(),
-                    peer_endpoint_id: peer_id.clone(),
-                    direction: ChatDirection::Send,
-                    text: text.to_string(),
-                    created_at: protocol::identity::unix_now_ms(),
-                    status: ChatDeliveryStatus::Sending,
-                    error: None,
-                    unread: false,
-                    kind: ChatMessageKind::Text,
-                    attachment: None,
-                };
-                self.chat_store.append_message(created)?.0
-            }
+        let Some(conn) = conn else {
+            let queued = self.chat_store.prepare_send(
+                &peer_id,
+                text,
+                retry_message_id.as_deref(),
+                ChatDeliveryStatus::Queued,
+            )?;
+            self.paired_connections.nudge_reconnect(&peer_id).await;
+            return Ok(queued);
         };
 
-        let wire = ControlMessage::TextMessage {
-            message_id: record.id.clone(),
-            text: record.text.clone(),
-            sent_at: record.created_at,
-            sender_name: self.identity.display_name(),
-        };
+        let record = self.chat_store.prepare_send(
+            &peer_id,
+            text,
+            retry_message_id.as_deref(),
+            ChatDeliveryStatus::Sending,
+        )?;
 
-        let delivery_result: Result<(), String> = async {
-            let (mut send, mut recv) = conn
-                .open_bi()
-                .await
-                .map_err(|e| format!("Failed to open stream: {e}"))?;
-            write_message(&mut send, &wire)
-                .await
-                .map_err(|e| format!("Failed to send text: {e}"))?;
-            let _ = send.finish();
-
-            match tokio::time::timeout(Duration::from_secs(5), read_message(&mut recv)).await {
-                Ok(Ok(ControlMessage::TextAck { message_id, .. }))
-                    if message_id == record.id =>
-                {
-                    Ok(())
-                }
-                Ok(Ok(_)) => Err("Unexpected response from peer".to_string()),
-                Ok(Err(_)) => {
-                    Err("Peer did not acknowledge (offline or older app version)".to_string())
-                }
-                Err(_) => Err("Delivery acknowledgement timed out".to_string()),
-            }
-        }
-        .await;
+        let delivery_result =
+            deliver_text_over_connection(&self.identity, &conn, &record).await;
 
         let updated = match delivery_result {
             Ok(()) => self
@@ -1377,6 +1376,19 @@ impl NodeService {
                     error: None,
                     ..record
                 }),
+            Err(_err_msg) if conn.close_reason().is_some() => {
+                // Connection dropped mid-send; keep in local outbox for automatic retry.
+                let queued = self
+                    .chat_store
+                    .update_status(&peer_id, &record.id, ChatDeliveryStatus::Queued, None)?
+                    .unwrap_or(ChatMessageRecord {
+                        status: ChatDeliveryStatus::Queued,
+                        error: None,
+                        ..record
+                    });
+                self.paired_connections.nudge_reconnect(&peer_id).await;
+                queued
+            }
             Err(err_msg) => self
                 .chat_store
                 .update_status(
@@ -1417,7 +1429,7 @@ impl NodeService {
 
         // No cached session is possible for a device we've never talked to.
         let delivered = self
-            .deliver_invite(endpoint_id, blob_ticket, file_count, total_size, false)
+            .deliver_invite(endpoint_id, blob_ticket, file_count, total_size, false, None)
             .await?;
         if !delivered {
             return Ok(false);
@@ -1502,6 +1514,7 @@ impl NodeService {
         file_count: u32,
         total_size: u64,
         use_cached_session: bool,
+        chat_attachment: Option<protocol::ChatInviteAttachment>,
     ) -> anyhow::Result<bool> {
         let remote = EndpointId::from_str(remote_endpoint_id)?;
         let stored_relay = self
@@ -1567,11 +1580,14 @@ impl NodeService {
             }
         };
 
+        let sanitized_chat_attachment = chat_attachment.map(protocol::ChatInviteAttachment::sanitized);
+
         let invite = ControlMessage::Invite {
             blob_ticket: blob_ticket.to_string(),
             file_count,
             total_size,
             sender_name: self.identity.display_name(),
+            chat_attachment: sanitized_chat_attachment,
         };
         if let Err(err) = write_message(&mut send, &invite).await {
 
@@ -1582,12 +1598,8 @@ impl NodeService {
         // the invite, without blocking the caller.
         drop(send);
         tokio::spawn(async move {
-
-            match tokio::time::timeout(Duration::from_secs(15), conn.closed()).await {
-                Ok(_closed) => {},
-                // Expected while the receiver downloads; the invite landed.
-                Err(_) => {},
-            }
+            // Timeout is expected while the receiver downloads; the invite landed.
+            let _ = tokio::time::timeout(Duration::from_secs(15), conn.closed()).await;
         });
 
         Ok(true)
@@ -1630,10 +1642,7 @@ impl NodeService {
 
         drop(send);
         tokio::spawn(async move {
-            match tokio::time::timeout(Duration::from_secs(15), conn.closed()).await {
-                Ok(_closed) => {}
-                Err(_) => {}
-            }
+            let _ = tokio::time::timeout(Duration::from_secs(15), conn.closed()).await;
         });
 
         Ok(true)
@@ -1833,13 +1842,17 @@ impl NodeService {
             return Ok(());
         }
 
-        let (relay_mode, discovery_mode) = {
+        let (relay_mode, discovery_mode, proxy_mode) = {
             (
                 self.relay_mode.lock().await.clone(),
                 self.discovery_mode.lock().await.clone(),
+                self.proxy_mode.lock().await.clone(),
             )
         };
-        if let Err(err) = self.rebuild_network(relay_mode, discovery_mode).await {
+        if let Err(err) = self
+            .rebuild_network(relay_mode, discovery_mode, proxy_mode)
+            .await
+        {
             // The node is effectively dead: restore the previous setting so
             // `discoverability()` reflects that the transition did not land.
             self.access.write().await.discoverability = previous;
@@ -2356,10 +2369,7 @@ async fn send_forget_on_connection(
         .context("forget write message")?;
     let _ = send.finish();
     // Timeout is a flush fallback for older peers that don't close.
-    match tokio::time::timeout(Duration::from_secs(5), conn.closed()).await {
-        Ok(_closed) => {},
-        Err(_) => {},
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
 
     Ok(())
 }
@@ -2371,6 +2381,36 @@ fn endpoint_home_relay_url(endpoint: &Endpoint) -> Option<String> {
     url
 }
 
+pub(crate) async fn deliver_text_over_connection(
+    identity: &DeviceIdentity,
+    conn: &Connection,
+    record: &ChatMessageRecord,
+) -> Result<(), String> {
+    let wire = ControlMessage::TextMessage {
+        message_id: record.id.clone(),
+        text: record.text.clone(),
+        sent_at: record.created_at,
+        sender_name: identity.display_name(),
+    };
+
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| format!("Failed to open stream: {e}"))?;
+    write_message(&mut send, &wire)
+        .await
+        .map_err(|e| format!("Failed to send text: {e}"))?;
+    let _ = send.finish();
+
+    match tokio::time::timeout(Duration::from_secs(5), read_message(&mut recv)).await {
+        Ok(Ok(ControlMessage::TextAck { message_id, .. })) if message_id == record.id => Ok(()),
+        Ok(Ok(_)) => Err("Unexpected response from peer".to_string()),
+        Ok(Err(_)) => Err("Peer did not acknowledge (offline or older app version)".to_string()),
+        Err(_) => Err("Delivery acknowledgement timed out".to_string()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn build_runtime(
     identity: Arc<DeviceIdentity>,
     paired_store: Arc<PairedDeviceStore>,
@@ -2387,11 +2427,17 @@ async fn build_runtime(
     network_ready: Arc<AtomicBool>,
     relay_mode: RelayMode,
     discovery_mode: DiscoveryModeOption,
+    proxy_mode: ProxyModeOption,
 ) -> anyhow::Result<NodeRuntime> {
 
     let hook = PairedOnlyHook {
         access: access.clone(),
         blocked,
+    };
+
+    let relay_mode = match relay_mode {
+        RelayMode::Default => protocol::default_n0_relay_mode(),
+        other => other,
     };
 
     // The control endpoint must publish (so paired peers find us) and resolve
@@ -2400,8 +2446,15 @@ async fn build_runtime(
     //
     // OS CA trust only for custom infra — n0's trailing-dot hostnames break
     // Windows CERT_CHAIN_POLICY_SSL name matching.
-    let custom_infra = matches!(discovery_mode, DiscoveryModeOption::Custom { .. })
-        || matches!(relay_mode, RelayMode::Custom(_));
+    let custom_relay = match &relay_mode {
+        RelayMode::Custom(map) => map
+            .urls::<Vec<_>>()
+            .into_iter()
+            .any(|url| !protocol::is_public_relay_url(url.as_str())),
+        _ => false,
+    };
+    let custom_infra =
+        matches!(discovery_mode, DiscoveryModeOption::Custom { .. }) || custom_relay;
     let builder = match &discovery_mode {
         DiscoveryModeOption::Custom {
             pkarr_relay_url,
@@ -2421,6 +2474,8 @@ async fn build_runtime(
                 .address_lookup(PkarrPublisher::n0_dns())
         }
     };
+
+    let builder = protocol::apply_proxy_to_builder(builder, &proxy_mode);
 
     let endpoint = builder
         .secret_key(identity.secret_key.clone())

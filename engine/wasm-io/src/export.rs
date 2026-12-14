@@ -44,14 +44,19 @@ pub async fn export_collection_bytes(
     collection: Collection,
 ) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
+    let mut saw_manifest = false;
 
     for (name, hash) in collection.iter() {
+        if name == protocol::EMPTY_DIRS_MANIFEST_NAME {
+            saw_manifest = true;
+            continue;
+        }
         validate_collection_path(name)?;
         let bytes = db.get_bytes(*hash).await?.to_vec();
         files.push((name.to_string(), bytes));
     }
 
-    ensure!(!files.is_empty(), "collection is empty");
+    ensure!(!files.is_empty() || saw_manifest, "collection is empty");
     Ok(files)
 }
 

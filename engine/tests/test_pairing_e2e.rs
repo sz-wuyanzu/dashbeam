@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use common::{wait_until, MockEventEmitter};
 use engine::identity_store::identity_key_path;
-use engine::{Discoverability, DiscoveryModeOption, NodeService, PairingStatus};
+use engine::{
+    ChatDeliveryStatus, ChatStore, Discoverability, DiscoveryModeOption, NodeService, PairingStatus,
+};
 use iroh::endpoint::RelayMode;
 use iroh::SecretKey;
 
@@ -244,5 +246,124 @@ async fn missed_forget_still_marks_unpaired_remotely() {
 
     let (joiner_down, host_down) = tokio::join!(joiner.shutdown(), host.shutdown());
     joiner_down.expect("shutdown joiner");
+    host_down.expect("shutdown host");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_offline_chat_outbox_flushes_fifo_on_reconnect() {
+    assert!(
+        std::env::var_os("IROH_SECRET").is_none(),
+        "IROH_SECRET overrides the seeded per-node identities; unset it first"
+    );
+    let host_dir = tempfile::tempdir().expect("host dir");
+    let joiner_dir = tempfile::tempdir().expect("joiner dir");
+    let host_id = seed_identity(host_dir.path());
+    let joiner_id = seed_identity(joiner_dir.path());
+
+    let host_events = MockEventEmitter::new();
+    let joiner_events = MockEventEmitter::new();
+    let (host, joiner) = tokio::join!(
+        start_node(host_dir.path(), host_events.clone()),
+        start_node(joiner_dir.path(), joiner_events.clone())
+    );
+
+    let ticket = host
+        .start_pairing_host(Some(300))
+        .await
+        .expect("open pairing window");
+
+    let end = tokio::time::Instant::now() + JOIN_DEADLINE;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(30), joiner.join_pairing(&ticket)).await {
+            Ok(Ok(())) => break,
+            Ok(Err(err)) => {
+                assert!(
+                    tokio::time::Instant::now() < end,
+                    "join_pairing did not succeed within {JOIN_DEADLINE:?}: {err:#}"
+                );
+            }
+            Err(_) => {
+                assert!(
+                    tokio::time::Instant::now() < end,
+                    "join_pairing did not succeed within {JOIN_DEADLINE:?}: last attempt hung"
+                );
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+
+    wait_until(
+        "host to store joiner as active paired device",
+        SETTLE_DEADLINE,
+        || paired_status(&host, &joiner_id) == Some(PairingStatus::Active),
+    )
+    .await;
+    host.stop_pairing_host().await;
+
+    // Shut down the joiner so it becomes offline.
+    joiner.shutdown().await.expect("shutdown joiner");
+    wait_until("host to mark joiner offline", SETTLE_DEADLINE, || {
+        !host
+            .list_paired()
+            .expect("list_paired")
+            .into_iter()
+            .find(|d| d.endpoint_id.eq_ignore_ascii_case(&joiner_id))
+            .map(|d| d.online)
+            .unwrap_or(false)
+    })
+    .await;
+
+    let m1 = host
+        .send_text_message(&joiner_id, "offline-msg-1", None)
+        .await
+        .expect("queue first offline message");
+    let m2 = host
+        .send_text_message(&joiner_id, "offline-msg-2", None)
+        .await
+        .expect("queue second offline message");
+    assert_eq!(m1.status, ChatDeliveryStatus::Queued);
+    assert_eq!(m2.status, ChatDeliveryStatus::Queued);
+
+    // Bring joiner back online on the same data dir; host should reconnect and drain FIFO.
+    let joiner_restarted = start_node(joiner_dir.path(), MockEventEmitter::new()).await;
+    let host_chat_store = ChatStore::new(host_dir.path());
+    let joiner_chat_store = ChatStore::new(joiner_dir.path());
+
+    wait_until(
+        "queued messages to flush to Delivered on host",
+        JOIN_DEADLINE,
+        || {
+            let msgs = host_chat_store
+                .list_messages(&joiner_id)
+                .unwrap_or_default();
+            msgs.iter()
+                .filter(|m| m.id == m1.id || m.id == m2.id)
+                .filter(|m| m.status == ChatDeliveryStatus::Delivered)
+                .count()
+                == 2
+        },
+    )
+    .await;
+
+    wait_until(
+        "joiner to receive both offline messages in FIFO order",
+        SETTLE_DEADLINE,
+        || {
+            let msgs = joiner_chat_store
+                .list_messages(&host_id)
+                .unwrap_or_default();
+            msgs.len() == 2
+        },
+    )
+    .await;
+
+    let received = joiner_chat_store
+        .list_messages(&host_id)
+        .expect("joiner list_messages");
+    assert_eq!(received[0].text, "offline-msg-1");
+    assert_eq!(received[1].text, "offline-msg-2");
+
+    let (joiner_down, host_down) = tokio::join!(joiner_restarted.shutdown(), host.shutdown());
+    joiner_down.expect("shutdown joiner_restarted");
     host_down.expect("shutdown host");
 }

@@ -5,6 +5,7 @@ import { shouldWarnDiscoveryChange } from '../../../lib/discovery-change-warning
 import { getRelayChangeWarningType } from '../../../lib/relay-change-warning'
 import { buildRelayConfigArg } from '../../../lib/relay-config'
 import { getDiscoveryConfigArg } from '../../../lib/discovery'
+import { getProxyConfigArg } from '../../../lib/proxy'
 import { reconfigureNodeRelay } from '../../../lib/pairing-api'
 import { useAppSettingStore } from '../../../store/app-setting'
 import { useNodeCapability } from '../../../hooks/useNodeCapability'
@@ -27,7 +28,8 @@ function syncNodeNetworkSettings(args: {
 }) {
 	return reconfigureNodeRelay(
 		buildRelayConfigArg(args),
-		getDiscoveryConfigArg()
+		getDiscoveryConfigArg(),
+		getProxyConfigArg()
 	).catch((error) => {
 		console.warn('Failed to reconfigure device node network settings:', error)
 	})
@@ -53,6 +55,8 @@ export function RelayChangeGuard() {
 	const discoveryMode = useAppSettingStore((s) => s.discoveryMode)
 	const pkarrRelayUrl = useAppSettingStore((s) => s.pkarrRelayUrl)
 	const dnsOrigin = useAppSettingStore((s) => s.dnsOrigin)
+	const proxyMode = useAppSettingStore((s) => s.proxyMode)
+	const proxyUrl = useAppSettingStore((s) => s.proxyUrl)
 	const { isNodeReady } = useNodeCapability()
 
 	// Snapshot of network settings when the user entered settings. Comparing
@@ -64,6 +68,8 @@ export function RelayChangeGuard() {
 	const initialDiscoveryModeRef = useRef(discoveryMode)
 	const initialPkarrRelayUrlRef = useRef(pkarrRelayUrl)
 	const initialDnsOriginRef = useRef(dnsOrigin)
+	const initialProxyModeRef = useRef(proxyMode)
+	const initialProxyUrlRef = useRef(proxyUrl)
 	const wasInSettingsRef = useRef(location.pathname.startsWith('/settings'))
 	const didSyncOnLeaveRef = useRef(false)
 
@@ -88,7 +94,9 @@ export function RelayChangeGuard() {
 		relayAuthToken !== initialRelayAuthTokenRef.current ||
 		discoveryMode !== initialDiscoveryModeRef.current ||
 		pkarrRelayUrl.trim() !== initialPkarrRelayUrlRef.current.trim() ||
-		dnsOrigin.trim() !== initialDnsOriginRef.current.trim()
+		dnsOrigin.trim() !== initialDnsOriginRef.current.trim() ||
+		proxyMode !== initialProxyModeRef.current ||
+		proxyUrl.trim() !== initialProxyUrlRef.current.trim()
 
 	const shouldSyncNode =
 		IS_PAIRING_CAPABLE && isNodeReady && networkSettingsChanged

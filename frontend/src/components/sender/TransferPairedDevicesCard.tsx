@@ -78,9 +78,7 @@ export function TransferPairedDevicesCard() {
 
 	const activeCount = useMemo(
 		() =>
-			sortedDevices.filter(
-				(d) => isPairedDeviceActive(d) && d.online
-			).length,
+			sortedDevices.filter((d) => isPairedDeviceActive(d) && d.online).length,
 		[sortedDevices]
 	)
 
@@ -272,7 +270,11 @@ export function TransferPairedDevicesCard() {
 													<span className="truncate font-medium text-foreground">
 														{label}
 													</span>
-													<Badge variant="warning" size="sm" className="shrink-0">
+													<Badge
+														variant="warning"
+														size="sm"
+														className="shrink-0"
+													>
 														{t('common:settings.devices.nearby.unverified')}
 													</Badge>
 												</div>

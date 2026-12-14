@@ -5,6 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import { LazyIcon } from './icons'
 import { useTranslation } from '@/i18n'
 import { buildRelayStatusConfig } from '@/lib/relay-status'
+import { buildProxyConfigArg } from '@/lib/proxy-config'
 import { useAppSettingStore } from '@/store/app-setting'
 import { cn } from '@/lib/utils'
 
@@ -23,6 +24,8 @@ export function RelayStatusButton() {
 	const relayUrls = useAppSettingStore((s) => s.relayUrls)
 	const relayAuthToken = useAppSettingStore((s) => s.relayAuthToken)
 	const relayFallback = useAppSettingStore((s) => s.relayFallback)
+	const proxyMode = useAppSettingStore((s) => s.proxyMode)
+	const proxyUrl = useAppSettingStore((s) => s.proxyUrl)
 
 	const [status, setStatus] = useState<RelayStatusResponse | null>(null)
 	const [isLoading, setIsLoading] = useState(true)
@@ -39,6 +42,11 @@ export function RelayStatusButton() {
 		[relayMode, relayUrls, relayAuthToken, relayFallback]
 	)
 
+	const proxyConfig = useMemo(
+		() => buildProxyConfigArg({ proxyMode, proxyUrl }),
+		[proxyMode, proxyUrl]
+	)
+
 	useEffect(() => {
 		let cancelled = false
 
@@ -47,6 +55,7 @@ export function RelayStatusButton() {
 			try {
 				const response = await invoke<RelayStatusResponse>('get_relay_status', {
 					relay: relayConfig,
+					proxy: proxyConfig,
 				})
 				if (!cancelled) {
 					setStatus(response)
@@ -73,7 +82,7 @@ export function RelayStatusButton() {
 		return () => {
 			cancelled = true
 		}
-	}, [relayConfig])
+	}, [relayConfig, proxyConfig])
 
 	const activeKind: RelayStatusKind = status?.connected
 		? status.kind

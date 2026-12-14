@@ -23,6 +23,8 @@ pub async fn import_paths(
 ) -> anyhow::Result<(TempTag, u64, Collection)> {
     let mut entries: Vec<(String, TempTag, u64)> = Vec::new();
     let mut name_seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut all_empty_dirs: Vec<String> = Vec::new();
+    let mut empty_dir_seen: BTreeMap<String, usize> = BTreeMap::new();
 
     for path in paths {
         let stem = path
@@ -31,9 +33,14 @@ pub async fn import_paths(
             .map(|s| s.to_string())
             .unwrap_or_else(|| "item".to_string());
 
-        let import = collect_path_files(&path, &stem)?;
-        if import.is_empty() {
+        let (import, empty_dirs) = collect_path_entries(&path, &stem)?;
+        if import.is_empty() && empty_dirs.is_empty() {
             tracing::warn!("no valid files found in path {}, skipping", path.display());
+        }
+
+        for dir_rel in empty_dirs {
+            let final_dir = dedup_name(&dir_rel, &mut empty_dir_seen);
+            all_empty_dirs.push(final_dir);
         }
 
         let mut local = n0_future::stream::iter(import)
@@ -76,12 +83,38 @@ pub async fn import_paths(
         }
     }
 
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
     ensure!(
-        !entries.is_empty(),
+        !entries.is_empty() || !all_empty_dirs.is_empty(),
         "no valid files found in provided paths"
     );
+
     let total_size = entries.iter().map(|(_, _, size)| *size).sum::<u64>();
+
+    if !all_empty_dirs.is_empty() {
+        all_empty_dirs.sort();
+        let manifest_bytes = serde_json::to_vec(&all_empty_dirs)?;
+        let mut stream = db.add_bytes(manifest_bytes).stream().await;
+        let manifest_tag = loop {
+            let item = stream
+                .next()
+                .await
+                .context("manifest import stream ended without a tag")?;
+            match item {
+                AddProgressItem::Done(tt) => break tt,
+                AddProgressItem::Error(cause) => {
+                    anyhow::bail!("error importing empty dirs manifest: {cause}")
+                }
+                _ => {}
+            }
+        };
+        entries.push((
+            protocol::EMPTY_DIRS_MANIFEST_NAME.to_string(),
+            manifest_tag,
+            0,
+        ));
+    }
+
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
     let (collection, tags) = entries
         .into_iter()
         .map(|(name, tag, _)| ((name, tag.hash()), tag))
@@ -157,14 +190,21 @@ fn dedup_name(name: &str, seen: &mut BTreeMap<String, usize>) -> String {
     }
 }
 
-fn collect_path_files(path: &Path, root_name: &str) -> anyhow::Result<Vec<(String, PathBuf)>> {
+type CollectedPathEntries = (Vec<(String, PathBuf)>, Vec<String>);
+
+fn collect_path_entries(
+    path: &Path,
+    root_name: &str,
+) -> anyhow::Result<CollectedPathEntries> {
     if path.is_file() {
         let rel = canonicalized_path_to_string(PathBuf::from(root_name), true)?;
-        return Ok(vec![(rel, path.to_path_buf())]);
+        return Ok((vec![(rel, path.to_path_buf())], Vec::new()));
     }
 
     if path.is_dir() {
         let mut out = Vec::new();
+        let mut raw_files = Vec::new();
+        let mut all_dirs = Vec::new();
         for (index, entry) in WalkDir::new(path).into_iter().enumerate() {
             let entry = match entry {
                 Ok(v) => v,
@@ -173,6 +213,10 @@ fn collect_path_files(path: &Path, root_name: &str) -> anyhow::Result<Vec<(Strin
                     continue;
                 }
             };
+            if entry.file_type().is_dir() {
+                all_dirs.push(entry.into_path());
+                continue;
+            }
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -183,9 +227,30 @@ fn collect_path_files(path: &Path, root_name: &str) -> anyhow::Result<Vec<(Strin
             let mut prefixed = PathBuf::from(root_name);
             prefixed.push(rel);
             let safe = canonicalized_path_to_string(prefixed, true)?;
+            raw_files.push(file.clone());
             out.push((safe, file));
         }
-        return Ok(out);
+
+        // Leaf empty directories: contain neither any collected file nor any child directory.
+        let mut empty_dirs = Vec::new();
+        for dir in &all_dirs {
+            let has_file = raw_files.iter().any(|f| f.starts_with(dir));
+            let has_child_dir = all_dirs
+                .iter()
+                .any(|other| other != dir && other.starts_with(dir));
+            if !has_file && !has_child_dir {
+                let rel = dir
+                    .strip_prefix(path)
+                    .context("strip_prefix failed for empty dir")?;
+                let mut prefixed = PathBuf::from(root_name);
+                if !rel.as_os_str().is_empty() {
+                    prefixed.push(rel);
+                }
+                let safe = canonicalized_path_to_string(prefixed, true)?;
+                empty_dirs.push(safe);
+            }
+        }
+        return Ok((out, empty_dirs));
     }
     anyhow::bail!("path is neither file nor directory");
 }

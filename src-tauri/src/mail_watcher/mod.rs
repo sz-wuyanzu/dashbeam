@@ -164,11 +164,7 @@ impl MailWatcherManager {
         let use_tls = input.use_tls.unwrap_or(true);
         let enabled = input.enabled.unwrap_or(true);
 
-        let is_new = input
-            .id
-            .as_deref()
-            .map(str::trim)
-            .is_none_or(str::is_empty);
+        let is_new = input.id.as_deref().map(str::trim).is_none_or(str::is_empty);
         let account_id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => id.to_string(),
             None => uuid::Uuid::new_v4().simple().to_string(),
@@ -197,15 +193,16 @@ impl MailWatcherManager {
         } else if incoming_proxy_pw.is_some() {
             incoming_proxy_pw.clone()
         } else if !is_new {
-            self.store.load_mail_proxy_password(&account_id).ok().flatten()
+            self.store
+                .load_mail_proxy_password(&account_id)
+                .ok()
+                .flatten()
         } else {
             None
         };
 
-        let proxy_cfg = normalize_and_validate_proxy(
-            input.proxy.as_ref(),
-            effective_proxy_pw.as_deref(),
-        )?;
+        let proxy_cfg =
+            normalize_and_validate_proxy(input.proxy.as_ref(), effective_proxy_pw.as_deref())?;
 
         if let Some(pw) = incoming_pw.as_deref() {
             self.store
@@ -255,7 +252,11 @@ impl MailWatcherManager {
         Ok(self.build_account_view(account))
     }
 
-    pub async fn delete_account(&self, account_id: &str, app_handle: AppHandle) -> Result<(), String> {
+    pub async fn delete_account(
+        &self,
+        account_id: &str,
+        app_handle: AppHandle,
+    ) -> Result<(), String> {
         self.stop_account_task(account_id).await;
         self.store
             .update(|cfg| {
@@ -302,7 +303,10 @@ impl MailWatcherManager {
         Ok(())
     }
 
-    pub async fn test_account(&self, input: MailAccountInput) -> Result<TestConnectionResult, String> {
+    pub async fn test_account(
+        &self,
+        input: MailAccountInput,
+    ) -> Result<TestConnectionResult, String> {
         let host = input.imap_host.trim().to_string();
         let port = input.imap_port.unwrap_or(993);
         let username = input.username.trim().to_string();
@@ -367,7 +371,10 @@ impl MailWatcherManager {
     pub async fn start_enabled_accounts(&self, app_handle: AppHandle) {
         let accounts = self.store.load().accounts;
         for account in accounts.into_iter().filter(|a| a.enabled) {
-            if let Err(err) = self.start_account_task(account.clone(), app_handle.clone()).await {
+            if let Err(err) = self
+                .start_account_task(account.clone(), app_handle.clone())
+                .await
+            {
                 tracing::warn!(
                     target: "dashbeam::_events::mail_watcher::autostart_failed",
                     account_id = %account.id,

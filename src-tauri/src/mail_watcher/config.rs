@@ -233,8 +233,7 @@ pub fn normalize_rules(rules: &OtpFilterRules) -> Result<OtpFilterRules, String>
         if trimmed.is_empty() {
             continue;
         }
-        regex::Regex::new(trimmed)
-            .map_err(|e| format!("Invalid custom regex `{trimmed}`: {e}"))?;
+        regex::Regex::new(trimmed).map_err(|e| format!("Invalid custom regex `{trimmed}`: {e}"))?;
         custom_regexes.push(trimmed.to_string());
     }
 
@@ -661,8 +660,7 @@ mod tests {
             Some("proxy-pw-xyz")
         );
 
-        let raw_secrets =
-            std::fs::read_to_string(dir.path().join(MAIL_SECRETS_FILE)).unwrap();
+        let raw_secrets = std::fs::read_to_string(dir.path().join(MAIL_SECRETS_FILE)).unwrap();
         assert!(!raw_secrets.contains("s3cr3t-app-pw"));
         assert!(!raw_secrets.contains("proxy-pw-xyz"));
 

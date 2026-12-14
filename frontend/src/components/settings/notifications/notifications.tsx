@@ -39,7 +39,9 @@ export function Notifications() {
 				{IS_DESKTOP ? (
 					<div className="flex items-center justify-between border-t border-border pt-4">
 						<div className="flex-1">
-							<FrameTitle>{t('settings.general.notifications.otpLabel')}</FrameTitle>
+							<FrameTitle>
+								{t('settings.general.notifications.otpLabel')}
+							</FrameTitle>
 							<FrameDescription>
 								{t('settings.general.notifications.otpDescription')}
 							</FrameDescription>

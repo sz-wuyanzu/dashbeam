@@ -32,6 +32,7 @@ pub enum ChatDirection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatDeliveryStatus {
+    Queued,
     Sending,
     Delivered,
     Failed,
@@ -261,6 +262,123 @@ impl ChatStore {
         Ok((record, true))
     }
 
+    /// Upserts a message keyed by `(direction, id)`.
+    ///
+    /// When an existing entry matches `(direction, id)`, its `text`, `status`,
+    /// `error`, `kind`, and `attachment` are updated in place (and `unread` is
+    /// cleared if the caller marks it read), returning `(updated, false)`.
+    pub fn upsert_message(
+        &self,
+        mut record: ChatMessageRecord,
+    ) -> anyhow::Result<(ChatMessageRecord, bool)> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let key = Self::normalize_peer(&record.peer_endpoint_id);
+        record.peer_endpoint_id = key.clone();
+
+        let list = doc.conversations.entry(key).or_default();
+        if let Some(existing) = list
+            .iter_mut()
+            .find(|m| m.id == record.id && m.direction == record.direction)
+        {
+            existing.text = record.text;
+            existing.status = record.status;
+            existing.error = record.error;
+            existing.kind = record.kind;
+            existing.attachment = record.attachment;
+            existing.unread = existing.unread && record.unread;
+            let updated = existing.clone();
+            self.write_unlocked(&doc)?;
+            return Ok((updated, false));
+        }
+
+        list.push(record.clone());
+        if list.len() > MAX_MESSAGES_PER_PEER {
+            let overflow = list.len() - MAX_MESSAGES_PER_PEER;
+            list.drain(0..overflow);
+        }
+        self.write_unlocked(&doc)?;
+        Ok((record, true))
+    }
+
+    /// Lists queued outgoing text messages for a peer in chronological (FIFO) order.
+    pub fn list_queued_for_peer(
+        &self,
+        peer_endpoint_id: &str,
+    ) -> anyhow::Result<Vec<ChatMessageRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        let key = Self::normalize_peer(peer_endpoint_id);
+        let queued = doc
+            .conversations
+            .get(&key)
+            .map(|msgs| {
+                msgs.iter()
+                    .filter(|m| {
+                        m.direction == ChatDirection::Send
+                            && m.kind == ChatMessageKind::Text
+                            && m.status == ChatDeliveryStatus::Queued
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(queued)
+    }
+
+    /// Creates or resets an outgoing text message with the requested initial `status`
+    /// (`Sending` when a live session exists, or `Queued` when offline).
+    pub fn prepare_send(
+        &self,
+        peer_endpoint_id: &str,
+        text: &str,
+        retry_message_id: Option<&str>,
+        status: ChatDeliveryStatus,
+    ) -> anyhow::Result<ChatMessageRecord> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let key = Self::normalize_peer(peer_endpoint_id);
+        let now = protocol::identity::unix_now_ms();
+
+        let list = doc.conversations.entry(key.clone()).or_default();
+        if let Some(id) = retry_message_id {
+            if let Some(target) = list
+                .iter_mut()
+                .find(|m| m.id == id && m.direction == ChatDirection::Send)
+            {
+                target.text = text.to_string();
+                target.status = status;
+                target.error = None;
+                target.created_at = now;
+                let updated = target.clone();
+                self.write_unlocked(&doc)?;
+                return Ok(updated);
+            }
+        }
+
+        let created = ChatMessageRecord {
+            id: retry_message_id
+                .map(str::to_string)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
+            peer_endpoint_id: key,
+            direction: ChatDirection::Send,
+            text: text.to_string(),
+            created_at: now,
+            status,
+            error: None,
+            unread: false,
+            kind: ChatMessageKind::Text,
+            attachment: None,
+        };
+        list.push(created.clone());
+        if list.len() > MAX_MESSAGES_PER_PEER {
+            let overflow = list.len() - MAX_MESSAGES_PER_PEER;
+            list.drain(0..overflow);
+        }
+        self.write_unlocked(&doc)?;
+        Ok(created)
+    }
+
     /// Resets an existing failed outgoing message to `Sending` for retry.
     pub fn prepare_retry(
         &self,
@@ -297,13 +415,34 @@ impl ChatStore {
         status: ChatDeliveryStatus,
         error: Option<String>,
     ) -> anyhow::Result<Option<ChatMessageRecord>> {
+        self.update_status_for_direction(
+            peer_endpoint_id,
+            message_id,
+            ChatDirection::Send,
+            status,
+            error,
+        )
+    }
+
+    /// Updates delivery status and optional error for a message matching `(direction, id)`.
+    pub fn update_status_for_direction(
+        &self,
+        peer_endpoint_id: &str,
+        message_id: &str,
+        direction: ChatDirection,
+        status: ChatDeliveryStatus,
+        error: Option<String>,
+    ) -> anyhow::Result<Option<ChatMessageRecord>> {
         let _guard = self.lock.lock().expect("chat store lock");
         let mut doc = self.load_unlocked()?;
         let key = Self::normalize_peer(peer_endpoint_id);
         let Some(list) = doc.conversations.get_mut(&key) else {
             return Ok(None);
         };
-        let Some(target) = list.iter_mut().find(|m| m.id == message_id) else {
+        let Some(target) = list
+            .iter_mut()
+            .find(|m| m.id == message_id && m.direction == direction)
+        else {
             return Ok(None);
         };
         target.status = status;
@@ -335,7 +474,15 @@ impl ChatStore {
     }
 
     /// Deletes a single message from a peer conversation.
-    pub fn delete_message(&self, peer_endpoint_id: &str, message_id: &str) -> anyhow::Result<bool> {
+    ///
+    /// When `direction` is provided, only entries matching both `id` and
+    /// `direction` are removed so colliding IDs across directions stay intact.
+    pub fn delete_message(
+        &self,
+        peer_endpoint_id: &str,
+        message_id: &str,
+        direction: Option<ChatDirection>,
+    ) -> anyhow::Result<bool> {
         let _guard = self.lock.lock().expect("chat store lock");
         let mut doc = self.load_unlocked()?;
         let key = Self::normalize_peer(peer_endpoint_id);
@@ -343,7 +490,9 @@ impl ChatStore {
             return Ok(false);
         };
         let before = list.len();
-        list.retain(|m| m.id != message_id);
+        list.retain(|m| {
+            m.id != message_id || direction.is_some_and(|dir| m.direction != dir)
+        });
         let removed = list.len() != before;
         if list.is_empty() {
             doc.conversations.remove(&key);
@@ -369,6 +518,7 @@ impl ChatStore {
 
 /// Shared handler for inbound `ControlMessage::TextMessage` arriving over either
 /// an inbound (`node.rs`) or outbound (`paired_connections.rs`) `CONTROL_ALPN` session.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_incoming_text_message(
     app_handle: &AppHandle,
     paired_store: &PairedDeviceStore,
@@ -416,7 +566,7 @@ pub(crate) async fn handle_incoming_text_message(
     };
 
     if inserted {
-        emit_chat_message_received(app_handle, &saved, &resolved_name);
+        emit_chat_message_received(app_handle, &saved, &resolved_name, false);
     }
 
     let ack = ControlMessage::TextAck {
@@ -518,7 +668,9 @@ mod tests {
         let msgs = store.list_messages(&peer).unwrap();
         assert_eq!(msgs[0].status, ChatDeliveryStatus::Failed);
 
-        assert!(store.delete_message(&peer, "s1").unwrap());
+        assert!(store
+            .delete_message(&peer, "s1", Some(ChatDirection::Send))
+            .unwrap());
         assert!(store.list_messages(&peer).unwrap().is_empty());
 
         let mut m2 = sample_msg("s2", ChatDirection::Send, false);
@@ -526,6 +678,76 @@ mod tests {
         store.append_message(m2).unwrap();
         assert_eq!(store.clear_conversation(&peer).unwrap(), 1);
         assert!(store.list_summaries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn direction_scoped_update_delete_and_upsert() {
+        let dir = tempdir().unwrap();
+        let store = ChatStore::new(dir.path());
+        let peer = "cc".repeat(32);
+
+        let mut recv = sample_msg("dup-1", ChatDirection::Receive, true);
+        recv.peer_endpoint_id = peer.clone();
+        recv.status = ChatDeliveryStatus::Sending;
+        store.upsert_message(recv.clone()).unwrap();
+
+        let mut sent = sample_msg("dup-1", ChatDirection::Send, false);
+        sent.peer_endpoint_id = peer.clone();
+        sent.status = ChatDeliveryStatus::Sending;
+        store.append_message(sent).unwrap();
+
+        // `update_status` only modifies the `Send` entry.
+        store
+            .update_status(&peer, "dup-1", ChatDeliveryStatus::Delivered, None)
+            .unwrap();
+        let msgs = store.list_messages(&peer).unwrap();
+        assert_eq!(msgs[0].direction, ChatDirection::Receive);
+        assert_eq!(msgs[0].status, ChatDeliveryStatus::Sending);
+        assert_eq!(msgs[1].direction, ChatDirection::Send);
+        assert_eq!(msgs[1].status, ChatDeliveryStatus::Delivered);
+
+        // `upsert_message` updates the matching `Receive` entry without inserting a duplicate.
+        recv.status = ChatDeliveryStatus::Delivered;
+        recv.unread = true;
+        let (upserted, inserted) = store.upsert_message(recv).unwrap();
+        assert!(!inserted);
+        assert_eq!(upserted.status, ChatDeliveryStatus::Delivered);
+        assert_eq!(store.list_messages(&peer).unwrap().len(), 2);
+
+        // Direction-scoped delete removes only `Send`.
+        assert!(store
+            .delete_message(&peer, "dup-1", Some(ChatDirection::Send))
+            .unwrap());
+        let remaining = store.list_messages(&peer).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].direction, ChatDirection::Receive);
+    }
+
+    #[test]
+    fn queued_messages_survive_reconcile_and_drain_fifo() {
+        let dir = tempdir().unwrap();
+        let store = ChatStore::new(dir.path());
+        let peer = "dd".repeat(32);
+
+        let mut sending = sample_msg("s-send", ChatDirection::Send, false);
+        sending.peer_endpoint_id = peer.clone();
+        sending.status = ChatDeliveryStatus::Sending;
+        store.append_message(sending).unwrap();
+
+        let q1 = store
+            .prepare_send(&peer, "first offline", None, ChatDeliveryStatus::Queued)
+            .unwrap();
+        let q2 = store
+            .prepare_send(&peer, "second offline", None, ChatDeliveryStatus::Queued)
+            .unwrap();
+
+        // Only `Sending` turns into `Failed`; `Queued` outbox entries remain intact.
+        assert_eq!(store.reconcile_interrupted().unwrap(), 1);
+
+        let queued = store.list_queued_for_peer(&peer).unwrap();
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].id, q1.id);
+        assert_eq!(queued[1].id, q2.id);
     }
 
     #[test]

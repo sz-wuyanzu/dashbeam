@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { IS_ANDROID, IS_DESKTOP, IS_IOS, IS_TAURI } from '@/lib/platform'
 import { invoke } from '@/lib/platform-api'
+import type { ProxyConfigArg } from '@/lib/proxy-config'
 import type { RelayConfigArg } from '@/lib/relay-config'
 
 export type DebugLoggingState = {
@@ -58,10 +59,17 @@ export function useExportDebugBundle() {
 		mutationFn: ({
 			destPath,
 			relay,
+			proxy,
 		}: {
 			destPath: string
 			relay: RelayConfigArg | null
-		}) => invoke<void>('export_debug_bundle', { destPath, relay }),
+			proxy?: ProxyConfigArg | null
+		}) =>
+			invoke<void>('export_debug_bundle', {
+				destPath,
+				relay,
+				proxy: proxy ?? null,
+			}),
 	})
 }
 

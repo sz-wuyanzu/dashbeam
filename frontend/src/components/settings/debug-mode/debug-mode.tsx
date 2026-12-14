@@ -17,6 +17,7 @@ import {
 import { IS_ANDROID, IS_IOS } from '@/lib/platform'
 import { openDownloadTarget } from '@/plugins/nativeUtils'
 import { buildRelayConfigArg } from '@/lib/relay-config'
+import { getProxyConfigArg } from '@/lib/proxy'
 import { useAppSettingStore } from '../../../store/app-setting'
 import { Button } from '../../ui/button'
 import {
@@ -102,6 +103,7 @@ export function DebugMode() {
 					relayAuthToken,
 					relayFallback,
 				}),
+				proxy: getProxyConfigArg(),
 			})
 			showToast({
 				title: t('settings.general.debugMode.savedTitle'),

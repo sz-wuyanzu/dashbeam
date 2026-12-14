@@ -15,6 +15,7 @@ import {
 	isValidDnsOrigin,
 } from '../../../lib/discovery-url-validation'
 import type { VerifyDiscoveryResponse } from '../../../lib/discovery'
+import { getProxyConfigArg } from '../../../lib/proxy'
 import { cn } from '../../../lib/utils'
 import { Button } from '../../ui/button'
 import {
@@ -118,6 +119,7 @@ export function DiscoverySettings() {
 					pkarr_relay_url: trimmed,
 					dns_origin: trimmedOrigin.length > 0 ? trimmedOrigin : null,
 				},
+				proxy: getProxyConfigArg(),
 			})
 			setVerifyStatus('ok')
 			toastManager.add({

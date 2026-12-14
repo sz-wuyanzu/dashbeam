@@ -20,9 +20,12 @@ pub mod storage;
 pub mod types;
 
 pub use protocol::{
-    apply_options, build_discovery_mode, fetch_metadata, get_or_create_secret, verify_discovery,
-    AddrInfoOptions, AppHandle, DiscoveryConfigArg, DiscoveryModeOption, EventEmitter, FileMetadata,
-    FilePreviewItem, ReceiveOptions, RelayModeOption, SendOptions, VerifyDiscoveryResponse,
+    apply_options, build_discovery_mode, build_proxy_mode, detect_system_proxy, diagnose_network,
+    fetch_metadata, get_or_create_secret, parse_proxy_url, verify_discovery,
+    verify_discovery_with_proxy, AddrInfoOptions, AppHandle, ChatAttachmentKind,
+    ChatInviteAttachment, DiscoveryConfigArg, DiscoveryModeOption, EventEmitter, FileMetadata,
+    FilePreviewItem, NetworkDiagnosticsResponse, ProxyConfigArg, ProxyModeOption, ReceiveOptions,
+    RelayModeOption, SendOptions, SystemProxyInfo, VerifyDiscoveryResponse,
 };
 pub use chat::{
     ChatAttachment, ChatConversationSummary, ChatDeliveryStatus, ChatDirection, ChatMessageKind,

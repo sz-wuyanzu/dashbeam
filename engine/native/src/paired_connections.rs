@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -16,11 +16,11 @@ use protocol::{
 use tokio::sync::{Mutex, Notify, OnceCell, RwLock};
 use tokio::task::JoinHandle;
 
-use crate::chat::ChatStore;
+use crate::chat::{ChatDeliveryStatus, ChatStore};
 use crate::device_identity::{DeviceIdentity, PairedDeviceStore};
 use crate::node::AccessState;
 use crate::pairing_util::{
-    build_control_connect_addr, emit_paired_invite_received,
+    build_control_connect_addr, emit_chat_message_received, emit_paired_invite_received,
     emit_paired_invite_response, set_presence,
 };
 use protocol::AppHandle;
@@ -42,6 +42,7 @@ pub struct PairedConnectionManager {
     sessions: Arc<RwLock<HashMap<String, Connection>>>,
     waiters: Arc<Mutex<HashMap<String, SessionWaiter>>>,
     tasks: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
+    flushing: Arc<Mutex<HashSet<String>>>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -66,6 +67,7 @@ impl PairedConnectionManager {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             waiters: Arc::new(Mutex::new(HashMap::new())),
             tasks: Arc::new(Mutex::new(HashMap::new())),
+            flushing: Arc::new(Mutex::new(HashSet::new())),
             shutdown: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -102,19 +104,14 @@ impl PairedConnectionManager {
             .collect();
 
         let mut tasks = self.tasks.lock().await;
-        let before = tasks.len();
         tasks.retain(|endpoint_id, handle| {
             if active_ids.contains(endpoint_id) {
                 true
             } else {
-
                 handle.abort();
                 false
             }
         });
-        if tasks.len() != before {
-
-        }
 
         for device in active {
             let key = device.endpoint_id.to_lowercase();
@@ -258,6 +255,7 @@ impl PairedConnectionManager {
                 &key,
                 true,
             );
+            self.spawn_outbox_flush(&key);
             return;
         }
         self.set_session(&key, conn).await;
@@ -298,6 +296,7 @@ impl PairedConnectionManager {
             sessions: self.sessions.clone(),
             waiters: self.waiters.clone(),
             tasks: self.tasks.clone(),
+            flushing: self.flushing.clone(),
             shutdown: self.shutdown.clone(),
         });
         let endpoint_id = device.endpoint_id.clone();
@@ -463,6 +462,7 @@ impl PairedConnectionManager {
                     file_count,
                     total_size,
                     sender_name,
+                    chat_attachment,
                 } => {
 
                     emit_paired_invite_received(
@@ -472,6 +472,7 @@ impl PairedConnectionManager {
                         file_count,
                         total_size,
                         &sender_name,
+                        chat_attachment.as_ref(),
                     );
                 }
                 ControlMessage::InviteResponse { response, .. } => {
@@ -631,6 +632,148 @@ impl PairedConnectionManager {
         let now = protocol::identity::unix_now_ms();
         let _ = self.paired_store.touch(key, now);
         self.notify_waiters(key).await;
+        self.spawn_outbox_flush(key);
+    }
+
+    fn spawn_outbox_flush(&self, key: &str) {
+        let key = key.to_lowercase();
+        let has_queued = self
+            .chat_store
+            .list_queued_for_peer(&key)
+            .map(|items| !items.is_empty())
+            .unwrap_or(false);
+        if !has_queued {
+            return;
+        }
+
+        let sessions = self.sessions.clone();
+        let flushing = self.flushing.clone();
+        let identity = self.identity.clone();
+        let paired_store = self.paired_store.clone();
+        let chat_store = self.chat_store.clone();
+        let app_handle = self.app_handle.clone();
+        let shutdown = self.shutdown.clone();
+
+        tokio::spawn(async move {
+            {
+                let mut active = flushing.lock().await;
+                if !active.insert(key.clone()) {
+                    return;
+                }
+            }
+
+            let peer_name = paired_store
+                .get(&key)
+                .ok()
+                .flatten()
+                .map(|d| d.display_name)
+                .unwrap_or_default();
+
+            loop {
+                if shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                let is_active = paired_store
+                    .get(&key)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|d| d.pairing_status.is_active());
+                if !is_active {
+                    break;
+                }
+
+                let Ok(queued) = chat_store.list_queued_for_peer(&key) else {
+                    break;
+                };
+
+                for msg in queued {
+                    if shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Some(conn) = sessions.read().await.get(&key).cloned() else {
+                        break;
+                    };
+                    if conn.close_reason().is_some() {
+                        break;
+                    }
+
+                    if let Ok(Some(sending)) = chat_store.update_status(
+                        &key,
+                        &msg.id,
+                        ChatDeliveryStatus::Sending,
+                        None,
+                    ) {
+                        emit_chat_message_received(&app_handle, &sending, &peer_name, true);
+                    }
+
+                    match crate::node::deliver_text_over_connection(&identity, &conn, &msg).await {
+                        Ok(()) => {
+                            if let Ok(Some(delivered)) = chat_store.update_status(
+                                &key,
+                                &msg.id,
+                                ChatDeliveryStatus::Delivered,
+                                None,
+                            ) {
+                                emit_chat_message_received(
+                                    &app_handle,
+                                    &delivered,
+                                    &peer_name,
+                                    true,
+                                );
+                            }
+                        }
+                        Err(err_msg) => {
+                            let conn_dead = conn.close_reason().is_some()
+                                || !sessions.read().await.contains_key(&key);
+                            if conn_dead {
+                                if let Ok(Some(requeued)) = chat_store.update_status(
+                                    &key,
+                                    &msg.id,
+                                    ChatDeliveryStatus::Queued,
+                                    None,
+                                ) {
+                                    emit_chat_message_received(
+                                        &app_handle,
+                                        &requeued,
+                                        &peer_name,
+                                        true,
+                                    );
+                                }
+                                break;
+                            } else if let Ok(Some(failed)) = chat_store.update_status(
+                                &key,
+                                &msg.id,
+                                ChatDeliveryStatus::Failed,
+                                Some(err_msg),
+                            ) {
+                                emit_chat_message_received(&app_handle, &failed, &peer_name, true);
+                            }
+                        }
+                    }
+                }
+
+                // Exit unless more queued messages arrived while flushing.
+                // Hold `flushing` across the check + removal so a concurrent
+                // `spawn_outbox_flush` cannot skip while we are exiting.
+                let mut active = flushing.lock().await;
+                let still_ready = !shutdown.load(Ordering::SeqCst)
+                    && sessions
+                        .read()
+                        .await
+                        .get(&key)
+                        .is_some_and(|c| c.close_reason().is_none())
+                    && chat_store
+                        .list_queued_for_peer(&key)
+                        .map(|items| !items.is_empty())
+                        .unwrap_or(false);
+                if !still_ready {
+                    active.remove(&key);
+                    return;
+                }
+            }
+
+            flushing.lock().await.remove(&key);
+        });
     }
 
     async fn remove_session(&self, key: &str) {

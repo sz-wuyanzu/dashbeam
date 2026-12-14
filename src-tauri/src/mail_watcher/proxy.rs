@@ -135,9 +135,12 @@ async fn handshake_http_connect(
     let mut header_buf = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
     loop {
-        let n = stream.read(&mut byte).await.map_err(|e| ProxyConnectError {
-            message: format!("Failed reading HTTP proxy response: {e}"),
-        })?;
+        let n = stream
+            .read(&mut byte)
+            .await
+            .map_err(|e| ProxyConnectError {
+                message: format!("Failed reading HTTP proxy response: {e}"),
+            })?;
         if n == 0 {
             return Err(ProxyConnectError {
                 message: "Proxy closed connection during HTTP CONNECT handshake".to_string(),
@@ -337,9 +340,12 @@ async fn handshake_socks5(
         }
         0x03 => {
             let mut len_buf = [0u8; 1];
-            stream.read_exact(&mut len_buf).await.map_err(|e| ProxyConnectError {
-                message: format!("Failed reading SOCKS5 bound domain length: {e}"),
-            })?;
+            stream
+                .read_exact(&mut len_buf)
+                .await
+                .map_err(|e| ProxyConnectError {
+                    message: format!("Failed reading SOCKS5 bound domain length: {e}"),
+                })?;
             let mut rest = vec![0u8; len_buf[0] as usize + 2];
             stream.read_exact(&mut rest).await
         }

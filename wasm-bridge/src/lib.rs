@@ -194,6 +194,7 @@ pub async fn send_file(
     let options = SendOptions {
         relay_mode,
         discovery_mode: Default::default(),
+        proxy_mode: Default::default(),
         ticket_type: AddrInfoOptions::Relay,
         magic_ipv4_addr: None,
         magic_ipv6_addr: None,
@@ -268,6 +269,7 @@ pub async fn send_items(
     let options = SendOptions {
         relay_mode,
         discovery_mode: Default::default(),
+        proxy_mode: Default::default(),
         ticket_type: AddrInfoOptions::Relay,
         magic_ipv4_addr: None,
         magic_ipv6_addr: None,
@@ -320,6 +322,7 @@ pub async fn fetch_ticket_metadata(
         output_dir: None,
         relay_mode,
         discovery_mode: Default::default(),
+        proxy_mode: Default::default(),
         magic_ipv4_addr: None,
         magic_ipv6_addr: None,
     };
@@ -339,6 +342,7 @@ pub async fn receive_file(
         output_dir: None,
         relay_mode,
         discovery_mode: Default::default(),
+        proxy_mode: Default::default(),
         magic_ipv4_addr: None,
         magic_ipv6_addr: None,
     };

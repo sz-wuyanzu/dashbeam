@@ -29,7 +29,7 @@ pub async fn download(
     cancel_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> anyhow::Result<ReceiveResult> {
     let ticket = BlobTicket::from_str(&ticket_str)?;
-    let addr = ticket.addr().clone();
+    let addr = protocol::normalize_endpoint_addr_relays(ticket.addr().clone());
     let secret_key = get_or_create_secret()?;
 
     let custom_infra =
@@ -64,6 +64,7 @@ pub async fn download(
     if let Some(addr) = options.magic_ipv6_addr {
         builder = builder.bind_addr(addr)?;
     }
+    builder = protocol::apply_proxy_to_builder(builder, &options.proxy_mode);
 
     let endpoint = builder.bind().await?;
     let output_dir = options
@@ -95,12 +96,13 @@ pub async fn download(
         if export_mode == ExportMode::TryReference {
             moved_out.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        let conflicts = export_to_directory(&db, downloaded.collection, &output_dir, export_mode).await?;
+        let export = export_to_directory(&db, downloaded.collection, &output_dir, export_mode).await?;
         let export_duration_ms =
             protocol::duration_ms(export_start.elapsed().as_secs_f64());
 
-        if !conflicts.is_empty() {
-            let payload = serde_json::to_string(&conflicts).unwrap_or_else(|_| "[]".to_string());
+        if !export.conflicts.is_empty() {
+            let payload =
+                serde_json::to_string(&export.conflicts).unwrap_or_else(|_| "[]".to_string());
             emit_event_with_payload(&app_handle, "receive-conflicts", &payload);
         }
 
@@ -121,11 +123,12 @@ pub async fn download(
             downloaded.total_files,
             downloaded.payload_size,
             downloaded.stats,
-            conflicts.len(),
+            export.conflicts.len(),
+            export.saved_paths,
         ))
     };
 
-    let (total_files, payload_size, _stats, conflict_count) = match select! {
+    let (total_files, payload_size, _stats, conflict_count, saved_paths) = match select! {
         result = transfer => result,
         _ = cancel_rx => {
             if keep_for_resume() {
@@ -169,6 +172,7 @@ pub async fn download(
     Ok(ReceiveResult {
         message,
         file_path: output_dir,
+        saved_paths,
     })
 }
 
@@ -200,6 +204,7 @@ mod tests {
         let send_opts = SendOptions {
             relay_mode: RelayModeOption::Default,
             discovery_mode: Default::default(),
+            proxy_mode: Default::default(),
             ticket_type: AddrInfoOptions::RelayAndAddresses,
             magic_ipv4_addr: None,
             magic_ipv6_addr: None,
@@ -213,6 +218,7 @@ mod tests {
             output_dir: None,
             relay_mode: RelayModeOption::Default,
             discovery_mode: Default::default(),
+            proxy_mode: Default::default(),
             magic_ipv4_addr: None,
             magic_ipv6_addr: None,
         };

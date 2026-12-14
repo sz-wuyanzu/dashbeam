@@ -52,7 +52,7 @@ fn cleanup_orphaned_directories() {
                             .iter()
                             .any(|p| name.starts_with(p));
                     if ours && entry.path().is_dir() {
-                        if let Err(e) = fs::remove_dir_all(&entry.path()) {
+                        if let Err(e) = fs::remove_dir_all(entry.path()) {
                             tracing::warn!("Failed to clean up orphaned directory {}: {}", name, e);
                         }
                     }
@@ -206,6 +206,7 @@ pub fn run() {
             verify_relays,
             verify_discovery,
             get_relay_status,
+            diagnose_network,
             toggle_context_menu,
             is_windows_portable,
             get_debug_logging,
@@ -272,6 +273,8 @@ pub fn run() {
             chat_record_attachment_message,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_update_message_status,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_resolve_attachment_target,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             stage_clipboard_image,
             #[cfg(desktop)]
@@ -373,7 +376,7 @@ pub fn run() {
                 });
             }
             #[cfg(desktop)]
-            if let Err(error) = tray::setup_tray(&app.handle()) {
+            if let Err(error) = tray::setup_tray(app.handle()) {
                 tracing::warn!(
                     error = %error,
                     "System tray unavailable; app will continue without tray icon"

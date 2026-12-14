@@ -1,4 +1,14 @@
-import { CheckCircle2, Eye, EyeOff, Loader2, Mail, Plus, ShieldCheck, Trash2, XCircle } from 'lucide-react'
+import {
+	CheckCircle2,
+	Eye,
+	EyeOff,
+	Loader2,
+	Mail,
+	Plus,
+	ShieldCheck,
+	Trash2,
+	XCircle,
+} from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { MailProxyBadge } from '@/components/otp/MailProxyBadge'
 import { Button } from '@/components/ui/button'
@@ -94,7 +104,11 @@ function SecretInput({
 				aria-label={revealed ? hideLabel : showLabel}
 				className="absolute right-2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
 			>
-				{revealed ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+				{revealed ? (
+					<EyeOff className="h-4 w-4" />
+				) : (
+					<Eye className="h-4 w-4" />
+				)}
 			</button>
 		</div>
 	)
@@ -198,17 +212,24 @@ export function OtpPage() {
 			if (nextType === 'none') {
 				return {
 					...p,
-					proxy: { ...prev, proxyType: 'none', password: '', clearPassword: false },
+					proxy: {
+						...prev,
+						proxyType: 'none',
+						password: '',
+						clearPassword: false,
+					},
 				}
 			}
-			const existingProxy = accounts.find((a) => a.proxy.proxyType !== 'none')?.proxy
+			const existingProxy = accounts.find(
+				(a) => a.proxy.proxyType !== 'none'
+			)?.proxy
 			const nextHost = prev.host?.trim()
 				? prev.host
 				: existingProxy?.host || '127.0.0.1'
 			const nextPort =
 				prev.port && prev.port > 0
 					? prev.port
-					: existingProxy?.port ?? (nextType === 'socks5' ? 1080 : 7890)
+					: (existingProxy?.port ?? (nextType === 'socks5' ? 1080 : 7890))
 			return {
 				...p,
 				proxy: {
@@ -315,7 +336,9 @@ export function OtpPage() {
 								? {
 										...s,
 										proxyState: nextProxyState as 'ok' | 'error',
-										proxyError: res.proxyOk ? null : (res.proxyError ?? res.message),
+										proxyError: res.proxyOk
+											? null
+											: (res.proxyError ?? res.message),
 									}
 								: s
 						)
@@ -327,7 +350,9 @@ export function OtpPage() {
 								mode: null,
 								lastError: null,
 								proxyState: nextProxyState as 'ok' | 'error',
-								proxyError: res.proxyOk ? null : (res.proxyError ?? res.message),
+								proxyError: res.proxyOk
+									? null
+									: (res.proxyError ?? res.message),
 								updatedAt: Date.now(),
 							},
 						]
@@ -644,7 +669,9 @@ export function OtpPage() {
 															...p,
 															proxy: {
 																...(p.proxy ?? emptyProxyForm()),
-																clearPassword: !(p.proxy?.clearPassword ?? false),
+																clearPassword: !(
+																	p.proxy?.clearPassword ?? false
+																),
 															},
 														}))
 													}
@@ -763,7 +790,9 @@ export function OtpPage() {
 			<Frame>
 				<FrameHeader>
 					<FrameTitle>{t('common:otp.accounts.listTitle')}</FrameTitle>
-					<FrameDescription>{t('common:otp.accounts.listDesc')}</FrameDescription>
+					<FrameDescription>
+						{t('common:otp.accounts.listDesc')}
+					</FrameDescription>
 				</FrameHeader>
 				<FramePanel className="space-y-2.5">
 					{accounts.length === 0 ? (

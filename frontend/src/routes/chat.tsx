@@ -2,8 +2,10 @@ import {
 	AlertCircle,
 	ArrowLeft,
 	Check,
+	Clock,
 	Copy,
 	FileText,
+	FolderOpen,
 	Image as ImageIcon,
 	Loader2,
 	MessageSquare,
@@ -35,16 +37,29 @@ import { useTranslation } from '@/i18n'
 import {
 	CHAT_MAX_TEXT_BYTES,
 	formatChatBytes,
+	formatChatMessagePreview,
 	formatChatTimestamp,
 	shouldSendOnKeyDown,
 	splitTextSegments,
 	validateChatDraft,
 } from '@/lib/chat'
-import { type ChatMessageRecord, stageClipboardImage } from '@/lib/chat-api'
+import {
+	type ChatMessageRecord,
+	resolveChatAttachmentTarget,
+	stageClipboardImage,
+} from '@/lib/chat-api'
 import { deviceTypeIcon } from '@/lib/device-icon'
-import { isPairedDeviceActive, isTrustedDevice, type PairedDevice } from '@/lib/pairing-api'
-import { IS_MOBILE } from '@/lib/platform'
+import { handleExternalLinkClick } from '@/lib/openExternalUrl'
+import {
+	type ChatInviteAttachment,
+	isPairedDeviceActive,
+	isTrustedDevice,
+	type PairedDevice,
+} from '@/lib/pairing-api'
+import { IS_ANDROID, IS_IOS, IS_MOBILE } from '@/lib/platform'
+import { revealItemInDir } from '@/lib/platform-api'
 import { cn, copyTextToClipboard, formatFileSize } from '@/lib/utils'
+import { openDownloadFolder, openDownloadTarget } from '@/plugins/nativeUtils'
 import { useChatStore } from '@/store/chat-store'
 import { usePairingDataStore } from '@/store/pairing-data-store'
 import { useSenderStore } from '@/store/sender-store'
@@ -67,6 +82,7 @@ function ChatMessageBody({ text }: { text: string }) {
 						href={seg.value}
 						target="_blank"
 						rel="noopener noreferrer"
+						onClick={(e) => handleExternalLinkClick(e, seg.value)}
 						className="underline underline-offset-2 decoration-current/60 hover:opacity-80 break-all"
 					>
 						{seg.value}
@@ -105,6 +121,7 @@ export function ChatPage() {
 	const [previewImage, setPreviewImage] = useState<{
 		src: string
 		title: string
+		paths?: string[]
 	} | null>(null)
 
 	const {
@@ -125,8 +142,12 @@ export function ChatPage() {
 		const active = pairedDevices.filter(isPairedDeviceActive)
 		return [...active].sort((a, b) => {
 			if (a.online !== b.online) return a.online ? -1 : 1
-			const ta = summariesByPeer[a.endpoint_id.toLowerCase()]?.lastMessage?.createdAt ?? 0
-			const tb = summariesByPeer[b.endpoint_id.toLowerCase()]?.lastMessage?.createdAt ?? 0
+			const ta =
+				summariesByPeer[a.endpoint_id.toLowerCase()]?.lastMessage?.createdAt ??
+				0
+			const tb =
+				summariesByPeer[b.endpoint_id.toLowerCase()]?.lastMessage?.createdAt ??
+				0
 			if (ta !== tb) return tb - ta
 			return a.display_name.localeCompare(b.display_name)
 		})
@@ -141,7 +162,9 @@ export function ChatPage() {
 		)
 	}, [activeDevices, selectedPeerId])
 
-	const selectedKey = selectedDevice ? selectedDevice.endpoint_id.toLowerCase() : null
+	const selectedKey = selectedDevice
+		? selectedDevice.endpoint_id.toLowerCase()
+		: null
 
 	// On desktop, select the first active device automatically if nothing is selected.
 	useEffect(() => {
@@ -186,7 +209,9 @@ export function ChatPage() {
 		() => (selectedKey ? (messagesByPeer[selectedKey] ?? []) : []),
 		[messagesByPeer, selectedKey]
 	)
-	const isConversationLoaded = selectedKey ? Boolean(loadedPeers[selectedKey]) : false
+	const isConversationLoaded = selectedKey
+		? Boolean(loadedPeers[selectedKey])
+		: false
 
 	useEffect(() => {
 		if (!selectedKey || messages.length === 0) return
@@ -208,7 +233,7 @@ export function ChatPage() {
 	)
 
 	const handleSend = useCallback(async () => {
-		if (!selectedDevice || !selectedKey || !selectedDevice.online || isSending) {
+		if (!selectedDevice || !selectedKey || isSending) {
 			return
 		}
 		const text = draftByPeer[selectedKey] ?? ''
@@ -243,7 +268,9 @@ export function ChatPage() {
 			toastManager.add({
 				title: t('common:chat.sendFailedTitle'),
 				description:
-					error instanceof Error ? error.message : t('common:chat.sendFailedDesc'),
+					error instanceof Error
+						? error.message
+						: t('common:chat.sendFailedDesc'),
 				type: 'error',
 			})
 		} finally {
@@ -277,13 +304,15 @@ export function ChatPage() {
 
 			setIsSendingFiles(true)
 			let recordedId = existingMessageId ?? null
+			let recordedRecord: ChatMessageRecord | null = null
 			try {
 				if (recordedId) {
-					await updateMessageStatus(
+					recordedRecord = await updateMessageStatus(
 						selectedDevice.endpoint_id,
 						recordedId,
 						'sending',
-						null
+						null,
+						'send'
 					)
 				} else {
 					const created = await recordAttachmentMessage(
@@ -293,6 +322,7 @@ export function ChatPage() {
 						null
 					)
 					recordedId = created.id
+					recordedRecord = created
 				}
 
 				if (isCompleted || useSenderStore.getState().ticket) {
@@ -300,14 +330,30 @@ export function ChatPage() {
 				}
 				clearSelectedPath()
 				await handleFilesSelect(paths, pathType)
-				const ok = await sendToPairedDevice(selectedDevice.endpoint_id)
+				const chatAttachment: ChatInviteAttachment | undefined =
+					recordedRecord?.attachment
+						? {
+								messageId: recordedRecord.id,
+								kind: recordedRecord.kind === 'image' ? 'image' : 'file',
+								name: recordedRecord.attachment.name,
+								itemCount: recordedRecord.attachment.itemCount,
+								totalBytes: recordedRecord.attachment.totalBytes,
+								thumbnailDataUrl:
+									recordedRecord.attachment.thumbnailDataUrl ?? null,
+							}
+						: undefined
+				const ok = await sendToPairedDevice(selectedDevice.endpoint_id, {
+					chatAttachment,
+					suppressToast: true,
+				})
 				if (ok) {
 					if (recordedId) {
 						await updateMessageStatus(
 							selectedDevice.endpoint_id,
 							recordedId,
 							'delivered',
-							null
+							null,
+							'send'
 						)
 					}
 					toastManager.add({
@@ -324,7 +370,8 @@ export function ChatPage() {
 							selectedDevice.endpoint_id,
 							recordedId,
 							'failed',
-							t('common:chat.fileSendFailedDesc')
+							t('common:chat.fileSendFailedDesc'),
+							'send'
 						)
 					}
 					clearSelectedPath()
@@ -339,7 +386,8 @@ export function ChatPage() {
 						selectedDevice.endpoint_id,
 						recordedId,
 						'failed',
-						errMsg
+						errMsg,
+						'send'
 					).catch(() => {})
 				}
 				clearSelectedPath()
@@ -370,8 +418,9 @@ export function ChatPage() {
 
 	const handleRetry = useCallback(
 		async (msg: ChatMessageRecord) => {
-			if (!selectedDevice?.online || retryingId) return
+			if (!selectedDevice || retryingId) return
 			if (msg.kind === 'image' || msg.kind === 'file') {
+				if (!selectedDevice.online) return
 				const paths = msg.attachment?.paths ?? []
 				if (paths.length === 0) return
 				setRetryingId(msg.id)
@@ -412,26 +461,23 @@ export function ChatPage() {
 		[handleChatFilesSelected, retryingId, selectedDevice, sendMessage, t]
 	)
 
-	const handleCopyMessage = useCallback(
-		async (msg: ChatMessageRecord) => {
-			try {
-				await copyTextToClipboard(msg.text)
-				setCopiedId(msg.id)
-				window.setTimeout(() => {
-					setCopiedId((cur) => (cur === msg.id ? null : cur))
-				}, 1500)
-			} catch (error) {
-				console.error('Failed to copy chat message:', error)
-			}
-		},
-		[]
-	)
+	const handleCopyMessage = useCallback(async (msg: ChatMessageRecord) => {
+		try {
+			await copyTextToClipboard(msg.text)
+			setCopiedId(msg.id)
+			window.setTimeout(() => {
+				setCopiedId((cur) => (cur === msg.id ? null : cur))
+			}, 1500)
+		} catch (error) {
+			console.error('Failed to copy chat message:', error)
+		}
+	}, [])
 
 	const handleDeleteMessage = useCallback(
 		async (msg: ChatMessageRecord) => {
 			if (!selectedKey) return
 			try {
-				await deleteMessage(selectedKey, msg.id)
+				await deleteMessage(selectedKey, msg.id, msg.direction)
 			} catch (error) {
 				toastManager.add({
 					title: t('common:chat.deleteFailed'),
@@ -441,6 +487,47 @@ export function ChatPage() {
 			}
 		},
 		[deleteMessage, selectedKey, t]
+	)
+
+	const handleOpenAttachment = useCallback(
+		async (paths: string[] | undefined) => {
+			if (!paths?.length) return
+			try {
+				const target = await resolveChatAttachmentTarget(paths)
+				if (!target) {
+					toastManager.add({
+						title: t('common:chat.attachmentMissingTitle'),
+						description: t('common:chat.attachmentMissingDesc'),
+						type: 'warning',
+					})
+					return
+				}
+				if (IS_ANDROID) {
+					if (target.startsWith('content://')) {
+						if (target.includes('/tree/')) {
+							await openDownloadFolder(target)
+						} else {
+							await openDownloadTarget(target, '')
+						}
+					} else {
+						await openDownloadTarget('', target)
+					}
+					return
+				}
+				if (IS_IOS) {
+					await openDownloadTarget(target)
+					return
+				}
+				await revealItemInDir(target)
+			} catch (error) {
+				toastManager.add({
+					title: t('common:errors.openFolderFailed'),
+					description: error instanceof Error ? error.message : undefined,
+					type: 'error',
+				})
+			}
+		},
+		[t]
 	)
 
 	const handleClearConversation = useCallback(async () => {
@@ -526,7 +613,8 @@ export function ChatPage() {
 	)
 
 	const showListPane = !IS_MOBILE || !mobileShowDetail || !selectedDevice
-	const showDetailPane = !IS_MOBILE || (mobileShowDetail && Boolean(selectedDevice))
+	const showDetailPane =
+		!IS_MOBILE || (mobileShowDetail && Boolean(selectedDevice))
 
 	return (
 		<div className="mx-auto flex h-full w-full max-w-6xl flex-1 min-h-0 flex-col px-3 py-3 sm:px-5 sm:py-4">
@@ -623,8 +711,16 @@ export function ChatPage() {
 
 											<div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
 												<span className="truncate">
-													{summary?.lastMessage?.text
-														? summary.lastMessage.text.replace(/\s+/g, ' ')
+													{summary?.lastMessage
+														? formatChatMessagePreview(summary.lastMessage, {
+																imageLabel: t('common:chat.attachmentImageTag'),
+																fileLabel: t('common:chat.attachmentFileTag'),
+																multiName: (name, count) =>
+																	t('common:chat.attachmentMultiName', {
+																		name,
+																		count,
+																	}),
+															})
 														: device.online
 															? t('common:chat.onlineReady')
 															: t('common:chat.offline')}
@@ -634,7 +730,9 @@ export function ChatPage() {
 											{trusted ? (
 												<div className="mt-1 inline-flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400">
 													<ShieldCheck className="h-3 w-3" />
-													<span>{t('common:transfer.pairedPanel.trusted')}</span>
+													<span>
+														{t('common:transfer.pairedPanel.trusted')}
+													</span>
 												</div>
 											) : null}
 										</div>
@@ -688,7 +786,9 @@ export function ChatPage() {
 													{selectedDevice.display_name}
 												</h2>
 												<Badge
-													variant={selectedDevice.online ? 'default' : 'secondary'}
+													variant={
+														selectedDevice.online ? 'default' : 'secondary'
+													}
 													className="text-[11px]"
 												>
 													{selectedDevice.online
@@ -762,8 +862,11 @@ export function ChatPage() {
 																		type="button"
 																		onClick={() =>
 																			setPreviewImage({
-																				src: msg.attachment?.thumbnailDataUrl ?? '',
+																				src:
+																					msg.attachment?.thumbnailDataUrl ??
+																					'',
 																				title: msg.attachment?.name ?? '',
+																				paths: msg.attachment?.paths,
 																			})
 																		}
 																		className="block overflow-hidden rounded-xl border border-black/10 dark:border-white/10 bg-black/5 cursor-zoom-in"
@@ -795,7 +898,9 @@ export function ChatPage() {
 																	</span>
 																	{msg.attachment.totalBytes > 0 ? (
 																		<span className="font-mono shrink-0">
-																			{formatFileSize(msg.attachment.totalBytes)}
+																			{formatFileSize(
+																				msg.attachment.totalBytes
+																			)}
 																		</span>
 																	) : null}
 																</div>
@@ -821,7 +926,9 @@ export function ChatPage() {
 																					: 'text-muted-foreground'
 																			)}
 																		>
-																			{formatFileSize(msg.attachment.totalBytes)}
+																			{formatFileSize(
+																				msg.attachment.totalBytes
+																			)}
 																		</div>
 																	) : null}
 																</div>
@@ -842,6 +949,13 @@ export function ChatPage() {
 																{formatChatTimestamp(msg.createdAt)}
 															</span>
 
+															{isOutgoing && msg.status === 'queued' ? (
+																<span className="inline-flex items-center gap-1">
+																	<Clock className="h-3 w-3" />
+																	{t('common:chat.statusQueued')}
+																</span>
+															) : null}
+
 															{isOutgoing && msg.status === 'sending' ? (
 																<span className="inline-flex items-center gap-1">
 																	<Loader2 className="h-3 w-3 animate-spin" />
@@ -861,9 +975,14 @@ export function ChatPage() {
 															{isOutgoing && msg.status === 'failed' ? (
 																<button
 																	type="button"
-																	disabled={!selectedDevice.online || retryingId === msg.id}
+																	disabled={
+																		((msg.kind === 'image' ||
+																			msg.kind === 'file') &&
+																			!selectedDevice.online) ||
+																		retryingId === msg.id
+																	}
 																	onClick={() => void handleRetry(msg)}
-																	className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 bg-destructive text-destructive-foreground font-medium cursor-pointer disabled:opacity-50"
+																	className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 bg-red-600 hover:bg-red-700 text-white font-medium cursor-pointer transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
 																	title={msg.error ?? undefined}
 																>
 																	{retryingId === msg.id ? (
@@ -872,6 +991,46 @@ export function ChatPage() {
 																		<RotateCcw className="h-3 w-3" />
 																	)}
 																	{t('common:chat.retry')}
+																</button>
+															) : null}
+
+															{!isOutgoing &&
+															(msg.kind === 'image' || msg.kind === 'file') &&
+															msg.status === 'sending' ? (
+																<span className="inline-flex items-center gap-1">
+																	<Loader2 className="h-3 w-3 animate-spin" />
+																	{t('common:chat.statusReceiving')}
+																</span>
+															) : null}
+
+															{!isOutgoing &&
+															(msg.kind === 'image' || msg.kind === 'file') &&
+															msg.status === 'failed' ? (
+																<span className="inline-flex items-center gap-1 text-destructive font-medium">
+																	<AlertCircle className="h-3 w-3" />
+																	{t('common:chat.statusReceiveFailed')}
+																</span>
+															) : null}
+
+															{(msg.kind === 'image' || msg.kind === 'file') &&
+															msg.status === 'delivered' &&
+															(msg.attachment?.paths?.length ?? 0) > 0 ? (
+																<button
+																	type="button"
+																	onClick={() =>
+																		void handleOpenAttachment(
+																			msg.attachment?.paths
+																		)
+																	}
+																	className={cn(
+																		'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
+																		isOutgoing
+																			? 'hover:bg-primary-foreground/15'
+																			: 'hover:bg-muted'
+																	)}
+																>
+																	<FolderOpen className="h-3 w-3" />
+																	<span>{t('common:chat.openAttachment')}</span>
 																</button>
 															) : null}
 
@@ -917,7 +1076,7 @@ export function ChatPage() {
 														</div>
 													</div>
 
-													{isOutgoing && msg.status === 'failed' && msg.error ? (
+													{msg.status === 'failed' && msg.error ? (
 														<span className="inline-flex items-center gap-1 text-[11px] text-destructive px-1">
 															<AlertCircle className="h-3 w-3" />
 															{msg.error}
@@ -982,7 +1141,7 @@ export function ChatPage() {
 										</Button>
 										<textarea
 											rows={2}
-											disabled={!selectedDevice.online || isSending}
+											disabled={isSending}
 											value={currentDraft}
 											onChange={(e) => {
 												if (!selectedKey) return
@@ -1010,11 +1169,7 @@ export function ChatPage() {
 										/>
 										<Button
 											type="button"
-											disabled={
-												!selectedDevice.online ||
-												isSending ||
-												!draftValidation.ok
-											}
+											disabled={isSending || !draftValidation.ok}
 											onClick={() => void handleSend()}
 											className="shrink-0 h-10 px-4"
 										>
@@ -1040,7 +1195,8 @@ export function ChatPage() {
 										<span
 											className={cn(
 												'font-mono tabular-nums',
-												!draftValidation.ok && draftValidation.reason === 'too_long'
+												!draftValidation.ok &&
+													draftValidation.reason === 'too_long'
 													? 'text-destructive font-medium'
 													: ''
 											)}
@@ -1115,12 +1271,29 @@ export function ChatPage() {
 						</DialogTitle>
 					</DialogHeader>
 					{previewImage ? (
-						<div className="flex items-center justify-center rounded-lg bg-black/5 dark:bg-black/30 p-2 max-h-[70vh] overflow-auto">
-							<img
-								src={previewImage.src}
-								alt={previewImage.title}
-								className="max-h-[65vh] w-auto rounded object-contain"
-							/>
+						<div className="space-y-3">
+							<div className="flex items-center justify-center rounded-lg bg-black/5 dark:bg-black/30 p-2 max-h-[70vh] overflow-auto">
+								<img
+									src={previewImage.src}
+									alt={previewImage.title}
+									className="max-h-[65vh] w-auto rounded object-contain"
+								/>
+							</div>
+							{previewImage.paths?.length ? (
+								<DialogFooter>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										onClick={() =>
+											void handleOpenAttachment(previewImage.paths)
+										}
+									>
+										<FolderOpen className="h-3.5 w-3.5 mr-1.5" />
+										{t('common:chat.openAttachment')}
+									</Button>
+								</DialogFooter>
+							) : null}
 						</div>
 					) : null}
 				</DialogContent>

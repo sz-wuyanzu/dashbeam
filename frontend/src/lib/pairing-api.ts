@@ -1,6 +1,7 @@
 import type { DiscoveryConfigArg } from './discovery-config'
 import { IS_PAIRING_CAPABLE } from './platform'
 import { invoke } from './platform-api'
+import type { ProxyConfigArg } from './proxy-config'
 import type { RelayConfigArg } from './relay-config'
 
 export interface DeviceInfo {
@@ -39,12 +40,22 @@ export interface DeviceUnpairedPayload {
 	reason: 'local' | 'remote'
 }
 
+export interface ChatInviteAttachment {
+	messageId: string
+	kind: 'image' | 'file'
+	name: string
+	itemCount: number
+	totalBytes: number
+	thumbnailDataUrl?: string | null
+}
+
 export interface PairedInvitePayload {
 	blob_ticket: string
 	file_count: number
 	total_size: number
 	sender_name: string
 	remote_endpoint_id: string
+	chat_attachment?: ChatInviteAttachment | null
 }
 
 export interface PairedInviteResponsePayload {
@@ -83,10 +94,15 @@ export async function getNodeStatus(): Promise<NodeStatus> {
 
 export async function reconfigureNodeRelay(
 	relay: RelayConfigArg,
-	discovery: DiscoveryConfigArg
+	discovery: DiscoveryConfigArg,
+	proxy?: ProxyConfigArg | null
 ): Promise<void> {
 	if (!pairingCapable()) return
-	await invoke('reconfigure_node_relay', { relay, discovery })
+	await invoke('reconfigure_node_relay', {
+		relay,
+		discovery,
+		proxy: proxy ?? null,
+	})
 }
 
 export async function getDeviceInfo(): Promise<DeviceInfo | null> {
@@ -168,7 +184,8 @@ export async function invitePairedDevice(
 	endpointId: string,
 	blobTicket: string,
 	fileCount: number,
-	totalSize: number
+	totalSize: number,
+	chatAttachment?: ChatInviteAttachment | null
 ): Promise<boolean> {
 	if (!pairingCapable()) return false
 	const result = await invoke<InviteDelivered>('invite_paired_device', {
@@ -176,6 +193,7 @@ export async function invitePairedDevice(
 		blobTicket,
 		fileCount,
 		totalSize,
+		chatAttachment: chatAttachment ?? null,
 	})
 	return result.delivered
 }

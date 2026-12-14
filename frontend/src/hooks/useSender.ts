@@ -6,6 +6,7 @@ import {
 } from '@/hooks/usePairedDeviceEvents'
 import { incrementPairedSendCount } from '@/lib/paired-send-counts'
 import {
+	type ChatInviteAttachment,
 	inviteNearbyDevice,
 	invitePairedDevice,
 	isPairedDeviceActive,
@@ -23,6 +24,7 @@ import { useNearbyVerificationStore } from '@/store/nearby-verification-store'
 import { toastManager } from '../components/ui/toast'
 import { useTranslation } from '../i18n/react-i18next-compat'
 import { getDiscoveryConfigArg } from '../lib/discovery'
+import { getProxyConfigArg } from '../lib/proxy'
 import { getRelayConfigArg } from '../lib/relay'
 import { copyTextToClipboard } from '../lib/utils'
 import { useSenderStore } from '../store/sender-store'
@@ -34,6 +36,11 @@ import {
 } from '../lib/transfer-events'
 
 export type PairedInviteStatus = 'sending' | 'sent' | 'failed'
+
+export interface SendToPairedOptions {
+	chatAttachment?: ChatInviteAttachment | null
+	suppressToast?: boolean
+}
 
 export interface UseSenderReturn {
 	// View state (replaces isSharing, isTransporting, isCompleted)
@@ -61,7 +68,8 @@ export interface UseSenderReturn {
 	pairedInviteStatus: Record<string, PairedInviteStatus>
 	onInvitePairedDevice: (
 		endpointId: string,
-		ticketOverride?: string
+		ticketOverride?: string,
+		options?: SendToPairedOptions
 	) => Promise<boolean>
 	onInviteNearbyDevice: (
 		endpointId: string,
@@ -71,7 +79,10 @@ export interface UseSenderReturn {
 	 * One-click send to a paired device: starts sharing first when files are
 	 * selected but no ticket has been minted yet, then delivers the invite.
 	 */
-	sendToPairedDevice: (endpointId: string) => Promise<boolean>
+	sendToPairedDevice: (
+		endpointId: string,
+		options?: SendToPairedOptions
+	) => Promise<boolean>
 	/**
 	 * One-click pair + send to an unpaired nearby device.
 	 */
@@ -134,19 +145,27 @@ export function useSender(): UseSenderReturn {
 	const [pairedInviteStatus, setPairedInviteStatus] = useState<
 		Record<string, PairedInviteStatus>
 	>({})
+	const pairedInviteStatusRef = useRef<Record<string, PairedInviteStatus>>({})
 	const { isNodeReady, isNodeStatusPending } = useNodeCapability()
+
+	const clearAllInviteStatuses = useCallback(() => {
+		pairedInviteStatusRef.current = {}
+		setPairedInviteStatus({})
+	}, [])
 
 	const setInviteStatus = useCallback(
 		(endpointId: string, status: PairedInviteStatus | null) => {
-			setPairedInviteStatus((prev) => {
-				if (status === null) {
-					if (!(endpointId in prev)) return prev
-					const next = { ...prev }
-					delete next[endpointId]
-					return next
-				}
-				return { ...prev, [endpointId]: status }
-			})
+			const prev = pairedInviteStatusRef.current
+			let next: Record<string, PairedInviteStatus>
+			if (status === null) {
+				if (!(endpointId in prev)) return
+				next = { ...prev }
+				delete next[endpointId]
+			} else {
+				next = { ...prev, [endpointId]: status }
+			}
+			pairedInviteStatusRef.current = next
+			setPairedInviteStatus(next)
 		},
 		[]
 	)
@@ -169,9 +188,9 @@ export function useSender(): UseSenderReturn {
 
 	useEffect(() => {
 		if (!ticket) {
-			setPairedInviteStatus({})
+			clearAllInviteStatuses()
 		}
-	}, [ticket])
+	}, [clearAllInviteStatuses, ticket])
 
 	usePairedDeviceEvents({
 		onPresence: useCallback((payload) => {
@@ -677,6 +696,7 @@ export function useSender(): UseSenderReturn {
 		}
 
 		try {
+			clearAllInviteStatuses()
 			setViewState('IDLE')
 			setTransferMetadata(null)
 			setTransferProgress(null)
@@ -690,6 +710,7 @@ export function useSender(): UseSenderReturn {
 				paths: pathsToShare,
 				relay: getRelayConfigArg(),
 				discovery: getDiscoveryConfigArg(),
+				proxy: getProxyConfigArg(),
 			})
 			setTicket(result)
 			setViewState('SHARING')
@@ -771,6 +792,7 @@ export function useSender(): UseSenderReturn {
 
 			if (isCompletedTransfer) {
 				wasManuallyStoppedRef.current = false
+				clearAllInviteStatuses()
 				resetToIdle()
 				transferStartTimeRef.current = null
 				latestProgressRef.current = null
@@ -786,6 +808,7 @@ export function useSender(): UseSenderReturn {
 			// If no active transfer (just sharing, waiting for acceptance), reset to idle
 			if (!wasActiveTransfer || !currentSelectedPath) {
 				wasManuallyStoppedRef.current = false
+				clearAllInviteStatuses()
 				setActiveConnectionCount(0)
 				resetToIdle()
 				transferStartTimeRef.current = null
@@ -793,6 +816,7 @@ export function useSender(): UseSenderReturn {
 				return
 			}
 
+			clearAllInviteStatuses()
 			setTicket(null)
 			setSelectedPaths([])
 			setPathType(null)
@@ -814,10 +838,12 @@ export function useSender(): UseSenderReturn {
 	}
 
 	const resolveShareTotalSize = async (): Promise<number> => {
-		if (transferMetadata?.fileSize) return transferMetadata.fileSize
+		const latestFileSize = useSenderStore.getState().transferMetadata?.fileSize
+		if (latestFileSize) return latestFileSize
 		try {
+			const paths = useSenderStore.getState().selectedPaths
 			const sizes = await Promise.all(
-				selectedPaths.map((path) =>
+				paths.map((path) =>
 					invoke<number>('get_file_size', { path }).catch(() => 0)
 				)
 			)
@@ -829,7 +855,8 @@ export function useSender(): UseSenderReturn {
 
 	const onInvitePairedDevice = async (
 		endpointId: string,
-		ticketOverride?: string
+		ticketOverride?: string,
+		options?: SendToPairedOptions
 	): Promise<boolean> => {
 		const activeTicket = ticketOverride ?? useSenderStore.getState().ticket
 		if (!activeTicket) {
@@ -843,12 +870,13 @@ export function useSender(): UseSenderReturn {
 			})
 			return false
 		}
-		if (pairedInviteStatus[endpointId] === 'sending') return false
-		const anotherInviteInFlight = Object.entries(pairedInviteStatus).some(
+		const currentStatuses = pairedInviteStatusRef.current
+		if (currentStatuses[endpointId] === 'sending') return false
+		const anotherInviteInFlight = Object.entries(currentStatuses).some(
 			([id, status]) =>
 				id !== endpointId && (status === 'sending' || status === 'sent')
 		)
-		if (anotherInviteInFlight || pairedInviteStatus[endpointId] === 'sent') {
+		if (anotherInviteInFlight || currentStatuses[endpointId] === 'sent') {
 			return false
 		}
 
@@ -860,7 +888,10 @@ export function useSender(): UseSenderReturn {
 			return false
 		}
 		incrementPairedSendCount(endpointId)
-		const fileCount = Math.max(useSenderStore.getState().selectedPaths.length, 1)
+		const fileCount = Math.max(
+			useSenderStore.getState().selectedPaths.length,
+			1
+		)
 		setInviteStatus(endpointId, 'sending')
 		try {
 			const totalSize = await resolveShareTotalSize()
@@ -868,17 +899,20 @@ export function useSender(): UseSenderReturn {
 				endpointId,
 				activeTicket,
 				fileCount,
-				totalSize
+				totalSize,
+				options?.chatAttachment ?? null
 			)
 			if (delivered) {
 				setInviteStatus(endpointId, 'sent')
-				toastManager.add({
-					title: t('common:sender.pairedDevices.inviteSentTo', {
-						name: deviceName,
-					}),
-					description: t('common:sender.pairedDevices.inviteSentDesc'),
-					type: 'success',
-				})
+				if (!options?.suppressToast) {
+					toastManager.add({
+						title: t('common:sender.pairedDevices.inviteSentTo', {
+							name: deviceName,
+						}),
+						description: t('common:sender.pairedDevices.inviteSentDesc'),
+						type: 'success',
+					})
+				}
 				return true
 			}
 			setInviteStatus(endpointId, 'failed')
@@ -929,8 +963,13 @@ export function useSender(): UseSenderReturn {
 		}
 	}
 
-	const sendToPairedDevice = (endpointId: string): Promise<boolean> =>
-		sendWithOneClickShare(endpointId, onInvitePairedDevice)
+	const sendToPairedDevice = (
+		endpointId: string,
+		options?: SendToPairedOptions
+	): Promise<boolean> =>
+		sendWithOneClickShare(endpointId, (id, activeTicket) =>
+			onInvitePairedDevice(id, activeTicket, options)
+		)
 
 	const onInviteNearbyDevice = async (
 		endpointId: string,
@@ -948,12 +987,13 @@ export function useSender(): UseSenderReturn {
 			})
 			return false
 		}
-		if (pairedInviteStatus[endpointId] === 'sending') return false
-		const anotherInviteInFlight = Object.entries(pairedInviteStatus).some(
+		const currentStatuses = pairedInviteStatusRef.current
+		if (currentStatuses[endpointId] === 'sending') return false
+		const anotherInviteInFlight = Object.entries(currentStatuses).some(
 			([id, status]) =>
 				id !== endpointId && (status === 'sending' || status === 'sent')
 		)
-		if (anotherInviteInFlight || pairedInviteStatus[endpointId] === 'sent') {
+		if (anotherInviteInFlight || currentStatuses[endpointId] === 'sent') {
 			return false
 		}
 
@@ -964,7 +1004,10 @@ export function useSender(): UseSenderReturn {
 			(endpointId
 				? `${endpointId.slice(0, 8)}…`
 				: t('common:sender.pairedDevices.unknownPeer'))
-		const fileCount = Math.max(selectedPaths.length, 1)
+		const fileCount = Math.max(
+			useSenderStore.getState().selectedPaths.length,
+			1
+		)
 		setInviteStatus(endpointId, 'sending')
 		try {
 			const totalSize = await resolveShareTotalSize()

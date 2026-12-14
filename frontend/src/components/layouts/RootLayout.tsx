@@ -30,7 +30,10 @@ import { NearbyInviteDialog } from '../pairing/NearbyInviteDialog'
 import { NearbyPairRequestDialog } from '../pairing/NearbyPairRequestDialog'
 import { NearbyVerificationDialog } from '../pairing/NearbyVerificationDialog'
 import { PairedInviteDialog } from '../pairing/PairedInviteDialog'
-import { ReceiverProvider, useReceiverContext } from '../receiver/ReceiverProvider'
+import {
+	ReceiverProvider,
+	useReceiverContext,
+} from '../receiver/ReceiverProvider'
 import { SenderProvider } from '../sender/SenderProvider'
 import { WindowsContextMenuSync } from '../settings/system-tray/context-menu-toggle'
 import { TitleBar } from '../TitleBar'

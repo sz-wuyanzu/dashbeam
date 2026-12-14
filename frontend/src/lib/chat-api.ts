@@ -3,7 +3,7 @@ import { invoke } from './platform-api'
 
 export type ChatDirection = 'send' | 'receive'
 
-export type ChatDeliveryStatus = 'sending' | 'delivered' | 'failed'
+export type ChatDeliveryStatus = 'queued' | 'sending' | 'delivered' | 'failed'
 
 export type ChatMessageKind = 'text' | 'image' | 'file'
 
@@ -38,6 +38,7 @@ export interface ChatConversationSummary {
 export interface ChatReceivedEventPayload {
 	message: ChatMessageRecord
 	sender_name?: string
+	is_update?: boolean
 }
 
 export async function listChatSummaries(): Promise<ChatConversationSummary[]> {
@@ -76,10 +77,15 @@ export async function markChatRead(peerEndpointId: string): Promise<number> {
 
 export async function deleteChatMessage(
 	peerEndpointId: string,
-	messageId: string
+	messageId: string,
+	direction?: ChatDirection
 ): Promise<boolean> {
 	if (!IS_PAIRING_CAPABLE) return false
-	return invoke<boolean>('chat_delete_message', { peerEndpointId, messageId })
+	return invoke<boolean>('chat_delete_message', {
+		peerEndpointId,
+		messageId,
+		direction: direction ?? null,
+	})
 }
 
 export async function clearChatConversation(
@@ -110,7 +116,8 @@ export async function updateChatMessageStatus(
 	peerEndpointId: string,
 	messageId: string,
 	status: ChatDeliveryStatus,
-	error?: string | null
+	error?: string | null,
+	direction?: ChatDirection
 ): Promise<ChatMessageRecord | null> {
 	if (!IS_PAIRING_CAPABLE) return null
 	return invoke<ChatMessageRecord | null>('chat_update_message_status', {
@@ -118,7 +125,15 @@ export async function updateChatMessageStatus(
 		messageId,
 		status,
 		error: error ?? null,
+		direction: direction ?? null,
 	})
+}
+
+export async function resolveChatAttachmentTarget(
+	paths: string[]
+): Promise<string | null> {
+	if (!IS_PAIRING_CAPABLE || paths.length === 0) return null
+	return invoke<string | null>('chat_resolve_attachment_target', { paths })
 }
 
 export async function stageClipboardImage(

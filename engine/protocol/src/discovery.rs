@@ -1,4 +1,4 @@
-use crate::types::{get_or_create_secret, DiscoveryModeOption};
+use crate::types::{get_or_create_secret, DiscoveryModeOption, ProxyModeOption};
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -164,8 +164,16 @@ pub struct VerifyDiscoveryResponse {
 pub async fn verify_discovery(
     arg: DiscoveryConfigArg,
 ) -> Result<VerifyDiscoveryResponse, String> {
+    verify_discovery_with_proxy(arg, ProxyModeOption::System).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn verify_discovery_with_proxy(
+    arg: DiscoveryConfigArg,
+    proxy_mode: ProxyModeOption,
+) -> Result<VerifyDiscoveryResponse, String> {
     use iroh::address_lookup::pkarr::PkarrPublisher;
-    use iroh::endpoint::{presets, RelayMode};
+    use iroh::endpoint::presets;
     use iroh::Endpoint;
 
     let mode = build_discovery_mode(Some(arg))?;
@@ -180,16 +188,17 @@ pub async fn verify_discovery(
 
     // Custom discovery always needs OS trust for private-CA pkarr HTTPS.
     // DotTolerant wrapping also covers the default n0 relay probe path on Windows.
-    let endpoint = crate::tls_config::with_system_ca_if_custom(
+    let builder = crate::tls_config::with_system_ca_if_custom(
         Endpoint::builder(presets::Minimal),
         true,
     )
     .secret_key(secret_key)
-    .relay_mode(RelayMode::Default)
-    .address_lookup(PkarrPublisher::builder(pkarr_relay_url.clone()))
-    .bind()
-    .await
-    .map_err(|e| format!("Failed to bind endpoint: {e}"))?;
+    .relay_mode(crate::types::default_n0_relay_mode())
+    .address_lookup(PkarrPublisher::builder(pkarr_relay_url.clone()));
+    let endpoint = crate::proxy::apply_proxy_to_builder(builder, &proxy_mode)
+        .bind()
+        .await
+        .map_err(|e| format!("Failed to bind endpoint: {e}"))?;
 
     let started = Instant::now();
 

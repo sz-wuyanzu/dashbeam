@@ -7,6 +7,64 @@ pub const AUTH_LABEL: &[u8] = b"altsendme-device-auth-v1";
 /// Maximum UTF-8 byte length for a single inline quick-chat text message.
 pub const CHAT_MAX_TEXT_BYTES: usize = 64 * 1024;
 
+/// Maximum UTF-8 byte length for an inline thumbnail data URL sent with a chat file invite.
+pub const CHAT_INVITE_MAX_THUMBNAIL_BYTES: usize = 512 * 1024;
+
+/// Maximum UTF-8 byte length for a display filename inside a chat invite attachment payload.
+pub const CHAT_INVITE_MAX_NAME_BYTES: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatAttachmentKind {
+    Image,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatInviteAttachment {
+    pub message_id: String,
+    pub kind: ChatAttachmentKind,
+    pub name: String,
+    #[serde(default)]
+    pub item_count: u32,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_data_url: Option<String>,
+}
+
+impl ChatInviteAttachment {
+    /// Returns true when a thumbnail URL is an inline `data:image/` URI within
+    /// the control-frame size budget (rejecting remote URLs or non-image data).
+    pub fn is_safe_thumbnail_url(url: &str) -> bool {
+        url.len() <= CHAT_INVITE_MAX_THUMBNAIL_BYTES
+            && url
+                .get(..11)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
+    }
+
+    /// Clamps display name and strips unsafe/oversized thumbnail data URLs before
+    /// sending over the wire or surfacing to the UI.
+    pub fn sanitized(mut self) -> Self {
+        if self.name.len() > CHAT_INVITE_MAX_NAME_BYTES {
+            let mut end = CHAT_INVITE_MAX_NAME_BYTES;
+            while end > 0 && !self.name.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.name.truncate(end);
+        }
+        if self
+            .thumbnail_data_url
+            .as_deref()
+            .is_some_and(|s| !Self::is_safe_thumbnail_url(s))
+        {
+            self.thumbnail_data_url = None;
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ControlMessage {
@@ -29,6 +87,8 @@ pub enum ControlMessage {
         file_count: u32,
         total_size: u64,
         sender_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_attachment: Option<ChatInviteAttachment>,
     },
     InviteResponse {
         session_id: String,
@@ -307,6 +367,7 @@ mod nearby_message_tests {
                 file_count: 0,
                 total_size: 0,
                 sender_name: String::new(),
+                chat_attachment: None,
             },
             ControlMessage::InviteResponse {
                 session_id: String::new(),
@@ -364,6 +425,81 @@ mod nearby_message_tests {
             ControlMessage::Identity { os, .. } => assert_eq!(os, ""),
             other => panic!("expected Identity, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn invite_chat_attachment_is_backward_compatible() {
+        let legacy = serde_json::json!({
+            "type": "invite",
+            "blob_ticket": "ticket-1",
+            "file_count": 1,
+            "total_size": 1024,
+            "sender_name": "Mac",
+        });
+        match serde_json::from_value::<ControlMessage>(legacy).unwrap() {
+            ControlMessage::Invite { chat_attachment, .. } => assert!(chat_attachment.is_none()),
+            other => panic!("expected Invite, got {other:?}"),
+        }
+
+        let plain = ControlMessage::Invite {
+            blob_ticket: "ticket-1".to_string(),
+            file_count: 1,
+            total_size: 1024,
+            sender_name: "Mac".to_string(),
+            chat_attachment: None,
+        };
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(plain_json.get("chat_attachment").is_none());
+
+        let with_chat = ControlMessage::Invite {
+            blob_ticket: "ticket-2".to_string(),
+            file_count: 1,
+            total_size: 2048,
+            sender_name: "Mac".to_string(),
+            chat_attachment: Some(super::ChatInviteAttachment {
+                message_id: "msg-1".to_string(),
+                kind: super::ChatAttachmentKind::Image,
+                name: "clip.png".to_string(),
+                item_count: 1,
+                total_bytes: 2048,
+                thumbnail_data_url: Some("data:image/jpeg;base64,abc".to_string()),
+            }),
+        };
+        let encoded = serde_json::to_value(&with_chat).unwrap();
+        match serde_json::from_value::<ControlMessage>(encoded).unwrap() {
+            ControlMessage::Invite {
+                chat_attachment: Some(att),
+                ..
+            } => {
+                assert_eq!(att.message_id, "msg-1");
+                assert_eq!(att.kind, super::ChatAttachmentKind::Image);
+                assert_eq!(att.name, "clip.png");
+            }
+            other => panic!("expected Invite with attachment, got {other:?}"),
+        }
+
+        let unsafe_thumb = super::ChatInviteAttachment {
+            message_id: "msg-2".to_string(),
+            kind: super::ChatAttachmentKind::Image,
+            name: "图".repeat(300),
+            item_count: 1,
+            total_bytes: 100,
+            thumbnail_data_url: Some("https://evil.example/track.png".to_string()),
+        }
+        .sanitized();
+        assert!(unsafe_thumb.name.len() <= super::CHAT_INVITE_MAX_NAME_BYTES);
+        assert!(unsafe_thumb.thumbnail_data_url.is_none());
+
+        let valid_thumb = super::ChatInviteAttachment {
+            message_id: "msg-3".to_string(),
+            kind: super::ChatAttachmentKind::Image,
+            name: "ok.png".to_string(),
+            item_count: 1,
+            total_bytes: 100,
+            thumbnail_data_url: Some("DATA:IMAGE/PNG;base64,AA==".to_string()),
+        }
+        .sanitized();
+        assert!(valid_thumb.thumbnail_data_url.is_some());
     }
 
     #[tokio::test]

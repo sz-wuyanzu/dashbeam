@@ -69,7 +69,12 @@ fn sender_matches_allowlist(sender: &str, allowlist: &[String]) -> bool {
     })
 }
 
-fn is_plausible_otp_token(token: &str, full_text: &str, match_start: usize, match_end: usize) -> bool {
+fn is_plausible_otp_token(
+    token: &str,
+    full_text: &str,
+    match_start: usize,
+    match_end: usize,
+) -> bool {
     if token.len() < 4 || token.len() > 8 {
         return false;
     }
@@ -87,11 +92,19 @@ fn is_plausible_otp_token(token: &str, full_text: &str, match_start: usize, matc
     }
     // Reject currency prefixes/suffixes right next to the candidate.
     let before = &full_text[..match_start];
-    if before.ends_with('$') || before.ends_with('¥') || before.ends_with('€') || before.ends_with('#') {
+    if before.ends_with('$')
+        || before.ends_with('¥')
+        || before.ends_with('€')
+        || before.ends_with('#')
+    {
         return false;
     }
     let after = &full_text[match_end..];
-    if after.starts_with("元") || after.starts_with("美元") || after.starts_with(" USD") || after.starts_with(" RMB") {
+    if after.starts_with("元")
+        || after.starts_with("美元")
+        || after.starts_with(" USD")
+        || after.starts_with(" RMB")
+    {
         return false;
     }
     true

@@ -22,6 +22,7 @@ import {
 	selectDownloadFolder,
 } from '@/plugins/nativeUtils'
 import { useAppSettingStore } from '@/store/app-setting'
+import { useChatStore } from '@/store/chat-store'
 import { isReceiveSessionBusy } from '@/lib/receive-session'
 import {
 	useReceiverActionsStore,
@@ -31,6 +32,7 @@ import { useTransferTabStore } from '@/store/transfer-tab-store'
 import { useTranslation } from '../i18n/react-i18next-compat'
 import { getRelayConfigArg } from '../lib/relay'
 import { getDiscoveryConfigArg } from '../lib/discovery'
+import { getProxyConfigArg } from '../lib/proxy'
 import { ticketFromReceiveLink } from '../lib/receive-link'
 import { sendSystemNotification } from '../lib/systemNotification'
 import type {
@@ -173,6 +175,7 @@ export function useReceiver(): UseReceiverReturn {
 	const previewRequestSeqRef = useRef(0)
 	const previewMetadataRef = useRef<TicketPreviewMetadata | null>(null)
 	const transferItemCountRef = useRef<number | undefined>(undefined)
+	const isChatAttachmentRef = useRef(false)
 	// Incremented each time a new transfer starts or is cancelled. Event listeners
 	// capture this value and ignore events whose seq no longer matches — preventing
 	// ghost completions from a just-cancelled download.
@@ -282,6 +285,7 @@ export function useReceiver(): UseReceiverReturn {
 						ticket: trimmed,
 						relay: getRelayConfigArg(),
 						discovery: getDiscoveryConfigArg(),
+						proxy: getProxyConfigArg(),
 					}
 				)
 
@@ -571,10 +575,12 @@ export function useReceiver(): UseReceiverReturn {
 					pendingConflictNoticeRef.current = null
 				}
 
-				void sendSystemNotification({
-					title: t('common:receiver.downloadCompleted'),
-					body: displayName,
-				})
+				if (!isChatAttachmentRef.current) {
+					void sendSystemNotification({
+						title: t('common:receiver.downloadCompleted'),
+						body: displayName,
+					})
+				}
 			})
 		}
 
@@ -639,8 +645,23 @@ export function useReceiver(): UseReceiverReturn {
 		}
 	}, [isReceiving, setDownloadsPath, setDownloadsUri, showAlert, t])
 
+	interface ReceiveChatSync {
+		peerEndpointId: string
+		messageId: string
+		kind: 'image' | 'file'
+		name: string
+		itemCount: number
+		totalBytes: number
+		thumbnailDataUrl?: string | null
+		markRead: boolean
+	}
+
 	const receiveWithTicket = useCallback(
-		async (ticketValue: string, subFolder?: string | null) => {
+		async (
+			ticketValue: string,
+			subFolder?: string | null,
+			chatSync?: ReceiveChatSync | null
+		) => {
 			if (!ticketValue.trim()) return
 
 			try {
@@ -648,6 +669,7 @@ export function useReceiver(): UseReceiverReturn {
 					transferItemCountRef.current =
 						previewMetadataRef.current?.itemCount ?? previewMetadata?.itemCount
 				}
+				isChatAttachmentRef.current = Boolean(chatSync)
 				previewRequestSeqRef.current += 1
 				transferSeqRef.current += 1
 				setIsReceiving(true)
@@ -686,13 +708,16 @@ export function useReceiver(): UseReceiverReturn {
 						? downloadsPathRef.current.trim() || null
 						: null,
 					subFolder: subFolder?.trim() || null,
+					chatSync: chatSync ?? null,
 					relay: getRelayConfigArg(),
 					discovery: getDiscoveryConfigArg(),
+					proxy: getProxyConfigArg(),
 				})
 			} catch (error) {
 				// A receive that never finished never exports, so nothing is
 				// coming to clear the pending flag.
 				setIsExportPending(false)
+				isChatAttachmentRef.current = false
 
 				if (
 					String(error) === 'cancelled' ||
@@ -747,12 +772,15 @@ export function useReceiver(): UseReceiverReturn {
 				return
 			}
 
-			useTransferTabStore.getState().requestTab('receive')
+			if (!invite.chat_attachment) {
+				useTransferTabStore.getState().requestTab('receive')
+			}
 
 			const preview: TicketPreviewMetadata = {
-				fileName: invite.sender_name,
+				fileName: invite.chat_attachment?.name || invite.sender_name,
 				itemCount: invite.file_count,
 				size: invite.total_size,
+				thumbnail: invite.chat_attachment?.thumbnailDataUrl ?? undefined,
 				mimeType:
 					invite.file_count > 1 ? 'application/x-iroh-collection' : undefined,
 			}
@@ -763,7 +791,30 @@ export function useReceiver(): UseReceiverReturn {
 			previewRequestSeqRef.current += 1
 			setIsPreviewLoading(false)
 
-			await receiveWithTicket(invite.blob_ticket, options?.subFolder ?? null)
+			const isVisibleInForeground =
+				typeof document !== 'undefined' &&
+				document.visibilityState === 'visible'
+			const chatSync: ReceiveChatSync | null = invite.chat_attachment
+				? {
+						peerEndpointId: invite.remote_endpoint_id,
+						messageId: invite.chat_attachment.messageId,
+						kind: invite.chat_attachment.kind,
+						name: invite.chat_attachment.name,
+						itemCount: invite.chat_attachment.itemCount || invite.file_count,
+						totalBytes: invite.chat_attachment.totalBytes || invite.total_size,
+						thumbnailDataUrl: invite.chat_attachment.thumbnailDataUrl ?? null,
+						markRead:
+							isVisibleInForeground &&
+							useChatStore.getState().activeViewPeerId ===
+								invite.remote_endpoint_id.trim().toLowerCase(),
+					}
+				: null
+
+			await receiveWithTicket(
+				invite.blob_ticket,
+				options?.subFolder ?? null,
+				chatSync
+			)
 		},
 		[isSessionBusy, receiveWithTicket, showAlert, t]
 	)
@@ -823,6 +874,7 @@ export function useReceiver(): UseReceiverReturn {
 		androidMediaStoreUrisRef.current = []
 		androidMediaStorePathRef.current = ''
 		setIsExportPending(false)
+		isChatAttachmentRef.current = false
 		transferItemCountRef.current = undefined
 	}
 

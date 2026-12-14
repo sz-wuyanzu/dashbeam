@@ -5,13 +5,16 @@ use crate::history::{
 };
 use crate::state::{AppStateMutex, ShareHandle};
 use engine::{
-    build_discovery_mode, download, fetch_metadata, get_relay_status as engine_get_relay_status,
-    resolve_relay_mode_with_fallback, start_share_items,
-    verify_discovery as engine_verify_discovery, verify_relays as engine_verify_relays,
-    AddrInfoOptions, AppHandle, DeviceInfo, Discoverability, EventEmitter, FileMetadata,
-    FilePreviewItem, NearbyDevice, NodeService, PairedDevice, PairedDeviceInfo, ReceiveOptions,
-    SendOptions, StagedStores, TransferDirection, TransferHistoryStore, TransferPathType,
-    TransferPeer, TransferRecord, TransferStatus,
+    build_discovery_mode, build_proxy_mode, detect_system_proxy,
+    diagnose_network as engine_diagnose_network, download, fetch_metadata,
+    get_relay_status_with_proxy as engine_get_relay_status_with_proxy,
+    resolve_relay_mode_with_fallback_and_proxy, start_share_items,
+    verify_discovery_with_proxy as engine_verify_discovery_with_proxy,
+    verify_relays_with_proxy as engine_verify_relays_with_proxy, AddrInfoOptions, AppHandle,
+    DeviceInfo, Discoverability, EventEmitter, FileMetadata, FilePreviewItem, NearbyDevice,
+    NetworkDiagnosticsResponse, NodeService, PairedDevice, PairedDeviceInfo, ProxyConfigArg,
+    ProxyModeOption, ReceiveOptions, SendOptions, StagedStores, TransferDirection,
+    TransferHistoryStore, TransferPathType, TransferPeer, TransferRecord, TransferStatus,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -36,8 +39,20 @@ fn relay_fallback_event_payload(
 #[tauri::command]
 pub async fn get_relay_status(
     relay: Option<RelayConfigArg>,
+    proxy: Option<ProxyConfigArg>,
 ) -> Result<RelayStatusResponse, String> {
-    engine_get_relay_status(relay).await
+    let proxy_mode = build_proxy_mode(proxy)?;
+    engine_get_relay_status_with_proxy(relay, proxy_mode).await
+}
+
+/// Diagnose local proxy detection, Fake-IP TUN interference, and relay connectivity.
+#[tauri::command]
+pub async fn diagnose_network(
+    relay: Option<RelayConfigArg>,
+    discovery: Option<DiscoveryConfigArg>,
+    proxy: Option<ProxyConfigArg>,
+) -> Result<NetworkDiagnosticsResponse, String> {
+    engine_diagnose_network(relay, discovery, proxy).await
 }
 
 // Wrapper for Tauri AppHandle that implements EventEmitter
@@ -205,7 +220,16 @@ pub async fn start_sharing(
     history: State<'_, Arc<TransferHistoryStore>>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
-    send_items(vec![path], relay, discovery, state, history, app_handle).await
+    send_items(
+        vec![path],
+        relay,
+        discovery,
+        None,
+        state,
+        history,
+        app_handle,
+    )
+    .await
 }
 
 /// New interface to start_sharing multiple items at once
@@ -214,6 +238,7 @@ pub async fn send_items(
     paths: Vec<String>,
     relay: Option<RelayConfigArg>,
     discovery: Option<DiscoveryConfigArg>,
+    proxy: Option<ProxyConfigArg>,
     state: State<'_, AppStateMutex>,
     history: State<'_, Arc<TransferHistoryStore>>,
     app_handle: tauri::AppHandle,
@@ -244,12 +269,15 @@ pub async fn send_items(
             "share metadata prepared for multiple items"
         );
 
-        // Create send options from relay settings.
-        let (relay_mode, fell_back_to_public) = resolve_relay_mode_with_fallback(relay).await?;
+        // Create send options from relay and proxy settings.
+        let proxy_mode = build_proxy_mode(proxy)?;
+        let (relay_mode, fell_back_to_public) =
+            resolve_relay_mode_with_fallback_and_proxy(relay, proxy_mode.clone()).await?;
         let discovery_mode = build_discovery_mode(discovery)?;
         let options = SendOptions {
             relay_mode,
             discovery_mode,
+            proxy_mode,
             ticket_type: AddrInfoOptions::RelayAndAddresses,
             magic_ipv4_addr: None,
             magic_ipv6_addr: None,
@@ -390,16 +418,20 @@ pub async fn fetch_ticket_metadata(
     ticket: String,
     relay: Option<RelayConfigArg>,
     discovery: Option<DiscoveryConfigArg>,
+    proxy: Option<ProxyConfigArg>,
 ) -> Result<FileMetadata, String> {
     let ticket_len = ticket.len();
     tracing::info!(ticket_len, "fetch_ticket_metadata called");
 
-    let (relay_mode, _) = resolve_relay_mode_with_fallback(relay).await?;
+    let proxy_mode = build_proxy_mode(proxy)?;
+    let (relay_mode, _) =
+        resolve_relay_mode_with_fallback_and_proxy(relay, proxy_mode.clone()).await?;
     let discovery_mode = build_discovery_mode(discovery)?;
     let options = ReceiveOptions {
         output_dir: None,
         relay_mode,
         discovery_mode,
+        proxy_mode,
         magic_ipv4_addr: None,
         magic_ipv6_addr: None,
     };
@@ -428,9 +460,7 @@ pub async fn stop_sharing(state: State<'_, AppStateMutex>) -> Result<(), String>
             // No-op if a terminal event already closed the row.
             recorder.finalize(TransferStatus::Cancelled, CompletionFacts::default(), None);
         }
-        if let Err(e) = share.stop().await {
-            return Err(e);
-        }
+        share.stop().await?;
 
         #[cfg(target_os = "android")]
         let _ = std::fs::remove_dir_all(&share._path);
@@ -444,19 +474,41 @@ pub async fn stop_sharing(state: State<'_, AppStateMutex>) -> Result<(), String>
     Ok(())
 }
 
+/// Metadata passed from `useReceiver` when receiving a paired chat attachment invite.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiveChatSync {
+    pub peer_endpoint_id: String,
+    pub message_id: String,
+    pub kind: engine::ChatMessageKind,
+    pub name: String,
+    #[serde(default)]
+    pub item_count: u32,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub thumbnail_data_url: Option<String>,
+    #[serde(default)]
+    pub mark_read: bool,
+}
+
 /// Receive a file using a ticket
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn receive_file(
     ticket: String,
     output_path: String,
     tree_uri: Option<String>,
     tree_display_path: Option<String>,
     sub_folder: Option<String>,
+    chat_sync: Option<ReceiveChatSync>,
     relay: Option<RelayConfigArg>,
     discovery: Option<DiscoveryConfigArg>,
+    proxy: Option<ProxyConfigArg>,
     state: State<'_, AppStateMutex>,
     history: State<'_, Arc<TransferHistoryStore>>,
     staged: State<'_, Arc<StagedStores>>,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
     use iroh_blobs::ticket::BlobTicket;
@@ -490,12 +542,15 @@ pub async fn receive_file(
     #[cfg(not(target_os = "android"))]
     let output_dir =
         resolve_receive_output_dir(&app_handle, output_path, sanitized_sub_folder.as_deref())?;
-    let (relay_mode, fell_back_to_public) = resolve_relay_mode_with_fallback(relay).await?;
+    let proxy_mode = build_proxy_mode(proxy)?;
+    let (relay_mode, fell_back_to_public) =
+        resolve_relay_mode_with_fallback_and_proxy(relay, proxy_mode.clone()).await?;
     let discovery_mode = build_discovery_mode(discovery)?;
     let options = ReceiveOptions {
         output_dir: Some(output_dir.clone()),
         relay_mode,
         discovery_mode,
+        proxy_mode,
         magic_ipv4_addr: None,
         magic_ipv6_addr: None,
     };
@@ -544,7 +599,12 @@ pub async fn receive_file(
     // The sender's endpoint id rides in the ticket, so the peer is known before
     // the connection exists. `resumable_store_path` is set at open, not finalize
     // — a crash never reaches finalize, stranding the partial store.
-    let sender_peer = sender_peer_from_ticket(&ticket, &app_state_node(&state).await);
+    let node_arc = app_state_node(&state).await;
+    let sender_peer = sender_peer_from_ticket(&ticket, &node_arc);
+    let chat_sender_name = chat_sync
+        .as_ref()
+        .and_then(|sync| name_peer(sync.peer_endpoint_id.clone(), &node_arc).display_name)
+        .unwrap_or_default();
     // Android receives into app-private staging and only learns where the files
     // really land when the export finishes, so the row stays silent until
     // `note_destination` fills it in. Recording staging here would leave every
@@ -585,6 +645,21 @@ pub async fn receive_file(
         app_state.current_receive_hash = incoming_hash.clone();
     }
 
+    if let Some(sync) = chat_sync.as_ref() {
+        sync_received_chat_attachment(
+            &app_handle,
+            &chat_store,
+            &chat_sender_name,
+            sync,
+            engine::ChatDeliveryStatus::Sending,
+            None,
+            Vec::new(),
+            sync.total_bytes,
+            sync.thumbnail_data_url.clone(),
+            false,
+        );
+    }
+
     let result = download(ticket, options, boxed_handle, cancel_rx).await;
 
     // Update state based on outcome.
@@ -622,9 +697,25 @@ pub async fn receive_file(
 
     match result {
         Ok(r) => {
+            // Generate a thumbnail from the staged/saved image before Android moves it out of staging.
+            let pre_export_thumb = if chat_sync.as_ref().is_some_and(|sync| {
+                sync.kind == engine::ChatMessageKind::Image
+                    && sync.thumbnail_data_url.is_none()
+                    && r.saved_paths.len() == 1
+            }) {
+                generate_chat_image_data_url(&r.saved_paths[0])
+            } else {
+                None
+            };
+            let local_bytes: u64 = r
+                .saved_paths
+                .iter()
+                .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+                .sum();
+
             #[cfg(target_os = "android")]
-            {
-                let destination = finalize_android_receive(
+            let android_saved_paths: Vec<String> = {
+                let destination = match finalize_android_receive(
                     &app_handle,
                     AndroidExport {
                         root: &export_root,
@@ -632,31 +723,132 @@ pub async fn receive_file(
                         tree_uri: tree_uri.as_deref(),
                         tree_display_path: tree_display_path.as_deref(),
                     },
-                )?;
+                ) {
+                    Ok(dest) => dest,
+                    Err(err) => {
+                        if let Some(sync) = chat_sync.as_ref() {
+                            sync_received_chat_attachment(
+                                &app_handle,
+                                &chat_store,
+                                &chat_sender_name,
+                                sync,
+                                engine::ChatDeliveryStatus::Failed,
+                                Some(err.clone()),
+                                Vec::new(),
+                                sync.total_bytes,
+                                sync.thumbnail_data_url.clone().or(pre_export_thumb),
+                                true,
+                            );
+                        }
+                        return Err(err);
+                    }
+                };
                 // History opened the row against staging, which the export just
                 // emptied. The subfolder is part of the answer: the exporter
                 // recreates the staging tree under the destination.
-                if let (Some(recorder), Some(destination)) = (recorder.as_ref(), destination) {
-                    let display = match sanitized_sub_folder.as_deref() {
-                        Some(name) => format!("{}/{name}", destination.display),
-                        None => destination.display,
-                    };
-                    recorder.note_destination(display, destination.uri);
+                if let (Some(recorder), Some(destination)) =
+                    (recorder.as_ref(), destination.as_ref())
+                {
+                    if !destination.display.is_empty() {
+                        let display = match sanitized_sub_folder.as_deref() {
+                            Some(name) => format!("{}/{name}", destination.display),
+                            None => destination.display.clone(),
+                        };
+                        recorder.note_destination(display, destination.uri.clone());
+                    }
                 }
-            }
+                match destination {
+                    Some(dest) => {
+                        if let Some(tree_uri) = dest.uri {
+                            vec![tree_uri]
+                        } else if dest.media_store_uris.len() == 1 {
+                            let mut paths = vec![dest.media_store_uris.into_iter().next().unwrap()];
+                            if !dest.display.is_empty() {
+                                paths.push(dest.display);
+                            }
+                            paths
+                        } else if !dest.display.is_empty() {
+                            vec![dest.display]
+                        } else {
+                            dest.media_store_uris
+                        }
+                    }
+                    None => r
+                        .saved_paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect(),
+                }
+            };
             #[cfg(not(target_os = "android"))]
-            {
-                let _ = (tree_uri, tree_display_path);
+            let _ = (tree_uri, tree_display_path);
+
+            if let Some(sync) = chat_sync.as_ref() {
+                #[cfg(target_os = "android")]
+                let saved_paths = android_saved_paths;
+                #[cfg(not(target_os = "android"))]
+                let saved_paths: Vec<String> = r
+                    .saved_paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                let resolved_bytes = if sync.total_bytes > 0 {
+                    sync.total_bytes
+                } else {
+                    local_bytes
+                };
+                let resolved_thumb = sync.thumbnail_data_url.clone().or(pre_export_thumb);
+                sync_received_chat_attachment(
+                    &app_handle,
+                    &chat_store,
+                    &chat_sender_name,
+                    sync,
+                    engine::ChatDeliveryStatus::Delivered,
+                    None,
+                    saved_paths,
+                    resolved_bytes,
+                    resolved_thumb,
+                    true,
+                );
             }
             Ok(r.message)
         }
         Err(e) if e.to_string() == "cancelled" => {
+            if let Some(sync) = chat_sync.as_ref() {
+                sync_received_chat_attachment(
+                    &app_handle,
+                    &chat_store,
+                    &chat_sender_name,
+                    sync,
+                    engine::ChatDeliveryStatus::Failed,
+                    Some("cancelled".to_string()),
+                    Vec::new(),
+                    sync.total_bytes,
+                    sync.thumbnail_data_url.clone(),
+                    true,
+                );
+            }
             // User-initiated cancellation — not an error from the UI's perspective.
             Err("cancelled".to_string())
         }
         Err(e) => {
-            tracing::error!("Failed to receive file: {}", e);
-            Err(format!("Failed to receive file: {}", e))
+            let err_str = e.to_string();
+            if let Some(sync) = chat_sync.as_ref() {
+                sync_received_chat_attachment(
+                    &app_handle,
+                    &chat_store,
+                    &chat_sender_name,
+                    sync,
+                    engine::ChatDeliveryStatus::Failed,
+                    Some(err_str.clone()),
+                    Vec::new(),
+                    sync.total_bytes,
+                    sync.thumbnail_data_url.clone(),
+                    true,
+                );
+            }
+            tracing::error!("Failed to receive file: {}", err_str);
+            Err(format!("Failed to receive file: {}", err_str))
         }
     }
 }
@@ -668,6 +860,7 @@ pub async fn receive_file(
 struct ExportDestination {
     display: String,
     uri: Option<String>,
+    media_store_uris: Vec<String>,
 }
 
 /// What an Android export needs to know. `root` and `files_dir` differ only when
@@ -733,16 +926,17 @@ fn export_android_receive(
                     e
                 );
             }
-            // Only the picker knows the tree URI's readable form; without it
-            // there is nothing truthful to show.
-            Ok(export
+            let display = export
                 .tree_display_path
                 .map(str::trim)
                 .filter(|path| !path.is_empty())
-                .map(|display| ExportDestination {
-                    display: display.to_string(),
-                    uri: Some(tree_uri.to_string()),
-                }))
+                .unwrap_or_default()
+                .to_string();
+            Ok(Some(ExportDestination {
+                display,
+                uri: Some(tree_uri.to_string()),
+                media_store_uris: Vec::new(),
+            }))
         }
         Err(e) => {
             tracing::warn!("SAF export failed, keeping app-private files: {e}");
@@ -796,6 +990,7 @@ fn finalize_android_media_store_receive(
             Ok(Some(ExportDestination {
                 display: result.display_path,
                 uri: None,
+                media_store_uris: result.uris,
             }))
         }
         Err(e) => {
@@ -1098,6 +1293,7 @@ pub async fn export_debug_bundle(
     app: tauri::AppHandle,
     dest_path: String,
     relay: Option<RelayConfigArg>,
+    proxy: Option<ProxyConfigArg>,
     #[allow(unused_variables)] state: State<'_, AppStateMutex>,
 ) -> Result<(), String> {
     let log_dir = app_log_dir(&app)?;
@@ -1139,7 +1335,16 @@ pub async fn export_debug_bundle(
         None => out.push_str("Relay mode: unknown (not reported by the UI)\n"),
     }
 
-    match engine_get_relay_status(relay).await {
+    let proxy_mode = build_proxy_mode(proxy).unwrap_or_default();
+    let sys_proxy = detect_system_proxy();
+    out.push_str(&format!(
+        "Proxy config: {:?} (system_http={}, system_socks={})\n",
+        proxy_mode,
+        sys_proxy.http_proxy_url.as_deref().unwrap_or("-"),
+        sys_proxy.socks_only_proxy.as_deref().unwrap_or("-"),
+    ));
+
+    match engine_get_relay_status_with_proxy(relay, proxy_mode).await {
         Ok(status) => out.push_str(&format!(
             "Relay reachable: {} (kind={}, url={}, fell_back_to_public={})\n",
             status.connected,
@@ -1324,16 +1529,22 @@ async fn collect_preview_items(paths: &[PathBuf]) -> Result<Vec<FilePreviewItem>
 
 /// Verify connectivity to configured relay servers.
 #[tauri::command]
-pub async fn verify_relays(relay: RelayConfigArg) -> Result<VerifyRelaysResponse, String> {
-    engine_verify_relays(relay).await
+pub async fn verify_relays(
+    relay: RelayConfigArg,
+    proxy: Option<ProxyConfigArg>,
+) -> Result<VerifyRelaysResponse, String> {
+    let proxy_mode = build_proxy_mode(proxy)?;
+    engine_verify_relays_with_proxy(relay, proxy_mode).await
 }
 
 /// Verify reachability of a custom self-hosted discovery (pkarr) server.
 #[tauri::command]
 pub async fn verify_discovery(
     discovery: DiscoveryConfigArg,
+    proxy: Option<ProxyConfigArg>,
 ) -> Result<VerifyDiscoveryResponse, String> {
-    engine_verify_discovery(discovery).await
+    let proxy_mode = build_proxy_mode(proxy)?;
+    engine_verify_discovery_with_proxy(discovery, proxy_mode).await
 }
 
 /// Reads `discoverability` out of the raw `settings.json` the frontend's
@@ -1401,6 +1612,35 @@ pub fn load_persisted_minimize_to_tray(app_handle: &tauri::AppHandle) -> bool {
     parse_persisted_minimize_to_tray(&raw).unwrap_or(true)
 }
 
+/// Reads `proxyMode` and `proxyUrl` out of `settings.json` — same envelope
+/// as `parse_persisted_discoverability`.
+#[cfg(any(desktop, target_os = "android", target_os = "ios", test))]
+fn parse_persisted_proxy(raw: &str) -> Option<ProxyConfigArg> {
+    let file: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let envelope: serde_json::Value =
+        serde_json::from_str(file.get("app_settings")?.as_str()?).ok()?;
+    let state = envelope.get("state")?;
+    let mode = state.get("proxyMode")?.as_str()?.to_string();
+    let url = state
+        .get("proxyUrl")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Some(ProxyConfigArg { mode, url })
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn load_persisted_proxy(app_handle: &tauri::AppHandle) -> ProxyModeOption {
+    let Ok(data_dir) = app_handle.path().app_data_dir() else {
+        return ProxyModeOption::System;
+    };
+    let Ok(raw) = std::fs::read_to_string(data_dir.join("settings.json")) else {
+        return ProxyModeOption::System;
+    };
+    parse_persisted_proxy(&raw)
+        .and_then(|arg| build_proxy_mode(Some(arg)).ok())
+        .unwrap_or(ProxyModeOption::System)
+}
+
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 pub async fn init_node_service(app_handle: tauri::AppHandle) -> Result<(), String> {
     let data_dir = app_handle
@@ -1408,7 +1648,9 @@ pub async fn init_node_service(app_handle: tauri::AppHandle) -> Result<(), Strin
         .app_data_dir()
         .map_err(|e| e.to_string())?;
 
-    let (relay_mode, _) = resolve_relay_mode_with_fallback(None).await?;
+    let proxy_mode = load_persisted_proxy(&app_handle);
+    let (relay_mode, _) =
+        resolve_relay_mode_with_fallback_and_proxy(None, proxy_mode.clone()).await?;
     let relay_mode: iroh::endpoint::RelayMode = relay_mode.into();
     let discovery_mode = build_discovery_mode(None)?;
     let discoverability = effective_discoverability(load_persisted_discoverability(&app_handle));
@@ -1421,10 +1663,11 @@ pub async fn init_node_service(app_handle: tauri::AppHandle) -> Result<(), Strin
         .try_state::<Arc<engine::ChatStore>>()
         .map(|s| s.inner().clone())
         .unwrap_or_else(|| Arc::new(engine::ChatStore::new(&data_dir)));
-    let node = NodeService::start_with_chat_store(
+    let node = NodeService::start_with_proxy_and_chat_store(
         &data_dir,
         relay_mode,
         discovery_mode,
+        proxy_mode,
         discoverability,
         boxed_handle,
         chat_store,
@@ -1497,6 +1740,7 @@ pub async fn get_node_status(
 pub async fn reconfigure_node_relay(
     relay: Option<RelayConfigArg>,
     discovery: Option<DiscoveryConfigArg>,
+    proxy: Option<ProxyConfigArg>,
     state: State<'_, AppStateMutex>,
 ) -> Result<(), String> {
     // Captured before `relay` is consumed, so the log can say what was asked for.
@@ -1509,7 +1753,9 @@ pub async fn reconfigure_node_relay(
         .map(|r| r.urls.join(", "))
         .unwrap_or_default();
 
-    let (relay_mode, _) = resolve_relay_mode_with_fallback(relay).await?;
+    let proxy_mode = build_proxy_mode(proxy)?;
+    let (relay_mode, _) =
+        resolve_relay_mode_with_fallback_and_proxy(relay, proxy_mode.clone()).await?;
     let relay_mode: iroh::endpoint::RelayMode = relay_mode.into();
     let discovery_mode = build_discovery_mode(discovery)?;
 
@@ -1531,10 +1777,10 @@ pub async fn reconfigure_node_relay(
         target: "dashbeam::_events::relay::reconfigure",
         mode = %relay_mode_label,
         urls = %relay_urls_label,
-        "relay/discovery settings changed"
+        "relay/discovery/proxy settings changed"
     );
 
-    node.reconfigure_network(relay_mode, discovery_mode)
+    node.reconfigure_network_with_proxy(relay_mode, discovery_mode, proxy_mode)
         .await
         .map_err(|error| {
             tracing::error!(
@@ -1738,6 +1984,7 @@ pub async fn invite_paired_device(
     blob_ticket: String,
     file_count: u32,
     total_size: u64,
+    chat_attachment: Option<engine::ChatInviteAttachment>,
     state: State<'_, AppStateMutex>,
 ) -> Result<InviteDelivered, String> {
     let node = {
@@ -1747,7 +1994,13 @@ pub async fn invite_paired_device(
         require_node_arc(&guard)?
     };
     let delivered = node
-        .invite_paired_device(&endpoint_id, &blob_ticket, file_count, total_size)
+        .invite_paired_device(
+            &endpoint_id,
+            &blob_ticket,
+            file_count,
+            total_size,
+            chat_attachment,
+        )
         .await
         .map_err(|e| e.to_string())?;
 
@@ -2258,6 +2511,24 @@ mod tests {
         assert_eq!(parse_persisted_minimize_to_tray(&file), None);
     }
 
+    #[test]
+    fn parse_persisted_proxy_reads_the_zustand_envelope() {
+        let envelope = serde_json::json!({
+            "state": {
+                "proxyMode": "custom",
+                "proxyUrl": "http://127.0.0.1:7890"
+            }
+        });
+        let file = serde_json::json!({ "app_settings": envelope.to_string() }).to_string();
+        assert_eq!(
+            parse_persisted_proxy(&file),
+            Some(ProxyConfigArg {
+                mode: "custom".to_string(),
+                url: Some("http://127.0.0.1:7890".to_string()),
+            })
+        );
+    }
+
     #[tokio::test]
     async fn fetch_ticket_metadata_command_e2e() {
         let temp_path = unique_temp_file("sendme-tauri-meta");
@@ -2276,6 +2547,7 @@ mod tests {
         let options = SendOptions {
             relay_mode: RelayModeOption::Default,
             discovery_mode: Default::default(),
+            proxy_mode: Default::default(),
             ticket_type: AddrInfoOptions::RelayAndAddresses,
             magic_ipv4_addr: None,
             magic_ipv6_addr: None,
@@ -2290,7 +2562,7 @@ mod tests {
         .await
         .expect("start_share should succeed");
 
-        let fetched = fetch_ticket_metadata(share.ticket.clone(), None, None)
+        let fetched = fetch_ticket_metadata(share.ticket.clone(), None, None, None)
             .await
             .expect("fetch_ticket_metadata command should succeed");
 
@@ -2345,6 +2617,28 @@ pub async fn delete_transfer_record(
 /// One surviving file is opened directly; several are shown in the deepest
 /// folder that contains them, so a received directory opens itself instead of
 /// everything around it.
+fn common_existing_target(existing: &[PathBuf], fallback: Option<&Path>) -> Option<PathBuf> {
+    match existing {
+        [] => None,
+        [only] => Some(only.clone()),
+        [first, rest @ ..] => {
+            let mut common = first.parent()?.to_path_buf();
+            for path in rest {
+                let Some(parent) = path.parent() else {
+                    return fallback.map(Path::to_path_buf);
+                };
+                while !parent.starts_with(&common) {
+                    match common.parent() {
+                        Some(up) => common = up.to_path_buf(),
+                        None => return fallback.map(Path::to_path_buf),
+                    }
+                }
+            }
+            Some(common)
+        }
+    }
+}
+
 fn resolve_open_target(save_path: &str, file_names: &[String]) -> Option<PathBuf> {
     let base = PathBuf::from(save_path.trim());
     if base.as_os_str().is_empty() {
@@ -2367,27 +2661,10 @@ fn resolve_open_target(save_path: &str, file_names: &[String]) -> Option<PathBuf
         .filter(|path| path.exists())
         .collect();
 
-    match existing.as_slice() {
-        // Nothing was recorded to check, so the folder is the whole answer.
-        [] if file_names.is_empty() => base.exists().then_some(base),
-        [] => None,
-        [only] => Some(only.clone()),
-        [first, rest @ ..] => {
-            let mut common = first.parent()?.to_path_buf();
-            for path in rest {
-                let Some(parent) = path.parent() else {
-                    return Some(base);
-                };
-                while !parent.starts_with(&common) {
-                    match common.parent() {
-                        Some(up) => common = up.to_path_buf(),
-                        None => return Some(base),
-                    }
-                }
-            }
-            Some(common)
-        }
+    if existing.is_empty() && file_names.is_empty() {
+        return base.exists().then_some(base);
     }
+    common_existing_target(&existing, Some(&base))
 }
 
 /// Resolves what a history row's "Open" should reveal. `None` means the files
@@ -2641,10 +2918,11 @@ pub async fn chat_mark_read(
 pub async fn chat_delete_message(
     peer_endpoint_id: String,
     message_id: String,
+    direction: Option<engine::ChatDirection>,
     chat_store: State<'_, Arc<engine::ChatStore>>,
 ) -> Result<bool, String> {
     chat_store
-        .delete_message(&peer_endpoint_id, &message_id)
+        .delete_message(&peer_endpoint_id, &message_id, direction)
         .map_err(|e| e.to_string())
 }
 
@@ -2724,6 +3002,73 @@ fn generate_chat_image_data_url(file_path: &std::path::Path) -> Option<String> {
 }
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn attachment_summary_text(kind: engine::ChatMessageKind, name: &str, item_count: u32) -> String {
+    match kind {
+        engine::ChatMessageKind::Image => format!("[Image] {name}"),
+        _ if item_count > 1 => format!("[File] {name} (+{})", item_count - 1),
+        _ => format!("[File] {name}"),
+    }
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[allow(clippy::too_many_arguments)]
+fn sync_received_chat_attachment(
+    app_handle: &tauri::AppHandle,
+    chat_store: &engine::ChatStore,
+    sender_name: &str,
+    sync: &ReceiveChatSync,
+    status: engine::ChatDeliveryStatus,
+    error: Option<String>,
+    paths: Vec<String>,
+    total_bytes: u64,
+    thumbnail_data_url: Option<String>,
+    is_update: bool,
+) {
+    let kind = match sync.kind {
+        engine::ChatMessageKind::Image => engine::ChatMessageKind::Image,
+        _ => engine::ChatMessageKind::File,
+    };
+    let name = if sync.name.trim().is_empty() {
+        paths
+            .first()
+            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+            .unwrap_or("file")
+            .to_string()
+    } else {
+        sync.name.trim().to_string()
+    };
+    let item_count = sync.item_count.max(1);
+    let sanitized_thumb =
+        thumbnail_data_url.filter(|url| engine::ChatInviteAttachment::is_safe_thumbnail_url(url));
+    let record = engine::ChatMessageRecord {
+        id: sync.message_id.clone(),
+        peer_endpoint_id: sync.peer_endpoint_id.trim().to_lowercase(),
+        direction: engine::ChatDirection::Receive,
+        text: attachment_summary_text(kind, &name, item_count),
+        created_at: engine::unix_now_ms(),
+        status,
+        error,
+        unread: !sync.mark_read,
+        kind,
+        attachment: Some(engine::ChatAttachment {
+            name,
+            item_count,
+            total_bytes,
+            paths,
+            thumbnail_data_url: sanitized_thumb,
+        }),
+    };
+    if let Ok((saved, inserted)) = chat_store.upsert_message(record) {
+        let payload = serde_json::json!({
+            "message": saved,
+            "sender_name": sender_name,
+            "is_update": is_update && !inserted,
+        });
+        let _ = app_handle.emit("chat-message-received", payload.to_string());
+    }
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 fn build_chat_attachment_record(
     peer_endpoint_id: &str,
     paths: Vec<String>,
@@ -2751,17 +3096,13 @@ fn build_chat_attachment_record(
         .sum();
 
     let is_single_image = paths.len() == 1 && is_previewable_image_path(first_path);
-    let (kind, thumbnail_data_url, text) = if is_single_image {
+    let (kind, thumbnail_data_url) = if is_single_image {
         let thumb = generate_chat_image_data_url(first_path);
-        (engine::ChatMessageKind::Image, thumb, format!("[图片] {name}"))
+        (engine::ChatMessageKind::Image, thumb)
     } else {
-        let summary = if item_count > 1 {
-            format!("[文件] {name} (+{})", item_count - 1)
-        } else {
-            format!("[文件] {name}")
-        };
-        (engine::ChatMessageKind::File, None, summary)
+        (engine::ChatMessageKind::File, None)
     };
+    let text = attachment_summary_text(kind, &name, item_count);
 
     Ok(engine::ChatMessageRecord {
         id: uuid::Uuid::new_v4().simple().to_string(),
@@ -2811,11 +3152,47 @@ pub async fn chat_update_message_status(
     message_id: String,
     status: engine::ChatDeliveryStatus,
     error: Option<String>,
+    direction: Option<engine::ChatDirection>,
     chat_store: State<'_, Arc<engine::ChatStore>>,
 ) -> Result<Option<engine::ChatMessageRecord>, String> {
     chat_store
-        .update_status(&peer_endpoint_id, &message_id, status, error)
+        .update_status_for_direction(
+            &peer_endpoint_id,
+            &message_id,
+            direction.unwrap_or(engine::ChatDirection::Send),
+            status,
+            error,
+        )
         .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_resolve_attachment_target(paths: Vec<String>) -> Result<Option<String>, String> {
+    if let Some(uri) = paths
+        .iter()
+        .find(|p| p.starts_with("content://"))
+        .map(|s| s.to_string())
+    {
+        return Ok(Some(uri));
+    }
+    let existing: Vec<PathBuf> = paths
+        .iter()
+        .map(PathBuf::from)
+        .filter(|path| path.exists())
+        .collect();
+    if let Some(target) = common_existing_target(&existing, None) {
+        return Ok(Some(target.to_string_lossy().into_owned()));
+    }
+    #[cfg(target_os = "android")]
+    if let Some(rel) = paths
+        .iter()
+        .map(|p| p.trim())
+        .find(|p| !p.is_empty() && !Path::new(p).is_absolute() && !p.starts_with("content://"))
+    {
+        return Ok(Some(rel.to_string()));
+    }
+    Ok(None)
 }
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
@@ -2824,11 +3201,8 @@ pub async fn stage_clipboard_image(
     bytes: Vec<u8>,
     mime_type: Option<String>,
 ) -> Result<String, String> {
-    let file_path = write_staged_clipboard_image(
-        &engine::storage::temp_dir(),
-        &bytes,
-        mime_type.as_deref(),
-    )?;
+    let file_path =
+        write_staged_clipboard_image(&engine::storage::temp_dir(), &bytes, mime_type.as_deref())?;
     Ok(file_path.to_string_lossy().into_owned())
 }
 
@@ -2903,8 +3277,8 @@ mod chat_store_tests {
         assert!(engine::chat::validate_chat_text("   ").is_err());
         assert!(engine::chat::validate_chat_text(&"x".repeat(CHAT_MAX_TEXT_BYTES + 1)).is_err());
 
-        let staged = super::write_staged_clipboard_image(&dir, b"pngbytes", Some("image/webp"))
-            .unwrap();
+        let staged =
+            super::write_staged_clipboard_image(&dir, b"pngbytes", Some("image/webp")).unwrap();
         assert!(staged.exists());
         assert_eq!(staged.extension().and_then(|e| e.to_str()), Some("webp"));
         assert!(staged
@@ -2923,6 +3297,152 @@ mod chat_store_tests {
         .unwrap();
         assert_eq!(img_record.kind, ChatMessageKind::Image);
         assert_eq!(img_record.attachment.as_ref().unwrap().item_count, 1);
+        assert!(img_record.text.starts_with("[Image] "));
+
+        // Direction-scoped upsert, status update, and delete should never collide across Send/Receive.
+        store
+            .upsert_message(ChatMessageRecord {
+                id: "shared-id".to_string(),
+                peer_endpoint_id: peer.clone(),
+                direction: ChatDirection::Send,
+                text: "out".to_string(),
+                created_at: 1_000,
+                status: ChatDeliveryStatus::Sending,
+                error: None,
+                unread: false,
+                kind: ChatMessageKind::Text,
+                attachment: None,
+            })
+            .unwrap();
+        store
+            .upsert_message(ChatMessageRecord {
+                id: "shared-id".to_string(),
+                peer_endpoint_id: peer.clone(),
+                direction: ChatDirection::Receive,
+                text: "in".to_string(),
+                created_at: 1_001,
+                status: ChatDeliveryStatus::Sending,
+                error: None,
+                unread: true,
+                kind: ChatMessageKind::File,
+                attachment: None,
+            })
+            .unwrap();
+        let updated_recv = store
+            .update_status_for_direction(
+                &peer,
+                "shared-id",
+                ChatDirection::Receive,
+                ChatDeliveryStatus::Delivered,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated_recv.direction, ChatDirection::Receive);
+        assert_eq!(updated_recv.status, ChatDeliveryStatus::Delivered);
+        assert!(store
+            .delete_message(&peer, "shared-id", Some(ChatDirection::Send))
+            .unwrap());
+        let msgs = store.list_messages(&peer).unwrap();
+        assert!(msgs
+            .iter()
+            .any(|m| m.id == "shared-id" && m.direction == ChatDirection::Receive));
+        assert!(!msgs
+            .iter()
+            .any(|m| m.id == "shared-id" && m.direction == ChatDirection::Send));
+
+        // Common target resolution for single file vs sibling files.
+        let sibling = dir.join("sibling.txt");
+        std::fs::write(&sibling, b"ok").unwrap();
+        assert_eq!(
+            super::common_existing_target(std::slice::from_ref(&staged), None),
+            Some(staged.clone())
+        );
+        assert_eq!(
+            super::common_existing_target(&[dir.join("a"), sibling.clone()], None),
+            Some(dir.clone())
+        );
+
+        // Real PNG generates an inline JPEG thumbnail data URL; multiple files collapse to File.
+        let real_png = dir.join("real.png");
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+        img.save(&real_png).unwrap();
+        let real_img_record = super::build_chat_attachment_record(
+            &peer,
+            vec![real_png.to_string_lossy().into_owned()],
+            ChatDeliveryStatus::Sending,
+            None,
+        )
+        .unwrap();
+        assert_eq!(real_img_record.kind, ChatMessageKind::Image);
+        let thumb = real_img_record
+            .attachment
+            .as_ref()
+            .and_then(|a| a.thumbnail_data_url.as_deref())
+            .expect("real png should generate thumbnail");
+        assert!(thumb.starts_with("data:image/jpeg;base64,"));
+        assert!(engine::ChatInviteAttachment::is_safe_thumbnail_url(thumb));
+
+        let multi_record = super::build_chat_attachment_record(
+            &peer,
+            vec![
+                real_png.to_string_lossy().into_owned(),
+                sibling.to_string_lossy().into_owned(),
+            ],
+            ChatDeliveryStatus::Sending,
+            None,
+        )
+        .unwrap();
+        assert_eq!(multi_record.kind, ChatMessageKind::File);
+        assert_eq!(multi_record.attachment.as_ref().unwrap().item_count, 2);
+        assert!(multi_record
+            .attachment
+            .as_ref()
+            .unwrap()
+            .thumbnail_data_url
+            .is_none());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            assert_eq!(
+                super::chat_resolve_attachment_target(vec![
+                    "content://media/external/downloads/42".to_string(),
+                    "Download/DashBeam".to_string(),
+                ])
+                .await
+                .unwrap()
+                .as_deref(),
+                Some("content://media/external/downloads/42")
+            );
+            assert_eq!(
+                super::chat_resolve_attachment_target(vec![real_png
+                    .to_string_lossy()
+                    .into_owned(),])
+                .await
+                .unwrap()
+                .as_deref(),
+                Some(real_png.to_string_lossy().as_ref())
+            );
+            assert_eq!(
+                super::chat_resolve_attachment_target(vec![
+                    real_png.to_string_lossy().into_owned(),
+                    sibling.to_string_lossy().into_owned(),
+                ])
+                .await
+                .unwrap()
+                .as_deref(),
+                Some(dir.to_string_lossy().as_ref())
+            );
+            assert_eq!(
+                super::chat_resolve_attachment_target(vec![dir
+                    .join("missing.bin")
+                    .to_string_lossy()
+                    .into_owned()])
+                .await
+                .unwrap(),
+                None
+            );
+        });
 
         let _ = std::fs::remove_dir_all(&dir);
     }

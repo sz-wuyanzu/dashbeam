@@ -16,13 +16,15 @@ pub fn build_control_connect_addr(
     let mut addr = EndpointAddr::from(remote);
     if let Some(relay) = stored_relay {
         if let Ok(url) = relay.parse() {
-            addr.addrs.insert(TransportAddr::Relay(url));
+            addr.addrs
+                .insert(TransportAddr::Relay(protocol::normalize_relay_url(&url)));
         }
     }
     let mut local = endpoint.addr();
     apply_options(&mut local, AddrInfoOptions::Relay);
     if let Some(relay) = local.relay_urls().next() {
-        addr.addrs.insert(TransportAddr::Relay(relay.clone()));
+        addr.addrs
+            .insert(TransportAddr::Relay(protocol::normalize_relay_url(relay)));
     }
 
     addr
@@ -36,14 +38,22 @@ pub fn emit_paired_invite_received(
     file_count: u32,
     total_size: u64,
     sender_name: &str,
+    chat_attachment: Option<&protocol::ChatInviteAttachment>,
 ) {
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "blob_ticket": blob_ticket,
         "file_count": file_count,
         "total_size": total_size,
         "sender_name": sender_name,
         "remote_endpoint_id": remote_endpoint_id,
     });
+    if let Some(att) = chat_attachment.cloned().map(protocol::ChatInviteAttachment::sanitized) {
+        if let Some(obj) = payload.as_object_mut() {
+            if let Ok(val) = serde_json::to_value(&att) {
+                obj.insert("chat_attachment".to_string(), val);
+            }
+        }
+    }
 
     let Some(handle) = app_handle else {
         return;
@@ -113,15 +123,17 @@ pub fn emit_paired_invite_response(
     let _ = handle.emit_event_with_payload("paired-invite-response", &payload.to_string());
 }
 
-/// Emit `chat-message-received` when an inbound quick-chat message arrives from a paired device.
+/// Emit `chat-message-received` when an inbound quick-chat message arrives or updates.
 pub fn emit_chat_message_received(
     app_handle: &AppHandle,
     message: &ChatMessageRecord,
     sender_name: &str,
+    is_update: bool,
 ) {
     let payload = serde_json::json!({
         "message": message,
         "sender_name": sender_name,
+        "is_update": is_update,
     });
 
     let Some(handle) = app_handle else {

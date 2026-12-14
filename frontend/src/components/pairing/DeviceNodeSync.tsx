@@ -3,6 +3,7 @@ import { listen } from '@/lib/platform-api'
 import { IS_PAIRING_CAPABLE } from '@/lib/platform'
 import { getRelayConfigArg } from '@/lib/relay'
 import { getDiscoveryConfigArg } from '@/lib/discovery'
+import { getProxyConfigArg } from '@/lib/proxy'
 import {
 	isKnownPairedEndpoint,
 	reconfigureNodeRelay,
@@ -60,7 +61,8 @@ export function DeviceNodeSync() {
 		didSyncRelay.current = true
 		void reconfigureNodeRelay(
 			getRelayConfigArg(),
-			getDiscoveryConfigArg()
+			getDiscoveryConfigArg(),
+			getProxyConfigArg()
 		).catch((error) => {
 			// Allow a later retry if the first sync failed (e.g. node still settling).
 			didSyncRelay.current = false

@@ -1,8 +1,15 @@
 import { create } from 'zustand'
-import { CHAT_MAX_MESSAGES_PER_PEER } from '@/lib/chat'
+import {
+	applyIncomingChatUpdate,
+	buildChatSummaryFromMessages as buildSummaryFromMessages,
+	computeChatTotalUnread as computeTotalUnread,
+	filterChatMessageList,
+	upsertChatMessageList as upsertMessageList,
+} from '@/lib/chat'
 import {
 	type ChatConversationSummary,
 	type ChatDeliveryStatus,
+	type ChatDirection,
 	type ChatMessageRecord,
 	clearChatConversation,
 	deleteChatMessage,
@@ -16,49 +23,6 @@ import {
 
 function normalizePeer(peerEndpointId: string): string {
 	return peerEndpointId.trim().toLowerCase()
-}
-
-function computeTotalUnread(
-	summariesByPeer: Record<string, ChatConversationSummary>
-): number {
-	let sum = 0
-	for (const summary of Object.values(summariesByPeer)) {
-		sum += summary.unreadCount
-	}
-	return sum
-}
-
-function buildSummaryFromMessages(
-	peerEndpointId: string,
-	messages: ChatMessageRecord[]
-): ChatConversationSummary | null {
-	if (messages.length === 0) return null
-	const unreadCount = messages.filter(
-		(m) => m.direction === 'receive' && m.unread
-	).length
-	return {
-		peerEndpointId,
-		lastMessage: messages[messages.length - 1],
-		unreadCount,
-		totalCount: messages.length,
-	}
-}
-
-function upsertMessageList(
-	existing: ChatMessageRecord[],
-	incoming: ChatMessageRecord
-): ChatMessageRecord[] {
-	const idx = existing.findIndex(
-		(m) => m.id === incoming.id && m.direction === incoming.direction
-	)
-	const next =
-		idx >= 0
-			? existing.map((m, i) => (i === idx ? incoming : m))
-			: [...existing, incoming]
-	if (next.length > CHAT_MAX_MESSAGES_PER_PEER) {
-		return next.slice(next.length - CHAT_MAX_MESSAGES_PER_PEER)
-	}
-	return next
 }
 
 interface ChatState {
@@ -88,13 +52,19 @@ interface ChatState {
 		peerEndpointId: string,
 		messageId: string,
 		status: ChatDeliveryStatus,
-		error?: string | null
+		error?: string | null,
+		direction?: ChatDirection
 	) => Promise<ChatMessageRecord | null>
 	receiveIncoming: (
 		message: ChatMessageRecord,
-		markReadImmediately: boolean
+		markReadImmediately: boolean,
+		isUpdate?: boolean
 	) => void
-	deleteMessage: (peerEndpointId: string, messageId: string) => Promise<boolean>
+	deleteMessage: (
+		peerEndpointId: string,
+		messageId: string,
+		direction?: ChatDirection
+	) => Promise<boolean>
 	clearConversation: (peerEndpointId: string) => Promise<number>
 }
 
@@ -278,13 +248,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
 		return record
 	},
 
-	updateMessageStatus: async (peerEndpointId, messageId, status, error) => {
+	updateMessageStatus: async (
+		peerEndpointId,
+		messageId,
+		status,
+		error,
+		direction
+	) => {
 		const peer = normalizePeer(peerEndpointId)
 		const updatedRecord = await updateChatMessageStatus(
 			peer,
 			messageId,
 			status,
-			error
+			error,
+			direction
 		)
 		if (!updatedRecord) return null
 		set((state) => {
@@ -301,7 +278,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
 				: {
 						peerEndpointId: peer,
 						lastMessage:
-							prevSummary?.lastMessage?.id === updatedRecord.id
+							prevSummary?.lastMessage?.id === updatedRecord.id &&
+							prevSummary?.lastMessage?.direction === updatedRecord.direction
 								? updatedRecord
 								: (prevSummary?.lastMessage ?? updatedRecord),
 						unreadCount: prevSummary?.unreadCount ?? 0,
@@ -323,37 +301,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
 		return updatedRecord
 	},
 
-	receiveIncoming: (rawMessage, markReadImmediately) => {
+	receiveIncoming: (rawMessage, markReadImmediately, isUpdate = false) => {
 		const peer = normalizePeer(rawMessage.peerEndpointId)
-		const message: ChatMessageRecord = {
-			...rawMessage,
-			peerEndpointId: peer,
-			unread: markReadImmediately ? false : rawMessage.unread,
-		}
-
 		set((state) => {
-			const existing = state.messagesByPeer[peer] ?? []
-			const alreadyExists = existing.some(
-				(m) => m.id === message.id && m.direction === message.direction
-			)
-			const updated = upsertMessageList(existing, message)
-			const prevSummary = state.summariesByPeer[peer]
-			const nextUnread = markReadImmediately
-				? 0
-				: (prevSummary?.unreadCount ?? 0) + (alreadyExists ? 0 : 1)
-			const summary: ChatConversationSummary = state.loadedPeers[peer]
-				? (buildSummaryFromMessages(peer, updated) ?? {
-						peerEndpointId: peer,
-						lastMessage: message,
-						unreadCount: nextUnread,
-						totalCount: 1,
-					})
-				: {
-						peerEndpointId: peer,
-						lastMessage: message,
-						unreadCount: nextUnread,
-						totalCount: (prevSummary?.totalCount ?? 0) + (alreadyExists ? 0 : 1),
-					}
+			const { messages: updated, summary } = applyIncomingChatUpdate({
+				peer,
+				rawMessage,
+				existingMessages: state.messagesByPeer[peer] ?? [],
+				prevSummary: state.summariesByPeer[peer],
+				isPeerLoaded: Boolean(state.loadedPeers[peer]),
+				markReadImmediately,
+				isUpdate,
+			})
 			const summariesByPeer = {
 				...state.summariesByPeer,
 				[peer]: summary,
@@ -375,14 +334,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
 		}
 	},
 
-	deleteMessage: async (peerEndpointId, messageId) => {
+	deleteMessage: async (peerEndpointId, messageId, direction) => {
 		const peer = normalizePeer(peerEndpointId)
-		const removed = await deleteChatMessage(peer, messageId)
+		const removed = await deleteChatMessage(peer, messageId, direction)
 		if (!removed) return false
 
 		set((state) => {
-			const existing = state.messagesByPeer[peer] ?? []
-			const updated = existing.filter((m) => m.id !== messageId)
+			const updated = filterChatMessageList(
+				state.messagesByPeer[peer] ?? [],
+				messageId,
+				direction
+			)
 			const summariesByPeer = { ...state.summariesByPeer }
 			const rebuilt = buildSummaryFromMessages(peer, updated)
 			if (rebuilt) {

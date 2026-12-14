@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { useTranslation } from '@/i18n'
+import { formatChatMessagePreview } from '@/lib/chat'
 import type { ChatReceivedEventPayload } from '@/lib/chat-api'
 import { IS_PAIRING_CAPABLE } from '@/lib/platform'
 import { listen } from '@/lib/platform-api'
@@ -51,13 +52,31 @@ export function ChatGlobalSync() {
 			if (!payload?.message) return
 
 			const peerKey = payload.message.peerEndpointId.trim().toLowerCase()
+			const isIncoming = payload.message.direction === 'receive'
 			const { activeViewPeerId, receiveIncoming } = useChatStore.getState()
 			const isVisibleInForeground =
-				typeof document !== 'undefined' && document.visibilityState === 'visible'
+				typeof document !== 'undefined' &&
+				document.visibilityState === 'visible'
 			const isViewingConversation =
 				activeViewPeerId === peerKey && isVisibleInForeground
 
-			receiveIncoming(payload.message, isViewingConversation)
+			receiveIncoming(
+				payload.message,
+				isIncoming && isViewingConversation,
+				Boolean(payload.is_update)
+			)
+
+			// Outgoing outbox status updates (queued -> sending -> delivered/failed)
+			// must not trigger OS notifications.
+			if (!isIncoming) {
+				return
+			}
+
+			const isAttachment =
+				payload.message.kind === 'image' || payload.message.kind === 'file'
+			if (isAttachment && payload.message.status !== 'delivered') {
+				return
+			}
 
 			const devices = usePairingDataStore.getState().devices
 			const matchedPeer = devices.find(
@@ -68,10 +87,17 @@ export function ChatGlobalSync() {
 				payload.sender_name?.trim() ||
 				t('common:sender.pairedDevices.unknownPeer')
 
+			const bodyPreview = formatChatMessagePreview(payload.message, {
+				imageLabel: t('common:chat.attachmentImageTag'),
+				fileLabel: t('common:chat.attachmentFileTag'),
+				multiName: (name, count) =>
+					t('common:chat.attachmentMultiName', { name, count }),
+			})
+
 			// Never overwrites clipboard; OS notification itself checks foreground focus.
 			void sendSystemNotification({
 				title: t('common:chat.notificationTitle', { sender: senderName }),
-				body: buildPreview(payload.message.text),
+				body: buildPreview(bodyPreview),
 			})
 		}).then((stop) => {
 			if (disposed) stop()

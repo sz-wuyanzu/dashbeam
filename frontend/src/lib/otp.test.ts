@@ -43,7 +43,11 @@ test('upsertOtpItem prepends newest, deduplicates by id, and caps length', () =>
 	assert.equal(items.length, OTP_MAX_ITEMS)
 	assert.equal(items[0]?.id, `id-${OTP_MAX_ITEMS + 4}`)
 
-	items = upsertOtpItem(items, sampleOtp(`id-${OTP_MAX_ITEMS + 4}`, now + 70_000), now)
+	items = upsertOtpItem(
+		items,
+		sampleOtp(`id-${OTP_MAX_ITEMS + 4}`, now + 70_000),
+		now
+	)
 	assert.equal(items.length, OTP_MAX_ITEMS)
 	assert.equal(items[0]?.expiresAt, now + 70_000)
 })

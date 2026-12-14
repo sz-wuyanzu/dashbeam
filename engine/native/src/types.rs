@@ -67,4 +67,5 @@ impl SendResult {
 pub struct ReceiveResult {
     pub message: String,
     pub file_path: PathBuf,
+    pub saved_paths: Vec<PathBuf>,
 }

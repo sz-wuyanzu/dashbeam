@@ -1,4 +1,14 @@
-import { Check, Copy, Loader2, Mail, MessageSquare, Plus, Send, Trash2, Upload } from 'lucide-react'
+import {
+	Check,
+	Copy,
+	Loader2,
+	Mail,
+	MessageSquare,
+	Plus,
+	Send,
+	Trash2,
+	Upload,
+} from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { MailProxyBadge } from '@/components/otp/MailProxyBadge'
@@ -24,7 +34,12 @@ import {
 } from '@/components/ui/select'
 import { toastManager } from '@/components/ui/toast'
 import { useTranslation } from '@/i18n'
-import { formatChatTimestamp, shouldSendOnKeyDown, validateChatDraft } from '@/lib/chat'
+import {
+	formatChatMessagePreview,
+	formatChatTimestamp,
+	shouldSendOnKeyDown,
+	validateChatDraft,
+} from '@/lib/chat'
 import { formatOtpCountdown, formatOtpReceivedTime } from '@/lib/otp'
 import { isPairedDeviceActive } from '@/lib/pairing-api'
 import { IS_DESKTOP, IS_TAURI } from '@/lib/platform'
@@ -90,14 +105,12 @@ export function OverviewPage() {
 		[pairedDevices]
 	)
 	const deviceById = useMemo(
-		() =>
-			new Map(
-				activeDevices.map((d) => [d.endpoint_id.toLowerCase(), d])
-			),
+		() => new Map(activeDevices.map((d) => [d.endpoint_id.toLowerCase(), d])),
 		[activeDevices]
 	)
-	const onlineDevices = useMemo(
-		() => activeDevices.filter((d) => d.online),
+	const sortedActiveDevices = useMemo(
+		() =>
+			[...activeDevices].sort((a, b) => Number(b.online) - Number(a.online)),
 		[activeDevices]
 	)
 	const recentChats = useMemo(
@@ -113,23 +126,23 @@ export function OverviewPage() {
 	)
 
 	useEffect(() => {
-		if (onlineDevices.length === 0) {
+		if (sortedActiveDevices.length === 0) {
 			if (quickChatTarget !== '') setQuickChatTarget('')
 			return
 		}
-		const stillOnline = onlineDevices.some(
+		const stillValid = sortedActiveDevices.some(
 			(d) => d.endpoint_id.toLowerCase() === quickChatTarget
 		)
-		if (!stillOnline) {
+		if (!stillValid) {
 			const preferred =
 				recentChats.find((c) =>
-					onlineDevices.some(
+					sortedActiveDevices.some(
 						(d) => d.endpoint_id.toLowerCase() === c.peerEndpointId
 					)
-				)?.peerEndpointId ?? onlineDevices[0].endpoint_id.toLowerCase()
+				)?.peerEndpointId ?? sortedActiveDevices[0].endpoint_id.toLowerCase()
 			setQuickChatTarget(preferred)
 		}
-	}, [onlineDevices, quickChatTarget, recentChats])
+	}, [quickChatTarget, recentChats, sortedActiveDevices])
 
 	const handleCopyChat = async (id: string, text: string) => {
 		try {
@@ -165,7 +178,9 @@ export function OverviewPage() {
 			toastManager.add({
 				title: t('common:chat.sendFailedTitle'),
 				description:
-					error instanceof Error ? error.message : t('common:chat.sendFailedDesc'),
+					error instanceof Error
+						? error.message
+						: t('common:chat.sendFailedDesc'),
 				type: 'error',
 			})
 		} finally {
@@ -176,14 +191,20 @@ export function OverviewPage() {
 	const statusByAccount = new Map(statuses.map((s) => [s.accountId, s]))
 	const runningCount = accounts.filter((acc) => {
 		const st = statusByAccount.get(acc.id)?.state
-		return acc.enabled && (st === 'listening' || st === 'polling' || st === 'connecting')
+		return (
+			acc.enabled &&
+			(st === 'listening' || st === 'polling' || st === 'connecting')
+		)
 	}).length
 
 	const handleCopy = async (id: string, code: string) => {
 		try {
 			await copyTextToClipboard(code)
 			setCopiedId(id)
-			window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500)
+			window.setTimeout(
+				() => setCopiedId((cur) => (cur === id ? null : cur)),
+				1500
+			)
 		} catch (error) {
 			console.error('Failed to copy OTP:', error)
 		}
@@ -238,7 +259,9 @@ export function OverviewPage() {
 							<div className="flex items-center gap-2 min-w-0">
 								<span
 									className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-										runningCount > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40'
+										runningCount > 0
+											? 'bg-emerald-500'
+											: 'bg-muted-foreground/40'
 									}`}
 								/>
 								<div className="min-w-0">
@@ -275,7 +298,9 @@ export function OverviewPage() {
 												<span
 													className={`h-1.5 w-1.5 rounded-full ${statusDotClass(st?.state)}`}
 												/>
-												<span className="max-w-[120px] truncate">{acc.label}</span>
+												<span className="max-w-[120px] truncate">
+													{acc.label}
+												</span>
 												<MailProxyBadge proxy={acc.proxy} status={st} />
 											</Link>
 										)
@@ -518,8 +543,7 @@ export function OverviewPage() {
 									if (!last) return null
 									const peer = deviceById.get(summary.peerEndpointId)
 									const peerName =
-										peer?.display_name ??
-										summary.peerEndpointId.slice(0, 8)
+										peer?.display_name ?? summary.peerEndpointId.slice(0, 8)
 									const isCopied = copiedChatId === last.id
 									return (
 										<div
@@ -555,7 +579,15 @@ export function OverviewPage() {
 													</span>
 												</div>
 												<p className="mt-0.5 truncate text-xs text-muted-foreground">
-													{last.text.replace(/\s+/g, ' ')}
+													{formatChatMessagePreview(last, {
+														imageLabel: t('common:chat.attachmentImageTag'),
+														fileLabel: t('common:chat.attachmentFileTag'),
+														multiName: (name, count) =>
+															t('common:chat.attachmentMultiName', {
+																name,
+																count,
+															}),
+													})}
 												</p>
 											</button>
 											{last.kind !== 'image' && last.kind !== 'file' ? (
@@ -564,7 +596,9 @@ export function OverviewPage() {
 													size="sm"
 													variant="outline"
 													className="shrink-0"
-													onClick={() => void handleCopyChat(last.id, last.text)}
+													onClick={() =>
+														void handleCopyChat(last.id, last.text)
+													}
 												>
 													{isCopied ? (
 														<>
@@ -585,7 +619,7 @@ export function OverviewPage() {
 							</div>
 						)}
 
-						{onlineDevices.length > 0 ? (
+						{sortedActiveDevices.length > 0 ? (
 							<div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1 border-t border-border">
 								<Select
 									value={quickChatTarget}
@@ -600,12 +634,14 @@ export function OverviewPage() {
 										</SelectValue>
 									</SelectTrigger>
 									<SelectPopup>
-										{onlineDevices.map((d) => (
+										{sortedActiveDevices.map((d) => (
 											<SelectItem
 												key={d.endpoint_id}
 												value={d.endpoint_id.toLowerCase()}
 											>
-												{d.display_name}
+												{d.online
+													? d.display_name
+													: `${d.display_name} (${t('common:chat.offline')})`}
 											</SelectItem>
 										))}
 									</SelectPopup>
@@ -622,7 +658,11 @@ export function OverviewPage() {
 										}
 									}}
 									disabled={isSendingQuickChat}
-									placeholder={t('common:overview.chatCard.quickInputPlaceholder')}
+									placeholder={
+										deviceById.get(quickChatTarget)?.online === false
+											? t('common:chat.placeholderOffline')
+											: t('common:overview.chatCard.quickInputPlaceholder')
+									}
 									className="flex-1 text-xs"
 								/>
 								<Button

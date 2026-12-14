@@ -21,6 +21,8 @@ export const defaultAppSettings: AppSettingsState = {
 	discoveryMode: 'default',
 	pkarrRelayUrl: '',
 	dnsOrigin: '',
+	proxyMode: 'system',
+	proxyUrl: '',
 	showBroadcastToggle: false,
 	showRelayStatus: false,
 	discoverability: 'everyone',
