@@ -35,6 +35,14 @@ pub fn set_background_on_close(enabled: bool) {
     BACKGROUND_ON_CLOSE.store(enabled, Ordering::Relaxed);
 }
 
+fn default_show_floating_ball() -> String {
+    "Show Floating Ball".to_string()
+}
+
+fn default_hide_floating_ball() -> String {
+    "Hide Floating Ball".to_string()
+}
+
 /// Tray strings, pushed from the frontend so the menu follows the app language.
 /// English defaults cover startup, before the first `set_tray_labels` call.
 #[derive(Clone, serde::Deserialize)]
@@ -46,6 +54,10 @@ pub struct TrayLabels {
     pub devices_online: String,
     /// Template with `{{name}}` for each online device row.
     pub device_online: String,
+    #[serde(default = "default_show_floating_ball")]
+    pub show_floating_ball: String,
+    #[serde(default = "default_hide_floating_ball")]
+    pub hide_floating_ball: String,
 }
 
 impl Default for TrayLabels {
@@ -56,6 +68,8 @@ impl Default for TrayLabels {
             no_devices: "No paired devices".to_string(),
             devices_online: "{{online}} of {{total}} devices online".to_string(),
             device_online: "{{name}} - Online".to_string(),
+            show_floating_ball: default_show_floating_ball(),
+            hide_floating_ball: default_hide_floating_ball(),
         }
     }
 }
@@ -116,8 +130,12 @@ pub fn open_and_focus(app: &AppHandle) -> bool {
         return true;
     }
 
-    // fallback: use the first available webview window
-    if let Some((_label, window)) = app.webview_windows().iter().next() {
+    // fallback: use the first available non-floating webview window
+    if let Some((_label, window)) = app
+        .webview_windows()
+        .into_iter()
+        .find(|(label, _)| !crate::floating_ball::is_floating_window_label(label))
+    {
         if let Err(e) = window.show() {
             tracing::warn!("Failed to show fallback window: {}", e);
             return false;
@@ -148,6 +166,7 @@ pub struct TrayHandles {
     /// Disabled per-device rows currently in the menu (between status and separator).
     pub device_items: Mutex<Vec<MenuItem<tauri::Wry>>>,
     pub open: MenuItem<tauri::Wry>,
+    pub toggle_floating_ball: MenuItem<tauri::Wry>,
     pub quit: MenuItem<tauri::Wry>,
     pub labels: Mutex<TrayLabels>,
     /// Last known presence snapshot. Generation shares the lock with the counts
@@ -158,12 +177,20 @@ pub struct TrayHandles {
     pub next_generation: AtomicU64,
 }
 
+fn floating_ball_menu_label(app: &AppHandle, labels: &TrayLabels) -> String {
+    if crate::floating_ball::is_enabled(app) {
+        labels.hide_floating_ball.clone()
+    } else {
+        labels.show_floating_ball.clone()
+    }
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn popup_tray_menu(app: &AppHandle, menu: &Menu<tauri::Wry>) {
     let Some(window) = app.get_webview_window("main").or_else(|| {
         app.webview_windows()
             .into_iter()
-            .next()
+            .find(|(label, _)| !crate::floating_ball::is_floating_window_label(label))
             .map(|(_, window)| window)
     }) else {
         tracing::warn!("No window available to anchor tray menu");
@@ -180,8 +207,18 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", &labels.no_devices, false, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open", &labels.open, true, None::<&str>)?;
+    let toggle_floating_ball = MenuItem::with_id(
+        app,
+        "toggle_floating_ball",
+        floating_ball_menu_label(app, &labels),
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", &labels.quit, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&status, &separator, &open, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&status, &separator, &open, &toggle_floating_ball, &quit],
+    )?;
 
     // macOS/Windows: attach the context menu so the platform opens it natively.
     // On Windows left-click focuses the window (left = primary action, right =
@@ -246,6 +283,9 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         "open" => {
             open_and_focus(app);
         }
+        "toggle_floating_ball" => {
+            crate::floating_ball::toggle_enabled_from_tray(app);
+        }
         "quit" => {
             tracing::info!("Quit requested from tray");
 
@@ -304,6 +344,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         status,
         device_items: Mutex::new(Vec::new()),
         open,
+        toggle_floating_ball,
         quit,
         labels: Mutex::new(labels),
         presence: Mutex::new(PresenceState::default()),
@@ -320,6 +361,9 @@ fn render(app: &AppHandle, handles: &TrayHandles) {
     let status = format_presence(&labels, presence.online, presence.total);
     let _ = handles.status.set_text(&status);
     let _ = handles.open.set_text(&labels.open);
+    let _ = handles
+        .toggle_floating_ball
+        .set_text(floating_ball_menu_label(app, &labels));
     let _ = handles.quit.set_text(&labels.quit);
     let _ = handles
         .tray
@@ -358,6 +402,17 @@ pub fn apply_labels(app: &AppHandle, labels: TrayLabels) {
     };
     *handles.labels.lock().expect("tray labels lock") = labels;
     render(app, &handles);
+}
+
+/// Refresh only the Show/Hide Floating Ball menu item after a toggle.
+pub fn refresh_floating_ball_item(app: &AppHandle) {
+    let Some(handles) = app.try_state::<TrayHandles>() else {
+        return;
+    };
+    let labels = handles.labels.lock().expect("tray labels lock").clone();
+    let _ = handles
+        .toggle_floating_ball
+        .set_text(floating_ball_menu_label(app, &labels));
 }
 
 /// Write a presence snapshot into `current` unless a newer generation already
@@ -505,6 +560,7 @@ mod presence_label_tests {
             no_devices: "No paired devices".to_string(),
             devices_online: "{{online}} of {{total}} devices online".to_string(),
             device_online: "{{name}} - Online".to_string(),
+            ..TrayLabels::default()
         }
     }
 

@@ -257,13 +257,32 @@
 				"contextMenu": {
 					"label": "檔案總管右鍵選單",
 					"description": "在 Windows 檔案總管右鍵選單中新增「使用 DashBeam 傳送」"
-				}
+				},
+				"trayShowFloatingBall": "顯示懸浮球",
+				"trayHideFloatingBall": "隱藏懸浮球"
 			},
 			"broadcast": {
 				"title": "廣播",
 				"showToggle": {
 					"label": "分享時顯示廣播開關",
 					"description": "在分享畫面顯示廣播開關，以便多個接收者同時下載相同檔案。"
+				}
+			},
+			"floatingBall": {
+				"title": "桌面懸浮球",
+				"enabled": {
+					"label": "顯示桌面懸浮球",
+					"description": "始終置頂的小圓球：拖入檔案即可傳送，驗證碼、檔案邀請和新訊息一眼可見。"
+				},
+				"mode": {
+					"label": "顯示樣式",
+					"description": "可自由停靠的圓球，或吸附在螢幕邊緣的側邊條。",
+					"orb": "圓球",
+					"strip": "側邊條"
+				},
+				"privacy": {
+					"label": "螢幕分享隱私模式",
+					"description": "游標移到驗證碼上才會顯示內容。在支援的系統上，也會要求截圖與錄影工具排除懸浮視窗。"
 				}
 			}
 		},
@@ -440,5 +459,76 @@
 			"disabledNote": "中繼已停用。僅限直接連線，因此在嚴格的防火牆或 NAT 環境下傳輸可能失敗。"
 		}
 	},
-	"comingSoon": "即將推出"
+	"comingSoon": "即將推出",
+	"floatingBall": {
+		"menu": {
+			"openMain": "開啟 DashBeam",
+			"switchMode": "切換圓球 / 側邊條",
+			"togglePrivacy": "切換螢幕分享隱私模式",
+			"sendClipboard": "傳送剪貼簿",
+			"openOtp": "郵箱驗證碼",
+			"openChat": "裝置對話",
+			"hide": "隱藏懸浮球",
+			"quit": "結束 DashBeam"
+		},
+		"capsule": {
+			"inviteTitle": "{{sender}} 想傳送檔案給你",
+			"inviteBody": "{{count}} 個檔案 · {{size}}",
+			"inviteBodyNoSize": "{{count}} 個檔案",
+			"accept": "接收",
+			"decline": "拒絕",
+			"otpTitle": "{{service}} 驗證碼",
+			"copy": "複製",
+			"copied": "已複製",
+			"hoverToReveal": "懸停顯示",
+			"chatTitle": "來自 {{sender}} 的訊息",
+			"moreUnread": "還有 {{count}} 則",
+			"sending": "正在傳送",
+			"receiving": "正在接收",
+			"waiting": "等待對方接收",
+			"speedEta": "{{speed}}/s · 剩餘 {{eta}}",
+			"cancel": "取消",
+			"receiveDone": "已接收 {{name}}",
+			"sendDone": "已傳送 {{name}}",
+			"openLocation": "開啟位置"
+		},
+		"panel": {
+			"openMain": "開啟主視窗",
+			"devices": "已配對裝置",
+			"noDevices": "暫無已配對裝置",
+			"online": "上線",
+			"offline": "離線",
+			"queued": "{{count}} 項待傳送",
+			"pickFiles": "選擇檔案",
+			"sendClipboard": "傳送剪貼簿",
+			"openChat": "對話",
+			"latestOtp": "最新驗證碼",
+			"noOtp": "暫無未過期驗證碼",
+			"transfer": "傳輸",
+			"idle": "準備就緒",
+			"shareLink": "分享連結"
+		},
+		"drop": {
+			"title": "放開即傳",
+			"toDevice": "傳給 {{name}}",
+			"offlineHint": "離線 · 上線後自動傳送",
+			"shareLink": "產生分享連結",
+			"shareLinkDesc": "複製接收連結到剪貼簿",
+			"noDevices": "配對裝置後可直接拖到裝置上傳送"
+		},
+		"feedback": {
+			"sent": "已傳送給 {{name}}",
+			"queued": "已加入離線佇列，{{name}} 上線後自動傳送",
+			"linkCopied": "分享連結已複製",
+			"busy": "已有檔案正在傳輸",
+			"clipboardEmpty": "剪貼簿為空",
+			"textSent": "已傳送文字給 {{name}}",
+			"noTarget": "沒有上線的已配對裝置",
+			"failed": "失敗：{{error}}",
+			"inviteAccepted": "已在背景接收",
+			"otpCopied": "驗證碼已複製",
+			"queueFlushed": "離線佇列已傳送給 {{name}}",
+			"cancelled": "已取消傳輸"
+		}
+	}
 }

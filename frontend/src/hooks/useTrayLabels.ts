@@ -23,6 +23,12 @@ export function useTrayLabels(): void {
 				no_devices: t('settings.general.systembar.trayNoDevices'),
 				devices_online: t('settings.general.systembar.trayDevicesOnline'),
 				device_online: t('settings.general.systembar.trayDeviceOnline'),
+				show_floating_ball: t(
+					'settings.general.systembar.trayShowFloatingBall'
+				),
+				hide_floating_ball: t(
+					'settings.general.systembar.trayHideFloatingBall'
+				),
 			},
 		}).catch(() => {
 			// Tray may have failed to build; English defaults stay.

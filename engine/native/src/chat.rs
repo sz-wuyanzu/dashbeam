@@ -126,6 +126,47 @@ pub struct ChatStore {
     lock: Mutex<()>,
 }
 
+// History rotation must never silently cancel work the user already queued.
+fn pending_send(row: &ChatMessageRecord) -> bool {
+    row.direction == ChatDirection::Send
+        && matches!(
+            row.status,
+            ChatDeliveryStatus::Queued | ChatDeliveryStatus::Sending
+        )
+}
+
+fn trim_history(list: &mut Vec<ChatMessageRecord>) {
+    let mut overflow = list.len().saturating_sub(MAX_MESSAGES_PER_PEER);
+    if overflow == 0 {
+        return;
+    }
+    // If all older entries are pending, retain the newest received message too.
+    let last = list.len() - 1;
+    let mut i = 0;
+    list.retain(|row| {
+        let evict = overflow > 0 && i != last && !pending_send(row);
+        i += 1;
+        if evict {
+            overflow -= 1;
+        }
+        !evict
+    });
+}
+
+fn append_with_history_limit(
+    list: &mut Vec<ChatMessageRecord>,
+    record: ChatMessageRecord,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !pending_send(&record)
+            || list.iter().filter(|r| pending_send(r)).count() < MAX_MESSAGES_PER_PEER,
+        "Outbox full: wait for pending messages to finish or remove one before sending"
+    );
+    list.push(record);
+    trim_history(list);
+    Ok(())
+}
+
 impl ChatStore {
     pub fn new(data_dir: &Path) -> Self {
         Self {
@@ -203,6 +244,22 @@ impl ChatStore {
         Ok(doc.conversations.get(&key).cloned().unwrap_or_default())
     }
 
+    /// Attachments waiting for the desktop sender. Text has its own engine outbox.
+    pub fn queued_attachments(&self) -> anyhow::Result<Vec<ChatMessageRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        Ok(self
+            .load_unlocked()?
+            .conversations
+            .into_values()
+            .flatten()
+            .filter(|m| {
+                m.direction == ChatDirection::Send
+                    && m.kind != ChatMessageKind::Text
+                    && m.status == ChatDeliveryStatus::Queued
+            })
+            .collect())
+    }
+
     /// Returns per-peer summary metadata (last message and unread count).
     pub fn list_summaries(&self) -> anyhow::Result<Vec<ChatConversationSummary>> {
         let _guard = self.lock.lock().expect("chat store lock");
@@ -253,11 +310,7 @@ impl ChatStore {
             return Ok((existing.clone(), false));
         }
 
-        list.push(record.clone());
-        if list.len() > MAX_MESSAGES_PER_PEER {
-            let overflow = list.len() - MAX_MESSAGES_PER_PEER;
-            list.drain(0..overflow);
-        }
+        append_with_history_limit(list, record.clone())?;
         self.write_unlocked(&doc)?;
         Ok((record, true))
     }
@@ -292,11 +345,7 @@ impl ChatStore {
             return Ok((updated, false));
         }
 
-        list.push(record.clone());
-        if list.len() > MAX_MESSAGES_PER_PEER {
-            let overflow = list.len() - MAX_MESSAGES_PER_PEER;
-            list.drain(0..overflow);
-        }
+        append_with_history_limit(list, record.clone())?;
         self.write_unlocked(&doc)?;
         Ok((record, true))
     }
@@ -370,11 +419,7 @@ impl ChatStore {
             kind: ChatMessageKind::Text,
             attachment: None,
         };
-        list.push(created.clone());
-        if list.len() > MAX_MESSAGES_PER_PEER {
-            let overflow = list.len() - MAX_MESSAGES_PER_PEER;
-            list.drain(0..overflow);
-        }
+        append_with_history_limit(list, created.clone())?;
         self.write_unlocked(&doc)?;
         Ok(created)
     }
@@ -433,6 +478,20 @@ impl ChatStore {
         status: ChatDeliveryStatus,
         error: Option<String>,
     ) -> anyhow::Result<Option<ChatMessageRecord>> {
+        self.update_status_if(peer_endpoint_id, message_id, direction, status, error, None)
+    }
+
+    /// Check and transition under the same lock. A stale webview outbox snapshot
+    /// must not turn an already-sent (or deleted) attachment back into a send.
+    pub fn update_status_if(
+        &self,
+        peer_endpoint_id: &str,
+        message_id: &str,
+        direction: ChatDirection,
+        status: ChatDeliveryStatus,
+        error: Option<String>,
+        expected: Option<ChatDeliveryStatus>,
+    ) -> anyhow::Result<Option<ChatMessageRecord>> {
         let _guard = self.lock.lock().expect("chat store lock");
         let mut doc = self.load_unlocked()?;
         let key = Self::normalize_peer(peer_endpoint_id);
@@ -445,9 +504,13 @@ impl ChatStore {
         else {
             return Ok(None);
         };
+        if expected.is_some_and(|s| s != target.status) {
+            return Ok(None);
+        }
         target.status = status;
         target.error = error;
         let updated = target.clone();
+        trim_history(list);
         self.write_unlocked(&doc)?;
         Ok(Some(updated))
     }
@@ -490,9 +553,7 @@ impl ChatStore {
             return Ok(false);
         };
         let before = list.len();
-        list.retain(|m| {
-            m.id != message_id || direction.is_some_and(|dir| m.direction != dir)
-        });
+        list.retain(|m| m.id != message_id || direction.is_some_and(|dir| m.direction != dir));
         let removed = list.len() != before;
         if list.is_empty() {
             doc.conversations.remove(&key);
@@ -646,7 +707,11 @@ mod tests {
         // Cap at MAX_MESSAGES_PER_PEER
         for idx in 0..(MAX_MESSAGES_PER_PEER + 15) {
             store
-                .append_message(sample_msg(&format!("cap-{idx}"), ChatDirection::Send, false))
+                .append_message(sample_msg(
+                    &format!("cap-{idx}"),
+                    ChatDirection::Send,
+                    false,
+                ))
                 .unwrap();
         }
         let msgs = store.list_messages(&peer).unwrap();
@@ -741,6 +806,12 @@ mod tests {
             .prepare_send(&peer, "second offline", None, ChatDeliveryStatus::Queued)
             .unwrap();
 
+        let mut file = sample_msg("a-file", ChatDirection::Send, false);
+        file.peer_endpoint_id = peer.clone();
+        file.kind = ChatMessageKind::File;
+        file.status = ChatDeliveryStatus::Queued;
+        store.append_message(file).unwrap();
+
         // Only `Sending` turns into `Failed`; `Queued` outbox entries remain intact.
         assert_eq!(store.reconcile_interrupted().unwrap(), 1);
 
@@ -748,6 +819,95 @@ mod tests {
         assert_eq!(queued.len(), 2);
         assert_eq!(queued[0].id, q1.id);
         assert_eq!(queued[1].id, q2.id);
+
+        let restored = ChatStore::new(dir.path()).queued_attachments().unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, "a-file");
+    }
+
+    #[test]
+    fn queue_survives_history_rotation_and_restart() {
+        let dir = tempdir().unwrap();
+        let store = ChatStore::new(dir.path());
+        let mut pending = sample_msg("kept", ChatDirection::Send, false);
+        pending.kind = ChatMessageKind::File;
+        pending.status = ChatDeliveryStatus::Queued;
+        let peer = pending.peer_endpoint_id.clone();
+        store.append_message(pending).unwrap();
+        for i in 0..MAX_MESSAGES_PER_PEER {
+            store
+                .upsert_message(sample_msg(
+                    &format!("new-{i}"),
+                    ChatDirection::Receive,
+                    false,
+                ))
+                .unwrap();
+        }
+        let restarted = ChatStore::new(dir.path());
+        assert_eq!(restarted.queued_attachments().unwrap().len(), 1);
+        let history = restarted.list_messages(&peer).unwrap();
+        assert_eq!(history.len(), MAX_MESSAGES_PER_PEER);
+        assert_eq!(history.first().unwrap().id, "kept");
+        assert_eq!(
+            history.last().unwrap().id,
+            format!("new-{}", MAX_MESSAGES_PER_PEER - 1)
+        );
+    }
+
+    #[test]
+    fn stale_outbox_snapshot_cannot_reclaim_a_completed_send() {
+        let dir = tempdir().unwrap();
+        let store = ChatStore::new(dir.path());
+        let mut file = sample_msg("same-id", ChatDirection::Send, false);
+        file.kind = ChatMessageKind::File;
+        file.status = ChatDeliveryStatus::Queued;
+        let peer = file.peer_endpoint_id.clone();
+        store.append_message(file).unwrap();
+        let stale = store.queued_attachments().unwrap().pop().unwrap();
+        let claim = || {
+            store
+                .update_status_if(
+                    &peer,
+                    &stale.id,
+                    ChatDirection::Send,
+                    ChatDeliveryStatus::Sending,
+                    None,
+                    Some(ChatDeliveryStatus::Queued),
+                )
+                .unwrap()
+        };
+        assert!(claim().is_some());
+        store
+            .update_status(&peer, &stale.id, ChatDeliveryStatus::Delivered, None)
+            .unwrap();
+        assert!(claim().is_none(), "the same invite would be sent twice");
+        assert_eq!(
+            store.list_messages(&peer).unwrap()[0].status,
+            ChatDeliveryStatus::Delivered
+        );
+    }
+
+    #[test]
+    fn full_outbox_refuses_new_send_without_evicting_prior_work() {
+        let mut list = Vec::new();
+        for i in 0..MAX_MESSAGES_PER_PEER {
+            let mut row = sample_msg(&i.to_string(), ChatDirection::Send, false);
+            row.status = ChatDeliveryStatus::Queued;
+            append_with_history_limit(&mut list, row).unwrap();
+        }
+        let mut extra = list[0].clone();
+        extra.id = "extra".into();
+        assert!(append_with_history_limit(&mut list, extra).is_err());
+        for id in ["incoming1", "incoming2"] {
+            append_with_history_limit(&mut list, sample_msg(id, ChatDirection::Receive, true))
+                .unwrap();
+        }
+        assert_eq!(
+            list.iter().filter(|r| pending_send(r)).count(),
+            MAX_MESSAGES_PER_PEER
+        );
+        assert_eq!(list.len(), MAX_MESSAGES_PER_PEER + 1);
+        assert_eq!(list.last().unwrap().id, "incoming2");
     }
 
     #[test]

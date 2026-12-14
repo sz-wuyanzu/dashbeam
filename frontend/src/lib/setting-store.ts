@@ -29,6 +29,9 @@ export const defaultAppSettings: AppSettingsState = {
 	autostartInitialized: false,
 	enableTransferHistory: true,
 	otpShowSystemNotification: true,
+	floatingBallEnabled: true,
+	floatingBallMode: 'orb',
+	floatingBallPrivacy: false,
 }
 
 const webSettingStorage: StateStorage = {

@@ -462,6 +462,9 @@ export function useSender(): UseSenderReturn {
 								const fileSize = await invoke<number>('get_file_size', {
 									path: pathToUse,
 								})
+								// A queued share may already have replaced this session.
+								if (useSenderStore.getState().ticket !== storeState.ticket)
+									return
 								setTransferMetadata({
 									fileName,
 									fileSize,
@@ -738,13 +741,15 @@ export function useSender(): UseSenderReturn {
 		setIsBroadcastMode(false)
 
 		try {
-			const wasActiveTransfer =
-				viewState === 'TRANSPORTING' && !transferMetadata?.wasStopped
-			const isCompletedTransfer = viewState === 'SUCCESS' && transferMetadata
-
-			const currentSelectedPath = selectedPathRef.current
-			const currentTransferStartTime = transferStartTimeRef.current
 			const storeState = useSenderStore.getState()
+			const wasActiveTransfer =
+				storeState.viewState === 'TRANSPORTING' &&
+				!storeState.transferMetadata?.wasStopped
+			const isCompletedTransfer =
+				storeState.viewState === 'SUCCESS' && storeState.transferMetadata
+
+			const currentSelectedPath = storeState.selectedPath
+			const currentTransferStartTime = transferStartTimeRef.current
 
 			if (wasActiveTransfer && currentSelectedPath) {
 				// In broadcast mode, reset to SHARING instead of showing SUCCESS
@@ -791,15 +796,15 @@ export function useSender(): UseSenderReturn {
 			}
 
 			if (isCompletedTransfer) {
+				// Keep SUCCESS until the previous native sharing slot is free. A
+				// caller can start the next queued attachment as soon as this resolves.
+				await invoke('stop_sharing')
 				wasManuallyStoppedRef.current = false
 				clearAllInviteStatuses()
 				resetToIdle()
 				transferStartTimeRef.current = null
 				latestProgressRef.current = null
 
-				invoke('stop_sharing').catch((error) => {
-					console.warn('Background cleanup failed (non-critical):', error)
-				})
 				return
 			}
 

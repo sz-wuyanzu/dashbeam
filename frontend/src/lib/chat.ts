@@ -189,10 +189,19 @@ export function upsertChatMessageList(
 		idx >= 0
 			? existing.map((m, i) => (i === idx ? incoming : m))
 			: [...existing, incoming]
-	if (next.length > CHAT_MAX_MESSAGES_PER_PEER) {
-		return next.slice(next.length - CHAT_MAX_MESSAGES_PER_PEER)
-	}
-	return next
+	let overflow = next.length - CHAT_MAX_MESSAGES_PER_PEER
+	if (overflow <= 0) return next
+	// Mirror ChatStore::trim_history: the UI also drives attachment delivery.
+	return next.filter((m, i) => {
+		const pending =
+			m.direction === 'send' &&
+			(m.status === 'queued' || m.status === 'sending')
+		if (overflow > 0 && !pending && i < next.length - 1) {
+			overflow--
+			return false
+		}
+		return true
+	})
 }
 
 export function filterChatMessageList(

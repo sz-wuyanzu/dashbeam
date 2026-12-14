@@ -296,7 +296,9 @@
 				"contextMenu": {
 					"label": "资源管理器右键菜单",
 					"description": "在 Windows 资源管理器右键菜单中添加「使用 DashBeam 发送」"
-				}
+				},
+				"trayShowFloatingBall": "显示悬浮球",
+				"trayHideFloatingBall": "隐藏悬浮球"
 			},
 			"broadcast": {
 				"title": "广播",
@@ -324,6 +326,23 @@
 				"savedDescription": "请将此文件附加到你的错误报告。请先检查一遍，因为其中包含 IP 地址、设备 ID、设备名称以及你分享的文件名。",
 				"clear": "清除日志",
 				"clearedTitle": "已清除日志"
+			},
+			"floatingBall": {
+				"title": "桌面悬浮球",
+				"enabled": {
+					"label": "显示桌面悬浮球",
+					"description": "始终置顶的小圆球：拖入文件即可发送，验证码、文件邀请和新消息一眼可见。"
+				},
+				"mode": {
+					"label": "显示样式",
+					"description": "可自由停靠的圆球，或吸附在屏幕边缘的侧边条。",
+					"orb": "圆球",
+					"strip": "侧边条"
+				},
+				"privacy": {
+					"label": "屏幕共享隐私模式",
+					"description": "验证码在悬停前保持打码。在支持的系统上，也会请求截图和录屏工具排除悬浮窗。"
+				}
 			}
 		},
 		"devices": {
@@ -816,5 +835,76 @@
 		"attachmentMultiName": "{{name}} 等 {{count}} 项",
 		"imageTooLargeTitle": "剪贴板图片过大",
 		"imageTooLargeDesc": "粘贴截图最大支持 20 MB，更大图片请直接作为文件拖入发送。"
+	},
+	"floatingBall": {
+		"menu": {
+			"openMain": "打开 DashBeam",
+			"switchMode": "切换圆球 / 侧边条",
+			"togglePrivacy": "切换屏幕共享隐私模式",
+			"sendClipboard": "发送剪贴板",
+			"openOtp": "邮箱验证码",
+			"openChat": "设备对话",
+			"hide": "隐藏悬浮球",
+			"quit": "退出 DashBeam"
+		},
+		"capsule": {
+			"inviteTitle": "{{sender}} 想给你发送文件",
+			"inviteBody": "{{count}} 个文件 · {{size}}",
+			"inviteBodyNoSize": "{{count}} 个文件",
+			"accept": "接收",
+			"decline": "拒绝",
+			"otpTitle": "{{service}} 验证码",
+			"copy": "复制",
+			"copied": "已复制",
+			"hoverToReveal": "悬停显示",
+			"chatTitle": "来自 {{sender}} 的消息",
+			"moreUnread": "还有 {{count}} 条",
+			"sending": "正在发送",
+			"receiving": "正在接收",
+			"waiting": "等待对方接收",
+			"speedEta": "{{speed}}/s · 剩余 {{eta}}",
+			"cancel": "取消",
+			"receiveDone": "已接收 {{name}}",
+			"sendDone": "已发送 {{name}}",
+			"openLocation": "打开位置"
+		},
+		"panel": {
+			"openMain": "打开主窗口",
+			"devices": "已配对设备",
+			"noDevices": "暂无已配对设备",
+			"online": "在线",
+			"offline": "离线",
+			"queued": "{{count}} 项待发送",
+			"pickFiles": "选择文件",
+			"sendClipboard": "发送剪贴板",
+			"openChat": "对话",
+			"latestOtp": "最新验证码",
+			"noOtp": "暂无未过期验证码",
+			"transfer": "传输",
+			"idle": "准备就绪",
+			"shareLink": "分享链接"
+		},
+		"drop": {
+			"title": "松手即发",
+			"toDevice": "发给 {{name}}",
+			"offlineHint": "离线 · 上线后自动发送",
+			"shareLink": "生成分享链接",
+			"shareLinkDesc": "复制接收链接到剪贴板",
+			"noDevices": "配对设备后可直接拖到设备上发送"
+		},
+		"feedback": {
+			"sent": "已发送给 {{name}}",
+			"queued": "已加入离线队列，{{name}} 上线后自动发送",
+			"linkCopied": "分享链接已复制",
+			"busy": "已有文件正在传输",
+			"clipboardEmpty": "剪贴板为空",
+			"textSent": "已发送文字给 {{name}}",
+			"noTarget": "没有在线的已配对设备",
+			"failed": "失败：{{error}}",
+			"inviteAccepted": "已在后台接收",
+			"otpCopied": "验证码已复制",
+			"queueFlushed": "离线队列已发送给 {{name}}",
+			"cancelled": "已取消传输"
+		}
 	}
 }

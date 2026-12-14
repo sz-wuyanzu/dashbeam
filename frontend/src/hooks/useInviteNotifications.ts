@@ -1,3 +1,4 @@
+import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import { useEffect } from 'react'
 import { IS_PAIRING_CAPABLE } from '@/lib/platform'
 import { listen } from '@/lib/platform-api'
@@ -32,6 +33,7 @@ export function useInviteNotifications(): void {
 		const unlistens: (() => void)[] = []
 
 		const notify = (kind: NotificationKind, payload: unknown) => {
+			if (kind === 'invite-paired' && floatingNotificationsAvailable()) return
 			const content = buildInviteNotification(kind, payload, {
 				t,
 				formatSize: formatFileSize,

@@ -1,3 +1,4 @@
+import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import { Check, Copy, Mail, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from '@/i18n'
@@ -65,7 +66,10 @@ export function OtpGlobalSync() {
 			useOtpStore.getState().pushOtp(event.payload)
 			setCopied(false)
 
-			if (useAppSettingStore.getState().otpShowSystemNotification) {
+			if (
+				useAppSettingStore.getState().otpShowSystemNotification &&
+				!floatingNotificationsAvailable()
+			) {
 				void sendSystemNotification({
 					title: t('common:otp.notificationTitle', {
 						service: event.payload.service,

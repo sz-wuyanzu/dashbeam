@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+	COMPLETION_CAPSULE_MS,
+	emptySnapshot,
+	floatingConfigWriter,
+	type FloatConfig,
+	maskOtpCode,
+	selectCapsule,
+	TRANSFER_INTRO_MS,
+	type Snapshot,
+} from './floating-ball.js'
+
+const now = 40000
+const transfer: NonNullable<Snapshot['transfer']> = {
+	direction: 'receive',
+	name: 'example',
+	done: false,
+	percent: 37,
+	speed: 4000,
+	eta: 12,
+	startedAt: now,
+}
+const all: Snapshot = {
+	...emptySnapshot,
+	transfer,
+	invite: { id: 'i', sender: 'Peer', count: 1, size: 2 },
+	otp: { id: 'o', code: '482910', service: 'Mail', expiresAt: now + 400 },
+	otpActive: true,
+	chat: { peer: 'p', sender: 'Peer', preview: 'Hello', count: 2 },
+	feedback: { text: 'Copied', until: now + 3000 },
+}
+test('a pending invite takes precedence without interrupting transfer progress', () => {
+	assert.equal(selectCapsule(all, false, false, now), 'invite')
+	assert.equal(all.transfer?.percent, 37)
+	const withoutInvite = { ...all, invite: null }
+	assert.equal(selectCapsule(withoutInvite, false, false, now), 'otp')
+	assert.equal(selectCapsule(withoutInvite, false, false, now + 400), 'chat')
+	assert.equal(
+		selectCapsule({ ...withoutInvite, otpActive: false }, false, false, now),
+		'chat'
+	)
+})
+test('foreground suppresses notifications but keeps explicit action feedback and hover details', () => {
+	assert.equal(selectCapsule(all, true, false, now), 'feedback')
+	assert.equal(selectCapsule(all, true, false, now + 4000), null)
+	assert.equal(selectCapsule(all, true, true, now + 4000), 'transfer')
+})
+test('transfer introduction expires after two seconds; hovering restores details', () => {
+	const s = { ...emptySnapshot, transfer }
+	assert.equal(
+		selectCapsule(s, false, false, now + TRANSFER_INTRO_MS - 1),
+		'transfer'
+	)
+	assert.equal(selectCapsule(s, false, false, now + TRANSFER_INTRO_MS), null)
+	assert.equal(selectCapsule(s, false, true, now + 60000), 'transfer')
+})
+test('completion allows one-click reveal even after its capsule closes', () => {
+	const s = { ...emptySnapshot, transfer: { ...transfer, done: true } }
+	assert.equal(selectCapsule(s, false, false, now), 'done')
+	assert.equal(
+		selectCapsule(s, false, false, now + COMPLETION_CAPSULE_MS),
+		null
+	)
+	assert.equal(
+		selectCapsule(s, false, true, now + COMPLETION_CAPSULE_MS),
+		'done'
+	)
+})
+test('OTP masking discloses no characters', () => {
+	assert.equal(maskOtpCode('482910'), '••• •••')
+	assert.equal(maskOtpCode('X7 20'), '••• •')
+	assert.equal(maskOtpCode(''), '')
+})
+
+test('rejected action is visible, then the unmodified invite returns', () => {
+	const s = {
+		...all,
+		feedback: { text: 'Receiver busy', until: now + 100, actionError: true },
+	}
+	assert.equal(selectCapsule(s, false, false, now), 'feedback')
+	assert.equal(selectCapsule(s, false, false, now + 100), 'invite')
+})
+
+test('rapid style/privacy changes merge against acknowledged native state, including after an IPC failure', async () => {
+	let native: FloatConfig = { enabled: true, mode: 'orb', privacy: false }
+	const writes: FloatConfig[] = []
+	const change = floatingConfigWriter(
+		() => native,
+		async (c) => {
+			await Promise.resolve()
+			if (!c.enabled) throw new Error('IPC failed')
+			writes.push(c)
+			native = c
+		}
+	)
+	const style = change({ mode: 'strip' })
+	const failed = change({ enabled: false })
+	const privacy = change({ privacy: true })
+	await Promise.all([style, assert.rejects(failed), privacy])
+	assert.deepEqual(writes, [
+		{ enabled: true, mode: 'strip', privacy: false },
+		{ enabled: true, mode: 'strip', privacy: true },
+	])
+})

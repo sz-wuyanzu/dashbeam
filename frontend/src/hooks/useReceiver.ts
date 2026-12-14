@@ -1,3 +1,4 @@
+import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PairedInvitePayload } from '@/lib/pairing-api'
 import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
@@ -575,7 +576,7 @@ export function useReceiver(): UseReceiverReturn {
 					pendingConflictNoticeRef.current = null
 				}
 
-				if (!isChatAttachmentRef.current) {
+				if (!isChatAttachmentRef.current && !floatingNotificationsAvailable()) {
 					void sendSystemNotification({
 						title: t('common:receiver.downloadCompleted'),
 						body: displayName,
@@ -660,7 +661,8 @@ export function useReceiver(): UseReceiverReturn {
 		async (
 			ticketValue: string,
 			subFolder?: string | null,
-			chatSync?: ReceiveChatSync | null
+			chatSync?: ReceiveChatSync | null,
+			background = false
 		) => {
 			if (!ticketValue.trim()) return
 
@@ -726,19 +728,17 @@ export function useReceiver(): UseReceiverReturn {
 					return
 
 				console.error('Failed to receive file:', error)
-				showAlert(
-					t('common:errors.receiveFailed'),
-					isWebPreviewError(error)
-						? getWebPreviewErrorMessage(
-								error,
-								t('common:webPreview.transferUnavailable')
-							)
-						: String(error),
-					'error'
-				)
+				const message = isWebPreviewError(error)
+					? getWebPreviewErrorMessage(
+							error,
+							t('common:webPreview.transferUnavailable')
+						)
+					: String(error)
 				setIsReceiving(false)
 				setIsTransporting(false)
 				setIsCompleted(false)
+				if (background) throw new Error(message)
+				showAlert(t('common:errors.receiveFailed'), message, 'error')
 			}
 		},
 		[previewMetadata, showAlert, t]
@@ -772,7 +772,7 @@ export function useReceiver(): UseReceiverReturn {
 				return
 			}
 
-			if (!invite.chat_attachment) {
+			if (!invite.chat_attachment && !options?.background) {
 				useTransferTabStore.getState().requestTab('receive')
 			}
 
@@ -813,7 +813,8 @@ export function useReceiver(): UseReceiverReturn {
 			await receiveWithTicket(
 				invite.blob_ticket,
 				options?.subFolder ?? null,
-				chatSync
+				chatSync,
+				options?.background
 			)
 		},
 		[isSessionBusy, receiveWithTicket, showAlert, t]

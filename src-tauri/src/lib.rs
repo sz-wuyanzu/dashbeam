@@ -12,6 +12,8 @@ mod autostart;
 mod autostart_portal;
 mod commands;
 mod features;
+#[cfg(desktop)]
+mod floating_ball;
 mod history;
 mod logging;
 #[cfg(desktop)]
@@ -37,7 +39,23 @@ use tauri::{Emitter as _, Manager as _, RunEvent};
 /// Clean up any orphaned blob store directories from previous runs. Also
 /// sweeps the `.sendme-*` names older builds used, so an upgrade leaves
 /// nothing behind.
-fn cleanup_orphaned_directories() {
+fn cleanup_orphaned_directories(app: &tauri::App) {
+    // A queued pasted image has no other source. Keep its staging directory
+    // across restarts until the queued row is sent or deleted. If reading the
+    // outbox fails, err on the side of retaining those clipboard directories.
+    #[cfg(desktop)]
+    let pending_clip_dirs = app
+        .try_state::<Arc<engine::ChatStore>>()
+        .and_then(|store| store.queued_attachments().ok())
+        .map(|rows| {
+            rows.into_iter()
+                .filter_map(|m| m.attachment)
+                .flat_map(|a| a.paths)
+                .filter_map(|p| std::path::Path::new(&p).parent().map(ToOwned::to_owned))
+                .collect::<std::collections::HashSet<_>>()
+        });
+    #[cfg(not(desktop))]
+    let _ = app;
     let scan_dirs = vec![
         std::env::current_dir().ok(),
         Some(engine::storage::temp_dir()),
@@ -46,6 +64,14 @@ fn cleanup_orphaned_directories() {
         if let Ok(entries) = fs::read_dir(&base_dir) {
             for entry in entries.flatten() {
                 if let Some(name) = entry.file_name().to_str() {
+                    #[cfg(desktop)]
+                    if name.starts_with(&format!("{}clip-", engine::storage::SEND_DIR_PREFIX))
+                        && pending_clip_dirs
+                            .as_ref()
+                            .is_none_or(|dirs| dirs.contains(&entry.path()))
+                    {
+                        continue;
+                    }
                     let ours = name.starts_with(engine::storage::SEND_DIR_PREFIX)
                         || name.starts_with(engine::storage::RECV_DIR_PREFIX)
                         || engine::storage::LEGACY_DIR_PREFIXES
@@ -261,6 +287,8 @@ pub fn run() {
             chat_list_summaries,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_list_messages,
+            #[cfg(desktop)]
+            chat_list_queued_attachments,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_send_message,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
@@ -295,6 +323,28 @@ pub fn run() {
             mail_watcher_test_sandbox,
             #[cfg(desktop)]
             mail_watcher_list_statuses,
+            #[cfg(desktop)]
+            floating_ball::get_floating_ball_state,
+            #[cfg(desktop)]
+            floating_ball::set_floating_ball_config,
+            #[cfg(desktop)]
+            floating_ball::floating_ball_begin_drag,
+            #[cfg(desktop)]
+            floating_ball::floating_ball_update_drag,
+            #[cfg(desktop)]
+            floating_ball::floating_ball_end_drag,
+            #[cfg(desktop)]
+            floating_ball::floating_ball_set_capsule_expanded,
+            #[cfg(desktop)]
+            floating_ball::floating_ball_toggle_panel,
+            #[cfg(desktop)]
+            floating_ball::floating_ball_hide_panel,
+            #[cfg(desktop)]
+            floating_ball::floating_ball_show_context_menu,
+            #[cfg(desktop)]
+            floating_ball::floating_ball_copy_text,
+            #[cfg(desktop)]
+            floating_ball::floating_ball_read_clipboard,
         ])
         .setup(|app| {
             init_logging(app.handle());
@@ -376,6 +426,8 @@ pub fn run() {
                 });
             }
             #[cfg(desktop)]
+            floating_ball::setup_floating_ball(app.handle());
+            #[cfg(desktop)]
             if let Err(error) = tray::setup_tray(app.handle()) {
                 tracing::warn!(
                     error = %error,
@@ -429,30 +481,64 @@ pub fn run() {
 
     #[cfg(desktop)]
     let builder = builder.on_window_event(|window, event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            // macOS: closing a window never quits the app. Platform
-            // convention, and not something the user setting overrides.
-            #[cfg(target_os = "macos")]
-            {
-                api.prevent_close();
-                if let Err(e) = window.hide() {
-                    tracing::warn!(error = %e, "failed to hide window");
+        match window.label() {
+            floating_ball::FLOAT_PANEL_LABEL => {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        floating_ball::hide_panel(window.app_handle());
+                    }
+                    tauri::WindowEvent::Focused(false) => {
+                        floating_ball::on_panel_unfocused(window.app_handle());
+                    }
+                    _ => {}
                 }
+                return;
             }
+            floating_ball::FLOAT_BALL_LABEL => {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    floating_ball::set_enabled_from_host(window.app_handle(), false);
+                }
+                return;
+            }
+            _ => {}
+        }
 
-            // Windows/Linux: hide only with a tray icon to get back from and
-            // background running on. Otherwise fall through to a real close.
-            #[cfg(not(target_os = "macos"))]
-            {
-                if !tray::is_active() || !tray::background_on_close() {
-                    return;
+        match event {
+            tauri::WindowEvent::Focused(focused) => {
+                let _ = window.app_handle().emit("main-window-focus", *focused);
+            }
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                // macOS: closing a window never quits the app. Platform
+                // convention, and not something the user setting overrides.
+                #[cfg(target_os = "macos")]
+                {
+                    api.prevent_close();
+                    if let Err(e) = window.hide() {
+                        tracing::warn!(error = %e, "failed to hide window");
+                    }
+                    let _ = window.app_handle().emit("main-window-focus", false);
                 }
-                api.prevent_close();
-                tracing::debug!("App closed to system tray");
-                if let Err(e) = window.hide() {
-                    tracing::warn!(error = %e, "failed to hide window");
+
+                // Windows/Linux: hide only with a tray icon to get back from and
+                // background running on. Otherwise exit explicitly so auxiliary
+                // floating windows cannot keep a headless process alive.
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if !tray::is_active() || !tray::background_on_close() {
+                        window.app_handle().exit(0);
+                        return;
+                    }
+                    api.prevent_close();
+                    tracing::debug!("App closed to system tray");
+                    if let Err(e) = window.hide() {
+                        tracing::warn!(error = %e, "failed to hide window");
+                    }
+                    let _ = window.app_handle().emit("main-window-focus", false);
                 }
             }
+            _ => {}
         }
     });
 
@@ -534,10 +620,10 @@ fn init_logging(app: &tauri::AppHandle) {
 
 #[allow(unused_variables)]
 fn setup_common(app: &tauri::App) {
-    cleanup_orphaned_directories();
-    init_transfer_history(app);
     #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
     init_chat_store(app);
+    cleanup_orphaned_directories(app);
+    init_transfer_history(app);
     tracing::debug!("File drop support enabled via dragDropEnabled config");
 
     #[cfg(target_os = "linux")]

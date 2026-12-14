@@ -7,6 +7,8 @@ export type AcceptPairedInviteOptions = {
 	 * for auto-accepted transfers; manual accepts stay flat.
 	 */
 	subFolder?: string | null
+	/** Floating-ball accept: leave the main view alone and report failures to the caller. */
+	background?: boolean
 }
 
 type ReceiverActionsState = {

@@ -22,8 +22,29 @@ export function getPlatformAlpha(): number {
 	return 1
 }
 
+export const FLOATING_BALL_PATH = '/float'
+export const FLOATING_PANEL_PATH = '/float-panel'
+
+/** True for the desktop floating ball / panel windows (routed outside RootLayout). */
+export function isFloatingWindowPathname(pathname: string): boolean {
+	const base = (import.meta.env.BASE_URL || '/').replace(/\/$/, '')
+	const relative =
+		base && pathname.startsWith(base) ? pathname.slice(base.length) : pathname
+	const normalized = relative.replace(/\/+$/, '') || '/'
+	return normalized === FLOATING_BALL_PATH || normalized === FLOATING_PANEL_PATH
+}
+
 export function initializePlatformStyles(): void {
 	const root = document.documentElement
+
+	// Must run before React mounts so the transparent window never flashes an
+	// opaque background on its first frame.
+	if (IS_TAURI && isFloatingWindowPathname(window.location.pathname)) {
+		root.classList.add('floating-window-shell')
+		document.body.classList.add('floating-window-shell')
+		root.style.setProperty('--body-bg', 'transparent')
+		return
+	}
 
 	if (IS_WEB) {
 		document.body.classList.add('web-app-shell')

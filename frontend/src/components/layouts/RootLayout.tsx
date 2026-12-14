@@ -22,6 +22,7 @@ import { useTransferTabStore } from '@/store/transfer-tab-store'
 import { useAutostartFirstRun } from '../../hooks/useAutostartFirstRun'
 import { useTrayLabels } from '../../hooks/useTrayLabels'
 import { AppFooter } from '../AppFooter'
+import { FloatingBallBridge } from '../floating/FloatingBallBridge'
 import { ChatGlobalSync } from '../chat/ChatGlobalSync'
 import { AppUpdater } from '../common/AppUpdater'
 import { OtpGlobalSync } from '../otp/OtpGlobalSync'
@@ -135,6 +136,7 @@ export function RootLayout() {
 				{IS_PAIRING_CAPABLE && <NearbyVerificationDialog />}
 				{IS_PAIRING_CAPABLE && <ChatGlobalSync />}
 				{IS_DESKTOP && <OtpGlobalSync />}
+				{IS_DESKTOP && <FloatingBallBridge />}
 				<main
 					className={
 						IS_WEB

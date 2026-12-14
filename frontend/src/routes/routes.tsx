@@ -5,6 +5,8 @@ import { getRouterBasename } from '@/lib/router-basename'
 import { SettingLayout } from '../components/layouts/SettingLayout'
 import { IndexPage } from '.'
 import { ChatPage } from './chat'
+import { FloatBallPage } from './float-ball'
+import { FloatPanelPage } from './float-panel'
 import { HistoryPage } from './history'
 import { NotFoundPage } from './notfound'
 import { OtpPage } from './otp'
@@ -85,6 +87,14 @@ export const routers = createBrowserRouter(
 				},
 			],
 		},
+		// Desktop floating ball windows render outside RootLayout so they never
+		// mount the transfer providers or global sync listeners a second time.
+		...(IS_DESKTOP
+			? [
+					{ path: '/float', Component: FloatBallPage },
+					{ path: '/float-panel', Component: FloatPanelPage },
+				]
+			: []),
 		{
 			path: '*',
 			Component: NotFoundPage,

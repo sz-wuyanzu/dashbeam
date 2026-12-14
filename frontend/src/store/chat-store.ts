@@ -53,7 +53,8 @@ interface ChatState {
 		messageId: string,
 		status: ChatDeliveryStatus,
 		error?: string | null,
-		direction?: ChatDirection
+		direction?: ChatDirection,
+		expectedStatus?: ChatDeliveryStatus
 	) => Promise<ChatMessageRecord | null>
 	receiveIncoming: (
 		message: ChatMessageRecord,
@@ -253,7 +254,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
 		messageId,
 		status,
 		error,
-		direction
+		direction,
+		expectedStatus
 	) => {
 		const peer = normalizePeer(peerEndpointId)
 		const updatedRecord = await updateChatMessageStatus(
@@ -261,7 +263,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
 			messageId,
 			status,
 			error,
-			direction
+			direction,
+			expectedStatus
 		)
 		if (!updatedRecord) return null
 		set((state) => {

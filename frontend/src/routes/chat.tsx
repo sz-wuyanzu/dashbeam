@@ -200,8 +200,10 @@ export function ChatPage() {
 			}
 		}
 		document.addEventListener('visibilitychange', onVisibility)
+		window.addEventListener('focus', onVisibility)
 		return () => {
 			document.removeEventListener('visibilitychange', onVisibility)
+			window.removeEventListener('focus', onVisibility)
 		}
 	}, [markRead, mobileShowDetail, selectedKey])
 

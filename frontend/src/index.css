@@ -238,6 +238,21 @@
 		background: var(--background);
 	}
 
+	/* Desktop floating ball / panel windows: fully transparent canvas. */
+	html.floating-window-shell,
+	body.floating-window-shell {
+		background: transparent;
+		min-height: 0;
+		height: 100%;
+		overflow: hidden;
+		user-select: none;
+		-webkit-user-select: none;
+	}
+
+	body.floating-window-shell #root {
+		height: 100%;
+	}
+
 	body.web-app-shell {
 		min-height: 100dvh;
 		overflow-x: hidden;
@@ -1167,4 +1182,23 @@ textarea {
 	body {
 		@apply bg-background text-foreground;
 	}
+}
+
+/*
+  Desktop floating ball keyframes
+  ---break---
+*/
+@keyframes floating-capsule-in {
+	from {
+		opacity: 0;
+		transform: scale(0.96);
+	}
+	to {
+		opacity: 1;
+		transform: scale(1);
+	}
+}
+
+.floating-capsule-in {
+	animation: floating-capsule-in 180ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
 }

@@ -1,8 +1,9 @@
+import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import { useEffect } from 'react'
 import { useTranslation } from '@/i18n'
 import { formatChatMessagePreview } from '@/lib/chat'
 import type { ChatReceivedEventPayload } from '@/lib/chat-api'
-import { IS_PAIRING_CAPABLE } from '@/lib/platform'
+import { IS_DESKTOP, IS_PAIRING_CAPABLE } from '@/lib/platform'
 import { listen } from '@/lib/platform-api'
 import { sendSystemNotification } from '@/lib/systemNotification'
 import { useChatStore } from '@/store/chat-store'
@@ -56,7 +57,8 @@ export function ChatGlobalSync() {
 			const { activeViewPeerId, receiveIncoming } = useChatStore.getState()
 			const isVisibleInForeground =
 				typeof document !== 'undefined' &&
-				document.visibilityState === 'visible'
+				document.visibilityState === 'visible' &&
+				(!IS_DESKTOP || document.hasFocus())
 			const isViewingConversation =
 				activeViewPeerId === peerKey && isVisibleInForeground
 
@@ -68,7 +70,7 @@ export function ChatGlobalSync() {
 
 			// Outgoing outbox status updates (queued -> sending -> delivered/failed)
 			// must not trigger OS notifications.
-			if (!isIncoming) {
+			if (!isIncoming || floatingNotificationsAvailable()) {
 				return
 			}
 

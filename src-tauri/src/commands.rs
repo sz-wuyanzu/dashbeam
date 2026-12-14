@@ -199,15 +199,6 @@ pub async fn focus_main_window(app_handle: tauri::AppHandle) -> Result<(), Strin
         return Ok(());
     }
 
-    if let Some(window) = app_handle.webview_windows().values().next() {
-        window.show().map_err(|e| e.to_string())?;
-        if window.is_minimized().map_err(|e| e.to_string())? {
-            window.unminimize().map_err(|e| e.to_string())?;
-        }
-        window.set_focus().map_err(|e| e.to_string())?;
-        return Ok(());
-    }
-
     Err("No window available to focus".to_string())
 }
 
@@ -1612,6 +1603,51 @@ pub fn load_persisted_minimize_to_tray(app_handle: &tauri::AppHandle) -> bool {
     parse_persisted_minimize_to_tray(&raw).unwrap_or(true)
 }
 
+/// Reads `floatingBallEnabled`, `floatingBallMode`, and `floatingBallPrivacy`
+/// out of `settings.json` before WebView hydration so the desktop floating ball
+/// launches immediately in its persisted configuration without flashing.
+#[cfg(desktop)]
+fn parse_persisted_floating_ball_config(
+    raw: &str,
+) -> Option<crate::floating_ball::FloatingBallConfigInput> {
+    let file: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let envelope: serde_json::Value =
+        serde_json::from_str(file.get("app_settings")?.as_str()?).ok()?;
+    let state = envelope.get("state")?.as_object()?;
+    let defaults = crate::floating_ball::FloatingBallConfigInput::default();
+    let enabled = state
+        .get("floatingBallEnabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(defaults.enabled);
+    let mode = state
+        .get("floatingBallMode")
+        .and_then(|v| v.as_str())
+        .and_then(crate::floating_ball::FloatingBallMode::from_setting_str)
+        .unwrap_or(defaults.mode);
+    let privacy = state
+        .get("floatingBallPrivacy")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(defaults.privacy);
+    Some(crate::floating_ball::FloatingBallConfigInput {
+        enabled,
+        mode,
+        privacy,
+    })
+}
+
+#[cfg(desktop)]
+pub fn load_persisted_floating_ball_config(
+    app_handle: &tauri::AppHandle,
+) -> crate::floating_ball::FloatingBallConfigInput {
+    let Ok(data_dir) = app_handle.path().app_data_dir() else {
+        return Default::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(data_dir.join("settings.json")) else {
+        return Default::default();
+    };
+    parse_persisted_floating_ball_config(&raw).unwrap_or_default()
+}
+
 /// Reads `proxyMode` and `proxyUrl` out of `settings.json` — same envelope
 /// as `parse_persisted_discoverability`.
 #[cfg(any(desktop, target_os = "android", target_os = "ios", test))]
@@ -2511,6 +2547,34 @@ mod tests {
         assert_eq!(parse_persisted_minimize_to_tray(&file), None);
     }
 
+    #[cfg(desktop)]
+    #[test]
+    fn parse_persisted_floating_ball_config_reads_envelope_and_defaults_partial_fields() {
+        let envelope = serde_json::json!({
+            "state": {
+                "floatingBallEnabled": false,
+                "floatingBallMode": "strip",
+                "floatingBallPrivacy": true
+            }
+        });
+        let file = serde_json::json!({ "app_settings": envelope.to_string() }).to_string();
+        let parsed = parse_persisted_floating_ball_config(&file).expect("valid config");
+        assert!(!parsed.enabled);
+        assert_eq!(parsed.mode, crate::floating_ball::FloatingBallMode::Strip);
+        assert!(parsed.privacy);
+
+        // Existing install upgrading with no floatingBall* keys falls back to defaults.
+        let legacy = serde_json::json!({ "state": { "minimizeToTray": true } });
+        let legacy_file = serde_json::json!({ "app_settings": legacy.to_string() }).to_string();
+        let defaults = parse_persisted_floating_ball_config(&legacy_file).expect("legacy defaults");
+        assert!(defaults.enabled);
+        assert_eq!(defaults.mode, crate::floating_ball::FloatingBallMode::Orb);
+        assert!(!defaults.privacy);
+
+        assert!(parse_persisted_floating_ball_config("not json").is_none());
+        assert!(parse_persisted_floating_ball_config("{}").is_none());
+    }
+
     #[test]
     fn parse_persisted_proxy_reads_the_zustand_envelope() {
         let envelope = serde_json::json!({
@@ -2885,6 +2949,14 @@ pub async fn chat_list_messages(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn chat_list_queued_attachments(
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<Vec<engine::ChatMessageRecord>, String> {
+    chat_store.queued_attachments().map_err(|e| e.to_string())
+}
+
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn chat_send_message(
@@ -2948,7 +3020,7 @@ fn clipboard_image_extension(mime_type: Option<&str>) -> &'static str {
 }
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
-fn write_staged_clipboard_image(
+pub(crate) fn write_staged_clipboard_image(
     base_temp_dir: &std::path::Path,
     bytes: &[u8],
     mime_type: Option<&str>,
@@ -3153,15 +3225,17 @@ pub async fn chat_update_message_status(
     status: engine::ChatDeliveryStatus,
     error: Option<String>,
     direction: Option<engine::ChatDirection>,
+    expected_status: Option<engine::ChatDeliveryStatus>,
     chat_store: State<'_, Arc<engine::ChatStore>>,
 ) -> Result<Option<engine::ChatMessageRecord>, String> {
     chat_store
-        .update_status_for_direction(
+        .update_status_if(
             &peer_endpoint_id,
             &message_id,
             direction.unwrap_or(engine::ChatDirection::Send),
             status,
             error,
+            expected_status,
         )
         .map_err(|e| e.to_string())
 }

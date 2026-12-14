@@ -5,6 +5,7 @@ import {
 	migrateDownloadFolder,
 } from '../lib/download-folder-migration'
 import { IS_DESKTOP } from '../lib/platform'
+import { isFloatingWindowPathname } from '../lib/platformStyles'
 import {
 	defaultAppSettings,
 	localSettingLazyStoreStorage,
@@ -59,7 +60,17 @@ export type AppSettingsState = {
 	 * plaintext code when the window is in the background.
 	 */
 	otpShowSystemNotification: boolean
+	/** Desktop floating ball (air-drop orb + dynamic status capsule). */
+	floatingBallEnabled: boolean
+	floatingBallMode: FloatingBallMode
+	/**
+	 * Hides the floating windows from screenshots / screen sharing and masks
+	 * OTP codes in the capsule until hover.
+	 */
+	floatingBallPrivacy: boolean
 }
+
+export type FloatingBallMode = 'orb' | 'strip'
 
 export type AppSettingsActions = {
 	setMinimizeToTray: (value: boolean) => void
@@ -86,6 +97,9 @@ export type AppSettingsActions = {
 	setAutostartInitialized: (value: boolean) => void
 	setEnableTransferHistory: (value: boolean) => void
 	setOtpShowSystemNotification: (value: boolean) => void
+	setFloatingBallEnabled: (value: boolean) => void
+	setFloatingBallMode: (value: FloatingBallMode) => void
+	setFloatingBallPrivacy: (value: boolean) => void
 }
 
 export type AppSettings = AppSettingsState & AppSettingsActions
@@ -167,12 +181,21 @@ export const useAppSettingStore = create<AppSettings>()(
 				set({ enableTransferHistory: value }),
 			setOtpShowSystemNotification: (value: boolean) =>
 				set({ otpShowSystemNotification: value }),
+			setFloatingBallEnabled: (value: boolean) =>
+				set({ floatingBallEnabled: value }),
+			setFloatingBallMode: (value: FloatingBallMode) =>
+				set({ floatingBallMode: value }),
+			setFloatingBallPrivacy: (value: boolean) =>
+				set({ floatingBallPrivacy: value }),
 		}),
 		{
 			name: AppSettingsKey,
 			version: AppSettingsVersion,
 			migrate: migrateAppSettings,
 			storage: createJSONStorage(() => localSettingLazyStoreStorage),
+			// Only the main webview reads or migrates application preferences.
+			skipHydration:
+				IS_DESKTOP && isFloatingWindowPathname(window.location.pathname),
 			merge: (persistedState, currentState) => ({
 				...currentState,
 				...(persistedState as Partial<AppSettings>),
@@ -191,6 +214,8 @@ export const useAppSettingStore = create<AppSettings>()(
 					.catch((error) => {
 						console.warn('Failed to sync minimizeToTray to backend:', error)
 					})
+				// The native host already seeded the floating window settings from this
+				// same file. Replaying a cold-start snapshot here could undo a newer click.
 			},
 		}
 	)

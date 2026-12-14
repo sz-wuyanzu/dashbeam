@@ -117,7 +117,8 @@ export async function updateChatMessageStatus(
 	messageId: string,
 	status: ChatDeliveryStatus,
 	error?: string | null,
-	direction?: ChatDirection
+	direction?: ChatDirection,
+	expectedStatus?: ChatDeliveryStatus
 ): Promise<ChatMessageRecord | null> {
 	if (!IS_PAIRING_CAPABLE) return null
 	return invoke<ChatMessageRecord | null>('chat_update_message_status', {
@@ -126,6 +127,7 @@ export async function updateChatMessageStatus(
 		status,
 		error: error ?? null,
 		direction: direction ?? null,
+		expectedStatus: expectedStatus ?? null,
 	})
 }
 

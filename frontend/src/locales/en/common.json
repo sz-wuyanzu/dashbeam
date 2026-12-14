@@ -296,7 +296,9 @@
 				"contextMenu": {
 					"label": "Explorer context menu",
 					"description": "Add 'Send with DashBeam' to the Windows Explorer right-click menu"
-				}
+				},
+				"trayShowFloatingBall": "Show floating ball",
+				"trayHideFloatingBall": "Hide floating ball"
 			},
 			"broadcast": {
 				"title": "Broadcast",
@@ -331,6 +333,23 @@
 				"savedDescription": "Attach this file to your bug report. Review it first, because it includes IP addresses, device IDs, your device name, and names of files you shared.",
 				"clear": "Clear logs",
 				"clearedTitle": "Logs cleared"
+			},
+			"floatingBall": {
+				"title": "Floating ball",
+				"enabled": {
+					"label": "Show desktop floating ball",
+					"description": "A small always-on-top orb: drop files on it to send, see verification codes, invites and messages at a glance."
+				},
+				"mode": {
+					"label": "Display style",
+					"description": "A round orb that can float anywhere, or a slim tab docked to the screen edge.",
+					"orb": "Orb",
+					"strip": "Side tab"
+				},
+				"privacy": {
+					"label": "Screen-sharing privacy",
+					"description": "Mask codes until hovered. On supported systems, also request that screen capture exclude the floating windows."
+				}
 			}
 		},
 		"devices": {
@@ -867,5 +886,76 @@
 		"attachmentMultiName": "{{name}} ({{count}} items)",
 		"imageTooLargeTitle": "Clipboard image is too large",
 		"imageTooLargeDesc": "Pasted images support up to 20 MB. Drop larger images directly as files."
+	},
+	"floatingBall": {
+		"menu": {
+			"openMain": "Open DashBeam",
+			"switchMode": "Switch orb / side tab",
+			"togglePrivacy": "Toggle screen-sharing privacy",
+			"sendClipboard": "Send clipboard",
+			"openOtp": "Verification codes",
+			"openChat": "Device chat",
+			"hide": "Hide floating ball",
+			"quit": "Quit DashBeam"
+		},
+		"capsule": {
+			"inviteTitle": "{{sender}} wants to send you files",
+			"inviteBody": "{{count}} files · {{size}}",
+			"inviteBodyNoSize": "{{count}} files",
+			"accept": "Accept",
+			"decline": "Decline",
+			"otpTitle": "{{service}} code",
+			"copy": "Copy",
+			"copied": "Copied",
+			"hoverToReveal": "Hover to reveal",
+			"chatTitle": "Message from {{sender}}",
+			"moreUnread": "+{{count}} more",
+			"sending": "Sending",
+			"receiving": "Receiving",
+			"waiting": "Waiting for receiver",
+			"speedEta": "{{speed}}/s · {{eta}} left",
+			"cancel": "Cancel",
+			"receiveDone": "Received {{name}}",
+			"sendDone": "Sent {{name}}",
+			"openLocation": "Show in folder"
+		},
+		"panel": {
+			"openMain": "Open main window",
+			"devices": "Paired devices",
+			"noDevices": "No paired devices yet",
+			"online": "Online",
+			"offline": "Offline",
+			"queued": "{{count}} queued",
+			"pickFiles": "Pick files",
+			"sendClipboard": "Send clipboard",
+			"openChat": "Chat",
+			"latestOtp": "Latest code",
+			"noOtp": "No active verification codes",
+			"transfer": "Transfer",
+			"idle": "Ready",
+			"shareLink": "Share link"
+		},
+		"drop": {
+			"title": "Drop to send",
+			"toDevice": "Send to {{name}}",
+			"offlineHint": "Offline · sends when it reconnects",
+			"shareLink": "Create share link",
+			"shareLinkDesc": "Copies a receive link to the clipboard",
+			"noDevices": "Pair a device to drop files straight onto it"
+		},
+		"feedback": {
+			"sent": "Sent to {{name}}",
+			"queued": "Queued · sends when {{name}} reconnects",
+			"linkCopied": "Share link copied",
+			"busy": "Another transfer is in progress",
+			"clipboardEmpty": "Clipboard is empty",
+			"textSent": "Text sent to {{name}}",
+			"noTarget": "No online paired device",
+			"failed": "Failed: {{error}}",
+			"inviteAccepted": "Receiving in the background",
+			"otpCopied": "Code copied",
+			"queueFlushed": "Queued files sent to {{name}}",
+			"cancelled": "Transfer cancelled"
+		}
 	}
 }
