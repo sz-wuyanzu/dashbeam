@@ -19,6 +19,7 @@ type ReceiverActionsState = {
 		  ) => Promise<void>)
 		| null
 	browseSaveFolder: (() => Promise<void>) | null
+	resolveOutputPath: (() => Promise<string>) | null
 	savePath: string
 	/**
 	 * True while a receive is running. The auto-accept drain waits on this
@@ -34,6 +35,7 @@ type ReceiverActionsState = {
 			| null
 	) => void
 	registerBrowseSaveFolder: (handler: (() => Promise<void>) | null) => void
+	registerResolveOutputPath: (handler: (() => Promise<string>) | null) => void
 	setReceiverSavePath: (path: string) => void
 	setReceiverBusy: (value: boolean) => void
 }
@@ -41,10 +43,12 @@ type ReceiverActionsState = {
 export const useReceiverActionsStore = create<ReceiverActionsState>((set) => ({
 	acceptPairedInvite: null,
 	browseSaveFolder: null,
+	resolveOutputPath: null,
 	savePath: '',
 	isBusy: false,
 	registerAcceptPairedInvite: (handler) => set({ acceptPairedInvite: handler }),
 	registerBrowseSaveFolder: (handler) => set({ browseSaveFolder: handler }),
+	registerResolveOutputPath: (handler) => set({ resolveOutputPath: handler }),
 	setReceiverSavePath: (path) => set({ savePath: path }),
 	setReceiverBusy: (value) => set({ isBusy: value }),
 }))

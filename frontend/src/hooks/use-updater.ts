@@ -6,7 +6,6 @@ import {
 	useQueryClient,
 } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
-import { relaunch } from '@tauri-apps/plugin-process'
 import { check } from '@tauri-apps/plugin-updater'
 import { toastManager } from '../components/ui/toast'
 import { useTranslation } from '../i18n/react-i18next-compat'
@@ -288,7 +287,7 @@ export const useInstallUpdate = () => {
 		}
 		restarting()
 		try {
-			await relaunch()
+			await invoke('relaunch_app')
 		} catch (error) {
 			console.error('Failed to relaunch after update:', error)
 			// Back to `ready` so the spinner doesn't hang; the reason tells the

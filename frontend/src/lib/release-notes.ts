@@ -143,7 +143,7 @@ function dropReleasePageFooter(blocks: NotesBlock[]): NotesBlock[] {
 	return blocks.slice(0, lastRule)
 }
 
-const REPO = 'tonyantony300/dashbeam'
+const REPO = 'sz-wuyanzu/dashbeam'
 
 export function releasePageUrl(version: string): string {
 	return `https://github.com/${REPO}/releases/tag/v${version}`

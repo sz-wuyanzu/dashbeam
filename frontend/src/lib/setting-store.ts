@@ -13,6 +13,7 @@ export const defaultAppSettings: AppSettingsState = {
 	showProgressOnIcon: false,
 	downloadsPath: '',
 	downloadsUri: '',
+	defaultSavePath: '',
 	windowsContextMenu: true,
 	relayMode: 'default',
 	relayUrls: [''],

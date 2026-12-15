@@ -136,7 +136,7 @@ test('empty notes yield no blocks', () => {
 test('releasePageUrl points at the version tag', () => {
 	assert.equal(
 		releasePageUrl('0.7.3'),
-		'https://github.com/tonyantony300/dashbeam/releases/tag/v0.7.3'
+		'https://github.com/sz-wuyanzu/dashbeam/releases/tag/v0.7.3'
 	)
 })
 

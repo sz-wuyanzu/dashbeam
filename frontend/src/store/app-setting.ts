@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 import {
@@ -20,6 +21,14 @@ export type AppSettingsState = {
 	showProgressOnIcon: boolean
 	downloadsPath: string
 	downloadsUri: string
+	/**
+	 * Folder receives are written to on desktop when the receive page has no
+	 * folder of its own. Empty means the system Downloads folder.
+	 *
+	 * Separate from `downloadsPath`, which on Android is the display form of the
+	 * SAF folder the user picked and is cleared on every other platform.
+	 */
+	defaultSavePath: string
 	windowsContextMenu: boolean
 	relayMode: 'default' | 'custom' | 'disabled'
 	relayUrls: string[]
@@ -81,6 +90,7 @@ export type AppSettingsActions = {
 	toggleShowProgressOnIcon?: (value: boolean) => void
 	setDownloadsPath: (value: string) => void
 	setDownloadsUri: (value: string) => void
+	setDefaultSavePath: (value: string) => void
 	setWindowsContextMenu: (value: boolean) => void
 	setRelayMode: (value: 'default' | 'custom' | 'disabled') => void
 	setRelayUrls: (value: string[]) => void
@@ -141,6 +151,23 @@ function migrateAppSettings(
 	return withDownloadFolder
 }
 
+const shouldSkipAppSettingHydration =
+	typeof window !== 'undefined' &&
+	IS_DESKTOP &&
+	isFloatingWindowPathname(window.location.pathname)
+
+let appSettingsHydrationSettled = shouldSkipAppSettingHydration
+const hydrationSettledListeners = new Set<() => void>()
+
+function markAppSettingsHydrationSettled(): void {
+	if (appSettingsHydrationSettled) return
+	appSettingsHydrationSettled = true
+	for (const listener of hydrationSettledListeners) {
+		listener()
+	}
+	hydrationSettledListeners.clear()
+}
+
 export const useAppSettingStore = create<AppSettings>()(
 	persist(
 		(set) => ({
@@ -155,6 +182,7 @@ export const useAppSettingStore = create<AppSettings>()(
 				set({ showProgressOnIcon: value }),
 			setDownloadsPath: (value: string) => set({ downloadsPath: value }),
 			setDownloadsUri: (value: string) => set({ downloadsUri: value }),
+			setDefaultSavePath: (value: string) => set({ defaultSavePath: value }),
 			setWindowsContextMenu: (value: boolean) =>
 				set({ windowsContextMenu: value }),
 			setRelayMode: (value: 'default' | 'custom' | 'disabled') =>
@@ -194,8 +222,7 @@ export const useAppSettingStore = create<AppSettings>()(
 			migrate: migrateAppSettings,
 			storage: createJSONStorage(() => localSettingLazyStoreStorage),
 			// Only the main webview reads or migrates application preferences.
-			skipHydration:
-				IS_DESKTOP && isFloatingWindowPathname(window.location.pathname),
+			skipHydration: shouldSkipAppSettingHydration,
 			merge: (persistedState, currentState) => ({
 				...currentState,
 				...(persistedState as Partial<AppSettings>),
@@ -203,7 +230,11 @@ export const useAppSettingStore = create<AppSettings>()(
 			// The Rust close handler seeds itself from `settings.json` during
 			// `setup()`, before the webview rehydrates — push the hydrated value
 			// across so a migration applies to this session, not just the next.
-			onRehydrateStorage: () => (state) => {
+			onRehydrateStorage: () => (state, error) => {
+				if (error) {
+					console.warn('Failed to rehydrate app settings:', error)
+				}
+				markAppSettingsHydrationSettled()
 				if (!state || !IS_DESKTOP) return
 				void import('../lib/platform-api')
 					.then(({ invoke }) =>
@@ -211,8 +242,8 @@ export const useAppSettingStore = create<AppSettings>()(
 							enabled: state.minimizeToTray,
 						})
 					)
-					.catch((error) => {
-						console.warn('Failed to sync minimizeToTray to backend:', error)
+					.catch((syncError) => {
+						console.warn('Failed to sync minimizeToTray to backend:', syncError)
 					})
 				// The native host already seeded the floating window settings from this
 				// same file. Replaying a cold-start snapshot here could undo a newer click.
@@ -220,3 +251,40 @@ export const useAppSettingStore = create<AppSettings>()(
 		}
 	)
 )
+
+export function isAppSettingHydrated(): boolean {
+	return appSettingsHydrationSettled || useAppSettingStore.persist.hasHydrated()
+}
+
+export function waitForAppSettingHydration(): Promise<void> {
+	if (isAppSettingHydrated()) {
+		return Promise.resolve()
+	}
+	return new Promise((resolve) => {
+		const done = () => {
+			unsubFinish()
+			hydrationSettledListeners.delete(done)
+			resolve()
+		}
+		const unsubFinish = useAppSettingStore.persist.onFinishHydration(done)
+		hydrationSettledListeners.add(done)
+		if (isAppSettingHydrated()) {
+			done()
+		}
+	})
+}
+
+export function useAppSettingHydrated(): boolean {
+	const [hydrated, setHydrated] = useState(isAppSettingHydrated)
+	useEffect(() => {
+		if (hydrated) return
+		let cancelled = false
+		void waitForAppSettingHydration().then(() => {
+			if (!cancelled) setHydrated(true)
+		})
+		return () => {
+			cancelled = true
+		}
+	}, [hydrated])
+	return hydrated
+}

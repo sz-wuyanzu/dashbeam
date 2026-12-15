@@ -8,15 +8,15 @@ import { Button } from '../ui/button'
 
 export function SettingSidebarUpdateAlert() {
 	const { t } = useTranslation()
-	const phase = useUpdaterStore((s) => s.phase)
 	const version = useUpdaterStore((s) => s.version)
-	const bannerVisible = useUpdaterStore((s) => s.bannerVisible)
+	const sidebarAlertVisible = useUpdaterStore((s) => s.sidebarAlertVisible)
 	const downloadUrl = useUpdaterStore((s) => s.downloadUrl)
 	const { install } = useInstallUpdate()
 
-	// Only speaks up for an update the banner is no longer showing — i.e. one
-	// the user dismissed. Otherwise this was a second prompt for the same thing.
-	if (IS_FLATPAK || phase !== 'available' || bannerVisible) {
+	// Only speaks up for an update the user dismissed while automatic checks are
+	// on. When auto-check is off, manually discovered updates stay inside the
+	// General Settings card.
+	if (IS_FLATPAK || !sidebarAlertVisible) {
 		return null
 	}
 

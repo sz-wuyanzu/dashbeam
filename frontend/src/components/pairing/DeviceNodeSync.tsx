@@ -10,7 +10,7 @@ import {
 	setDiscoverability,
 } from '@/lib/pairing-api'
 import { shouldAutoAccept } from '@/lib/auto-accept'
-import { useAppSettingStore } from '@/store/app-setting'
+import { useAppSettingHydrated, useAppSettingStore } from '@/store/app-setting'
 import type {
 	PairedInvitePayload,
 	PairedInviteResponsePayload,
@@ -36,6 +36,7 @@ export function DeviceNodeSync() {
 	useInviteNotifications()
 	useAutoAcceptQueue()
 	const { isNodeReady, refreshNodeStatus } = useNodeCapability()
+	const appSettingsHydrated = useAppSettingHydrated()
 	const setInvite = usePairedInviteStore((s) => s.setInvite)
 	const didSyncRelay = useRef(false)
 
@@ -57,7 +58,14 @@ export function DeviceNodeSync() {
 	}, [isNodeReady])
 
 	useEffect(() => {
-		if (!IS_PAIRING_CAPABLE || !isNodeReady || didSyncRelay.current) return
+		if (
+			!IS_PAIRING_CAPABLE ||
+			!isNodeReady ||
+			!appSettingsHydrated ||
+			didSyncRelay.current
+		) {
+			return
+		}
 		didSyncRelay.current = true
 		void reconfigureNodeRelay(
 			getRelayConfigArg(),
@@ -75,7 +83,7 @@ export function DeviceNodeSync() {
 		).catch((error) => {
 			console.warn('Failed to sync discoverability on startup:', error)
 		})
-	}, [isNodeReady])
+	}, [isNodeReady, appSettingsHydrated])
 
 	useEffect(() => {
 		if (!IS_PAIRING_CAPABLE) return

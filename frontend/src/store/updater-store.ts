@@ -24,6 +24,7 @@ export interface UpdaterStoreApi {
 	dismissedVersion: () => string | null
 	progressRatio: () => number | null
 	bannerVisible: () => boolean
+	sidebarAlertVisible: () => boolean
 	/** Notes carried by the update manifest; often empty. */
 	notes: () => string | null
 	/** Why the last download or install failed, until retried or dismissed. */
@@ -36,6 +37,9 @@ export interface UpdaterStoreApi {
 	) => void
 	noUpdate: () => void
 	markChecked: (at: number) => void
+	/** Whether the periodic check is switched on in settings. */
+	autoCheck: () => boolean
+	setAutoCheck: (enabled: boolean) => void
 	dismiss: () => void
 	startDownload: () => boolean
 	setContentLength: (bytes: number) => void
@@ -59,6 +63,7 @@ export function createUpdaterStore(
 	options: {
 		dismissedVersion?: string | null
 		lastCheckedAt?: number | null
+		autoCheck?: boolean
 	} = {}
 ): UpdaterStoreApi {
 	let phase: UpdaterPhase = 'idle'
@@ -70,6 +75,7 @@ export function createUpdaterStore(
 	let notes: string | null = null
 	let error: string | null = null
 	let lastCheckedAt: number | null = options.lastCheckedAt ?? null
+	let autoCheck = options.autoCheck ?? true
 
 	const clearProgress = () => {
 		downloadedBytes = 0
@@ -115,6 +121,12 @@ export function createUpdaterStore(
 		clearProgress()
 	}
 
+	const isBannerVisible = () =>
+		phase !== 'idle' &&
+		(phase !== 'available' ||
+			(autoCheck && dismissedVersion !== version) ||
+			error !== null)
+
 	return {
 		phase: () => phase,
 		version: () => version,
@@ -128,9 +140,11 @@ export function createUpdaterStore(
 		// only while that version is still merely available — once bytes are
 		// moving the banner is progress, not a nag. A failure always shows:
 		// the user asked for this update and must hear that it didn't happen.
-		bannerVisible: () =>
-			phase !== 'idle' &&
-			(phase !== 'available' || dismissedVersion !== version || error !== null),
+		// With automatic checks off, a release that is merely available is not
+		// announced outside the settings page, wherever the check found it.
+		bannerVisible: isBannerVisible,
+		sidebarAlertVisible: () =>
+			autoCheck && phase === 'available' && !isBannerVisible(),
 		notes: () => notes,
 		error: () => error,
 		lastCheckedAt: () => lastCheckedAt,
@@ -138,6 +152,10 @@ export function createUpdaterStore(
 		noUpdate,
 		markChecked: (at) => {
 			lastCheckedAt = at
+		},
+		autoCheck: () => autoCheck,
+		setAutoCheck: (enabled) => {
+			autoCheck = enabled
 		},
 		dismiss: () => {
 			dismissedVersion = version
@@ -217,9 +235,12 @@ type UpdaterState = {
 	dismissedVersion: string | null
 	progressRatio: number | null
 	bannerVisible: boolean
+	sidebarAlertVisible: boolean
 	notes: string | null
 	error: string | null
 	lastCheckedAt: number | null
+	autoCheck: boolean
+	setAutoCheck: (enabled: boolean) => void
 	whatsNew: WhatsNewTarget | null
 	updateFound: UpdaterStoreApi['updateFound']
 	noUpdate: () => void
@@ -248,9 +269,11 @@ function snapshot(core: UpdaterStoreApi) {
 		dismissedVersion: core.dismissedVersion(),
 		progressRatio: core.progressRatio(),
 		bannerVisible: core.bannerVisible(),
+		sidebarAlertVisible: core.sidebarAlertVisible(),
 		notes: core.notes(),
 		error: core.error(),
 		lastCheckedAt: core.lastCheckedAt(),
+		autoCheck: core.autoCheck(),
 	}
 }
 
@@ -282,6 +305,11 @@ export const useUpdaterStore = create<UpdaterState>((set) => {
 			if (core.lastCheckedAt() === at) return
 			core.markChecked(at)
 			writeStored(LAST_CHECKED_KEY, String(at))
+			publish()
+		},
+		setAutoCheck: (enabled) => {
+			if (core.autoCheck() === enabled) return
+			core.setAutoCheck(enabled)
 			publish()
 		},
 		dismiss: () => {

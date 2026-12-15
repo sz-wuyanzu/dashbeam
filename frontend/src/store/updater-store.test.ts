@@ -306,3 +306,97 @@ test('a re-check that is ignored keeps the existing download url', () => {
 	store.updateFound('1.4.2')
 	assert.equal(store.downloadUrl(), 'https://example.test/releases/tag/v1.4.2')
 })
+
+// --- automatic checks switched off -----------------------------------------
+// The setting only stops the periodic check. A release found by the manual
+// "Check for updates" button is still real, so it must not be thrown away; it
+// just must not be announced outside the settings page.
+
+test('with automatic checks off a found update is kept but not announced', () => {
+	const store = createUpdaterStore({ autoCheck: false })
+	store.updateFound('1.4.2')
+	assert.equal(store.phase(), 'available', 'the update itself is kept')
+	assert.equal(store.version(), '1.4.2')
+	assert.equal(store.bannerVisible(), false, 'no banner outside settings')
+	assert.equal(
+		store.sidebarAlertVisible(),
+		false,
+		'no sidebar alert outside the update card either'
+	)
+})
+
+test('sidebar alert appears only for dismissed updates while automatic checks are on', () => {
+	const store = createUpdaterStore({ autoCheck: true })
+	store.updateFound('1.4.2')
+	assert.equal(store.bannerVisible(), true)
+	assert.equal(store.sidebarAlertVisible(), false)
+
+	store.dismiss()
+	assert.equal(store.bannerVisible(), false)
+	assert.equal(store.sidebarAlertVisible(), true)
+
+	store.setAutoCheck(false)
+	assert.equal(store.sidebarAlertVisible(), false)
+
+	store.setAutoCheck(true)
+	assert.equal(store.sidebarAlertVisible(), true)
+})
+
+test('switching automatic checks off hides the banner of an available update', () => {
+	const store = createUpdaterStore()
+	store.updateFound('1.4.2')
+	assert.equal(store.bannerVisible(), true)
+	store.setAutoCheck(false)
+	assert.equal(store.bannerVisible(), false)
+	assert.equal(store.phase(), 'available', 'nothing is lost')
+})
+
+test('switching automatic checks back on shows the banner again unless it was dismissed', () => {
+	const store = createUpdaterStore()
+	store.updateFound('1.4.2')
+	store.setAutoCheck(false)
+	store.setAutoCheck(true)
+	assert.equal(store.bannerVisible(), true)
+
+	const dismissed = createUpdaterStore()
+	dismissed.updateFound('1.4.2')
+	dismissed.dismiss()
+	dismissed.setAutoCheck(false)
+	dismissed.setAutoCheck(true)
+	assert.equal(dismissed.bannerVisible(), false, 'a dismissal still counts')
+})
+
+test('with automatic checks off a download in progress is still shown', () => {
+	const store = createUpdaterStore({ autoCheck: false })
+	store.updateFound('1.4.2')
+	assert.equal(store.bannerVisible(), false)
+	assert.equal(
+		store.startDownload(),
+		true,
+		'the user can still update from settings'
+	)
+	assert.equal(
+		store.bannerVisible(),
+		true,
+		'progress the user asked for is never hidden'
+	)
+	store.downloadFinished()
+	assert.equal(
+		store.bannerVisible(),
+		true,
+		'nor is a package waiting to be installed'
+	)
+})
+
+test('with automatic checks off a failure is still shown', () => {
+	const store = createUpdaterStore({ autoCheck: false })
+	store.updateFound('1.4.2')
+	store.startDownload()
+	store.fail('disk full')
+	assert.equal(store.phase(), 'available')
+	assert.equal(
+		store.bannerVisible(),
+		true,
+		'a failure the user must hear about'
+	)
+})

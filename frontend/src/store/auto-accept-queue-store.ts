@@ -11,6 +11,7 @@ import type { PairedInvitePayload } from '@/lib/pairing-api'
 type AutoAcceptQueueState = {
 	queue: PairedInvitePayload[]
 	enqueue: (invite: PairedInvitePayload) => void
+	prepend: (invite: PairedInvitePayload) => void
 	shift: () => PairedInvitePayload | null
 }
 
@@ -30,6 +31,20 @@ export const useAutoAcceptQueueStore = create<AutoAcceptQueueState>(
 				return
 			}
 			set({ queue: next })
+		},
+		prepend: (invite) => {
+			set((state) => {
+				if (
+					state.queue.some(
+						(item) =>
+							item.remote_endpoint_id === invite.remote_endpoint_id &&
+							item.blob_ticket === invite.blob_ticket
+					)
+				) {
+					return state
+				}
+				return { queue: [invite, ...state.queue] }
+			})
 		},
 		shift: () => {
 			const { queue } = get()

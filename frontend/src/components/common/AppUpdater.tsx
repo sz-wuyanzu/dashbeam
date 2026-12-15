@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { Gift, Loader2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/i18n'
-import { useAppSettingStore } from '@/store/app-setting'
+import { useAppSettingHydrated, useAppSettingStore } from '@/store/app-setting'
 import { useUpdaterStore } from '@/store/updater-store'
 import {
 	useAnnounceInstalledUpdate,
@@ -15,9 +15,20 @@ import { WhatsNewDialog } from './WhatsNewDialog'
 
 export function AppUpdater() {
 	const { t } = useTranslation()
+	const appSettingsHydrated = useAppSettingHydrated()
 	const autoUpdate = useAppSettingStore((state) => state.autoUpdate)
-	useUpdaterSync(autoUpdate)
+	const effectiveAutoUpdate = appSettingsHydrated && autoUpdate
+	useUpdaterSync(effectiveAutoUpdate)
 	useAnnounceInstalledUpdate()
+
+	// The periodic check and the announcement follow the same switch: with it
+	// off, a release found by the manual check stays inside the settings page.
+	// Wait for persisted settings to hydrate first so a disabled `autoUpdate`
+	// never triggers a cold-start check or banner flash under the `true` default.
+	const setAutoCheck = useUpdaterStore((s) => s.setAutoCheck)
+	useEffect(() => {
+		setAutoCheck(effectiveAutoUpdate)
+	}, [effectiveAutoUpdate, setAutoCheck])
 
 	const phase = useUpdaterStore((s) => s.phase)
 	const version = useUpdaterStore((s) => s.version)

@@ -1,7 +1,7 @@
 import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PairedInvitePayload } from '@/lib/pairing-api'
-import { IS_ANDROID, IS_IOS, IS_WEB } from '@/lib/platform'
+import { IS_ANDROID, IS_DESKTOP, IS_IOS, IS_WEB } from '@/lib/platform'
 import {
 	downloadDir,
 	invoke,
@@ -22,9 +22,19 @@ import {
 	openDownloadTarget,
 	selectDownloadFolder,
 } from '@/plugins/nativeUtils'
-import { useAppSettingStore } from '@/store/app-setting'
+import {
+	useAppSettingHydrated,
+	useAppSettingStore,
+	waitForAppSettingHydration,
+} from '@/store/app-setting'
 import { useChatStore } from '@/store/chat-store'
 import { isReceiveSessionBusy } from '@/lib/receive-session'
+import {
+	resolveSavePath,
+	type SavePathResolution,
+	type SavePathSource,
+	savePathAfterDefaultChange,
+} from '@/lib/receive-folder-resolution'
 import {
 	useReceiverActionsStore,
 	type AcceptPairedInviteOptions,
@@ -138,6 +148,14 @@ export function useReceiver(): UseReceiverReturn {
 	const setDownloadsUri = useAppSettingStore((state) => state.setDownloadsUri)
 	const downloadsUriRef = useRef(downloadsUri)
 	const downloadsPathRef = useRef(downloadsPath)
+	const defaultSavePath = useAppSettingStore((state) => state.defaultSavePath)
+	const appSettingsHydrated = useAppSettingHydrated()
+	/**
+	 * Where the current `savePath` came from. A folder picked on the page
+	 * belongs to this session and must survive a change of the default folder
+	 * made in settings while the page is open.
+	 */
+	const savePathSourceRef = useRef<SavePathSource>('none')
 	const [transferMetadata, setTransferMetadata] =
 		useState<TransferMetadata | null>(null)
 	const [transferProgress, setTransferProgress] =
@@ -181,12 +199,21 @@ export function useReceiver(): UseReceiverReturn {
 	// capture this value and ignore events whose seq no longer matches — preventing
 	// ghost completions from a just-cancelled download.
 	const transferSeqRef = useRef(0)
+	// Monotonic generation for each receive attempt / reset so awaiting a prior
+	// cancel_receive or hydration cannot resurrect a cancelled attempt.
+	const receiveAttemptSeqRef = useRef(0)
+	const pendingCancelRef = useRef<Promise<void> | null>(null)
 	/**
 	 * Where the last completed receive actually wrote. Differs from `savePath`
 	 * when an auto-accepted transfer filed itself under a per-device subfolder,
 	 * so "Open" must prefer it.
 	 */
 	const completedOutputDirRef = useRef<string>('')
+
+	const updateSavePath = useCallback((nextPath: string) => {
+		savePathRef.current = nextPath
+		setSavePath(nextPath)
+	}, [])
 
 	const resolveRevealPath = async (basePath: string, names: string[]) => {
 		if (!basePath) return null
@@ -340,21 +367,51 @@ export function useReceiver(): UseReceiverReturn {
 	}, [])
 
 	useEffect(() => {
+		if (IS_DESKTOP && !appSettingsHydrated) {
+			return
+		}
+		let cancelled = false
 		const initializeSavePath = async () => {
 			try {
 				if (IS_ANDROID) {
-					setSavePath(downloadsPath)
-				} else {
-					const downloadsPath = await downloadDir()
-					setSavePath(downloadsPath)
+					updateSavePath(downloadsPath)
+					return
 				}
+				let downloads = ''
+				try {
+					downloads = await downloadDir()
+				} catch {
+					// No Downloads folder; the default from settings may still be set.
+				}
+				if (cancelled) return
+				// This runs once settings hydrate and again whenever the default
+				// folder changes in settings. A folder picked on the page is for
+				// the session it was picked in, and is kept; anything else follows
+				// the default, or Downloads.
+				const current: SavePathResolution = {
+					path: savePathRef.current,
+					source: savePathSourceRef.current,
+					isDownloads: savePathSourceRef.current === 'downloads',
+				}
+				const resolved = savePathAfterDefaultChange(
+					current,
+					defaultSavePath,
+					downloads
+				)
+				savePathSourceRef.current = resolved.source
+				updateSavePath(resolved.path)
 			} catch (error) {
+				if (cancelled) return
 				console.error('Failed to get downloads directory:', error)
-				setSavePath('')
+				savePathSourceRef.current = 'none'
+				updateSavePath('')
 			}
 		}
-		initializeSavePath()
-	}, [downloadsPath])
+		void initializeSavePath()
+		return () => {
+			cancelled = true
+		}
+	}, [downloadsPath, defaultSavePath, appSettingsHydrated, updateSavePath])
 
 	useEffect(() => {
 		let disposed = false
@@ -422,7 +479,7 @@ export function useReceiver(): UseReceiverReturn {
 						typeof payload === 'object' ? payload?.reason : undefined
 					if (!fallbackPath) return
 					androidOpenUriRef.current = ''
-					setSavePath(fallbackPath)
+					updateSavePath(fallbackPath)
 					setTransferMetadata((prev) =>
 						prev ? { ...prev, downloadPath: fallbackPath } : prev
 					)
@@ -457,7 +514,7 @@ export function useReceiver(): UseReceiverReturn {
 						: []
 					androidMediaStorePathRef.current = path
 					if (!path) return
-					setSavePath(path)
+					updateSavePath(path)
 					setTransferMetadata((prev) =>
 						prev ? { ...prev, downloadPath: path } : prev
 					)
@@ -561,7 +618,7 @@ export function useReceiver(): UseReceiverReturn {
 					duration,
 					startTime: transferStartTimeRef.current || endTime,
 					endTime,
-					downloadPath: savePathRef.current,
+					downloadPath: completion?.outputDir || savePathRef.current,
 					itemCount: itemCount > 1 ? itemCount : undefined,
 					pathType,
 				}
@@ -595,7 +652,7 @@ export function useReceiver(): UseReceiverReturn {
 				unlisten()
 			})
 		}
-	}, [t, showAlert])
+	}, [t, showAlert, updateSavePath])
 
 	const handleTicketChange = useCallback((newTicket: string) => {
 		const fromLink = ticketFromReceiveLink(newTicket)
@@ -634,7 +691,16 @@ export function useReceiver(): UseReceiverReturn {
 			}
 
 			if (selected) {
-				setSavePath(selected)
+				if (IS_DESKTOP) {
+					await invoke<string>('validate_receive_dir', {
+						outputPath: selected,
+						subFolder: null,
+					})
+				}
+				updateSavePath(selected)
+				// Chosen on the page, for this session: a later change of the
+				// default folder in settings must not replace it.
+				savePathSourceRef.current = 'picked'
 			}
 		} catch (error) {
 			console.error('Failed to open folder dialog:', error)
@@ -644,7 +710,36 @@ export function useReceiver(): UseReceiverReturn {
 				'error'
 			)
 		}
-	}, [isReceiving, setDownloadsPath, setDownloadsUri, showAlert, t])
+	}, [
+		isReceiving,
+		setDownloadsPath,
+		setDownloadsUri,
+		showAlert,
+		t,
+		updateSavePath,
+	])
+
+	const resolveDesktopOutputPath = useCallback(async (): Promise<string> => {
+		if (IS_WEB || IS_ANDROID) {
+			return savePathRef.current.trim()
+		}
+		await waitForAppSettingHydration()
+		const picked =
+			savePathSourceRef.current === 'picked' ? savePathRef.current : ''
+		const defaultFolder = useAppSettingStore.getState().defaultSavePath
+		let downloads = ''
+		if (!picked.trim() && !defaultFolder.trim()) {
+			try {
+				downloads = await downloadDir()
+			} catch {
+				// No Downloads folder; backend will surface an error if empty.
+			}
+		}
+		const resolved = resolveSavePath(picked, defaultFolder, downloads)
+		savePathSourceRef.current = resolved.source
+		updateSavePath(resolved.path)
+		return resolved.path
+	}, [updateSavePath])
 
 	interface ReceiveChatSync {
 		peerEndpointId: string
@@ -666,6 +761,8 @@ export function useReceiver(): UseReceiverReturn {
 		) => {
 			if (!ticketValue.trim()) return
 
+			const attemptSeq = ++receiveAttemptSeqRef.current
+
 			try {
 				if (transferItemCountRef.current == null) {
 					transferItemCountRef.current =
@@ -673,7 +770,6 @@ export function useReceiver(): UseReceiverReturn {
 				}
 				isChatAttachmentRef.current = Boolean(chatSync)
 				previewRequestSeqRef.current += 1
-				transferSeqRef.current += 1
 				setIsReceiving(true)
 				setIsTransporting(false)
 				setIsCompleted(false)
@@ -693,12 +789,20 @@ export function useReceiver(): UseReceiverReturn {
 					? downloadsUriRef.current.trim()
 					: ''
 
-				let outputPath = savePathRef.current.trim()
-				if (!outputPath && !IS_WEB && !IS_ANDROID) {
-					outputPath = await downloadDir()
-					setSavePath(outputPath)
-					savePathRef.current = outputPath
+				// Wait for any in-flight cancel_receive cleanup while transferSeqRef
+				// remains 0 so trailing events from the cancelled transfer stay ignored.
+				if (pendingCancelRef.current) {
+					await pendingCancelRef.current
+					if (receiveAttemptSeqRef.current !== attemptSeq) return
 				}
+
+				let outputPath = savePathRef.current.trim()
+				if (!IS_WEB && !IS_ANDROID) {
+					outputPath = await resolveDesktopOutputPath()
+					if (receiveAttemptSeqRef.current !== attemptSeq) return
+				}
+
+				transferSeqRef.current += 1
 
 				await invoke<string>('receive_file', {
 					ticket: ticketValue.trim(),
@@ -716,6 +820,8 @@ export function useReceiver(): UseReceiverReturn {
 					proxy: getProxyConfigArg(),
 				})
 			} catch (error) {
+				if (receiveAttemptSeqRef.current !== attemptSeq) return
+
 				// A receive that never finished never exports, so nothing is
 				// coming to clear the pending flag.
 				setIsExportPending(false)
@@ -741,7 +847,7 @@ export function useReceiver(): UseReceiverReturn {
 				showAlert(t('common:errors.receiveFailed'), message, 'error')
 			}
 		},
-		[previewMetadata, showAlert, t]
+		[previewMetadata, resolveDesktopOutputPath, showAlert, t]
 	)
 
 	const handleReceive = async () => {
@@ -826,6 +932,9 @@ export function useReceiver(): UseReceiverReturn {
 	const registerBrowseSaveFolder = useReceiverActionsStore(
 		(state) => state.registerBrowseSaveFolder
 	)
+	const registerResolveOutputPath = useReceiverActionsStore(
+		(state) => state.registerResolveOutputPath
+	)
 	const setReceiverSavePath = useReceiverActionsStore(
 		(state) => state.setReceiverSavePath
 	)
@@ -844,6 +953,11 @@ export function useReceiver(): UseReceiverReturn {
 	}, [handleBrowseFolder, registerBrowseSaveFolder])
 
 	useEffect(() => {
+		registerResolveOutputPath(resolveDesktopOutputPath)
+		return () => registerResolveOutputPath(null)
+	}, [resolveDesktopOutputPath, registerResolveOutputPath])
+
+	useEffect(() => {
 		setReceiverSavePath(savePath)
 	}, [savePath, setReceiverSavePath])
 
@@ -854,10 +968,19 @@ export function useReceiver(): UseReceiverReturn {
 	const resetForNewTransfer = async () => {
 		// Zero the seq first so in-flight events from the cancelled transfer are ignored.
 		transferSeqRef.current = 0
+		receiveAttemptSeqRef.current += 1
 		previewRequestSeqRef.current += 1
 
-		// Tell the backend to cancel the active download (idempotent if none active).
-		invoke('cancel_receive').catch(() => {})
+		// Tell the backend to cancel the active download (idempotent if none active)
+		// and track completion so a back-to-back receive waits for the slot to free.
+		const cancelPromise: Promise<void> = invoke<void>('cancel_receive')
+			.catch(() => {})
+			.finally(() => {
+				if (pendingCancelRef.current === cancelPromise) {
+					pendingCancelRef.current = null
+				}
+			})
+		pendingCancelRef.current = cancelPromise
 
 		setIsReceiving(false)
 		setIsTransporting(false)

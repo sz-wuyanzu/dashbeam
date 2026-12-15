@@ -1,7 +1,11 @@
 import { useEffect, useRef } from 'react'
-import { IS_PAIRING_CAPABLE } from '@/lib/platform'
+import { toastManager } from '@/components/ui/toast'
+import { useTranslation } from '@/i18n'
+import { IS_DESKTOP, IS_PAIRING_CAPABLE } from '@/lib/platform'
+import { invoke } from '@/lib/platform-api'
 import { respondPairedInvite } from '@/lib/pairing-api'
 import { shouldAutoAccept, subFolderFor } from '@/lib/auto-accept'
+import { waitForAppSettingHydration } from '@/store/app-setting'
 import { useAutoAcceptQueueStore } from '@/store/auto-accept-queue-store'
 import { usePairingDataStore } from '@/store/pairing-data-store'
 import { useReceiverActionsStore } from '@/store/receiver-actions-store'
@@ -19,6 +23,9 @@ import { useReceiverActionsStore } from '@/store/receiver-actions-store'
  * one that counts.
  */
 export function useAutoAcceptQueue(): void {
+	const { t } = useTranslation()
+	const tRef = useRef(t)
+	tRef.current = t
 	const queued = useAutoAcceptQueueStore((s) => s.queue.length)
 	const isBusy = useReceiverActionsStore((s) => s.isBusy)
 	const acceptPairedInvite = useReceiverActionsStore(
@@ -64,6 +71,49 @@ export function useAutoAcceptQueue(): void {
 						invite.sender_name
 					)
 
+					if (IS_DESKTOP) {
+						await waitForAppSettingHydration()
+						const resolveOutputPath =
+							useReceiverActionsStore.getState().resolveOutputPath
+						const outputPath = resolveOutputPath
+							? await resolveOutputPath()
+							: useReceiverActionsStore.getState().savePath
+						try {
+							await invoke<string>('validate_receive_dir', {
+								outputPath,
+								subFolder: subFolder ?? null,
+							})
+						} catch (error) {
+							console.error('Auto-accept destination validation failed:', error)
+							void respondPairedInvite(invite.remote_endpoint_id, false).catch(
+								() => {}
+							)
+							toastManager.add({
+								title: tRef.current('common:errors.receiveFailed'),
+								description: String(error),
+								type: 'error',
+							})
+							continue
+						}
+
+						const latestActions = useReceiverActionsStore.getState()
+						if (latestActions.isBusy || !latestActions.acceptPairedInvite) {
+							useAutoAcceptQueueStore.getState().prepend(invite)
+							break
+						}
+						const latestDevices = usePairingDataStore.getState().devices
+						if (!shouldAutoAccept(latestDevices, invite.remote_endpoint_id)) {
+							continue
+						}
+					}
+
+					const latestAccept =
+						useReceiverActionsStore.getState().acceptPairedInvite
+					if (!latestAccept) {
+						useAutoAcceptQueueStore.getState().prepend(invite)
+						break
+					}
+
 					void respondPairedInvite(invite.remote_endpoint_id, true).catch(
 						() => {
 							// Best-effort notify; the transfer proceeds regardless.
@@ -73,7 +123,7 @@ export function useAutoAcceptQueue(): void {
 					try {
 						// Resolves when the transfer finishes, so the next pass
 						// runs against a settled receiver.
-						await accept(invite, { subFolder })
+						await latestAccept(invite, { subFolder })
 					} catch (error) {
 						// Caught per invite, not around the loop: one failure
 						// must not strand everything queued behind it.
