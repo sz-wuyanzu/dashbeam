@@ -61,6 +61,44 @@ pub fn parse_proxy_url(raw: &str) -> Result<url::Url, String> {
     }
 }
 
+/// Strip any embedded `username:password@` credentials from a proxy URL before
+/// logging, returning diagnostics, or exporting a debug bundle.
+pub fn redact_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        if parsed.has_authority() {
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let _ = parsed.set_username("redacted");
+                let _ = parsed.set_password(None);
+                return parsed.to_string();
+            }
+            return trimmed.to_string();
+        }
+    }
+    // Fallback for malformed URLs that still embed credentials like `user:pass@host:7890`.
+    if let Some((prefix, rest)) = trimmed.split_once("://") {
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(authority_end);
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            return format!("{prefix}://redacted@{host}{tail}");
+        }
+    } else if let Some((_, host)) = trimmed.rsplit_once('@') {
+        return format!("redacted@{host}");
+    }
+    trimmed.to_string()
+}
+
+pub fn format_proxy_mode_redacted(mode: &ProxyModeOption) -> String {
+    match mode {
+        ProxyModeOption::System => "System".to_string(),
+        ProxyModeOption::Direct => "Direct".to_string(),
+        ProxyModeOption::Custom(url) => format!("Custom({})", redact_proxy_url(url.as_str())),
+    }
+}
+
 pub fn build_proxy_mode(arg: Option<ProxyConfigArg>) -> Result<ProxyModeOption, String> {
     match arg {
         None => Ok(ProxyModeOption::System),
@@ -415,13 +453,19 @@ pub async fn diagnose_network(
     let system_info = detect_system_proxy();
     let (effective_proxy_url, proxy_source, socks_only_proxy) = match &proxy_mode {
         ProxyModeOption::System => (
-            system_info.http_proxy_url.clone(),
+            system_info
+                .http_proxy_url
+                .as_deref()
+                .map(redact_proxy_url),
             system_info.source.clone(),
-            system_info.socks_only_proxy.clone(),
+            system_info
+                .socks_only_proxy
+                .as_deref()
+                .map(redact_proxy_url),
         ),
         ProxyModeOption::Direct => (None, Some("direct".to_string()), None),
         ProxyModeOption::Custom(url) => (
-            Some(url.to_string()),
+            Some(redact_proxy_url(url.as_str())),
             Some("custom".to_string()),
             None,
         ),
@@ -596,5 +640,40 @@ mod tests {
             info2.socks_only_proxy.as_deref(),
             Some("socks5://127.0.0.1:1080")
         );
+    }
+
+    #[test]
+    fn redacts_proxy_credentials_without_altering_plain_urls() {
+        assert_eq!(
+            redact_proxy_url("http://alice:supersecret@proxy.example.com:7890"),
+            "http://redacted@proxy.example.com:7890/"
+        );
+        assert_eq!(
+            redact_proxy_url("http://alice@proxy.example.com:7890"),
+            "http://redacted@proxy.example.com:7890/"
+        );
+        assert_eq!(
+            redact_proxy_url("http://:supersecret@proxy.example.com:7890"),
+            "http://redacted@proxy.example.com:7890/"
+        );
+        assert_eq!(
+            redact_proxy_url("socks5://user:pass@127.0.0.1:1080"),
+            "socks5://redacted@127.0.0.1:1080"
+        );
+        assert_eq!(
+            redact_proxy_url("http://127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            redact_proxy_url("user:pass@not a url/path"),
+            "redacted@not a url/path"
+        );
+        let custom = ProxyModeOption::Custom(
+            url::Url::parse("http://alice:supersecret@127.0.0.1:7890").unwrap(),
+        );
+        let formatted = format_proxy_mode_redacted(&custom);
+        assert!(!formatted.contains("supersecret"));
+        assert!(!formatted.contains("alice"));
+        assert!(formatted.contains("redacted@127.0.0.1:7890"));
     }
 }

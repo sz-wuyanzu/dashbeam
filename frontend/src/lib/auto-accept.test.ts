@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import {
 	AUTO_ACCEPT_QUEUE_LIMIT,
 	enqueueInvite,
+	isKnownPairedEndpoint,
 	shouldAutoAccept,
 	subFolderFor,
 } from './auto-accept.js'
@@ -21,6 +22,35 @@ const invite = (blob_ticket: string) => ({
 	total_size: 10,
 	sender_name: 'Studio Mac',
 	remote_endpoint_id: 'AAAA',
+})
+
+describe('isKnownPairedEndpoint', () => {
+	it('matches an actively paired device regardless of id case or whitespace', () => {
+		assert.equal(isKnownPairedEndpoint([device()], 'aaaa'), true)
+		assert.equal(isKnownPairedEndpoint([device()], ' AAAA '), true)
+	})
+
+	it('excludes remotely unpaired and stale-identity devices', () => {
+		assert.equal(
+			isKnownPairedEndpoint(
+				[device({ pairing_status: 'unpaired-remotely' })],
+				'aaaa'
+			),
+			false
+		)
+		assert.equal(
+			isKnownPairedEndpoint(
+				[device({ pairing_status: 'stale-local-identity' })],
+				'aaaa'
+			),
+			false
+		)
+	})
+
+	it('returns false for unknown or blank endpoints', () => {
+		assert.equal(isKnownPairedEndpoint([device()], 'bbbb'), false)
+		assert.equal(isKnownPairedEndpoint([device()], '   '), false)
+	})
 })
 
 describe('shouldAutoAccept', () => {

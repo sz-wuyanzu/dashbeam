@@ -47,7 +47,9 @@ pub use discovery::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use discovery::{verify_discovery, verify_discovery_with_proxy};
-pub use proxy::{build_proxy_mode, parse_proxy_url, ProxyConfigArg};
+pub use proxy::{
+    build_proxy_mode, format_proxy_mode_redacted, parse_proxy_url, redact_proxy_url, ProxyConfigArg,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use proxy::{
     apply_proxy_to_builder, detect_system_proxy, diagnose_network, NetworkDiagnosticsResponse,

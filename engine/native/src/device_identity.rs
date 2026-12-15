@@ -112,6 +112,12 @@ impl PairedDeviceStore {
             if device.relay_url.is_some() {
                 existing.relay_url = device.relay_url;
             }
+            // Refreshing an already-active pairing preserves user trust, whereas
+            // reactivating a remotely-unpaired or rotated peer must start untrusted
+            // (matching forget + re-pair).
+            if existing.pairing_status != PairingStatus::Active {
+                existing.trusted = device.trusted;
+            }
             existing.pairing_status = PairingStatus::Active;
             let saved = existing.clone();
             self.write_file(&file)?;
@@ -194,6 +200,7 @@ impl PairedDeviceStore {
             .find(|d| d.endpoint_id.to_lowercase() == id)
         {
             existing.pairing_status = PairingStatus::UnpairedRemotely;
+            existing.trusted = false;
             Some(existing.clone())
         } else {
             None
@@ -211,6 +218,10 @@ impl PairedDeviceStore {
         for device in &mut file.devices {
             if device.pairing_status == PairingStatus::Active {
                 device.pairing_status = PairingStatus::StaleLocalIdentity;
+                device.trusted = false;
+                updated += 1;
+            } else if device.trusted {
+                device.trusted = false;
                 updated += 1;
             }
         }
@@ -523,5 +534,56 @@ mod trust_flag_tests {
         let mut d = device("aaaa");
         d.trusted = true;
         assert!(PairedDeviceInfo::from_device(d, true).trusted);
+    }
+
+    #[test]
+    fn mark_unpaired_remotely_revokes_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PairedDeviceStore::new(dir.path());
+        store.remember(device("aaaa")).unwrap();
+        store.trust_paired_device("aaaa", true).unwrap();
+
+        let updated = store.mark_unpaired_remotely("aaaa").unwrap().unwrap();
+        assert_eq!(updated.pairing_status, PairingStatus::UnpairedRemotely);
+        assert!(!updated.trusted);
+
+        // Re-pairing the peer after a remote unpair must start untrusted.
+        let repaired = store.remember(device("aaaa")).unwrap();
+        assert_eq!(repaired.pairing_status, PairingStatus::Active);
+        assert!(!repaired.trusted);
+    }
+
+    #[test]
+    fn mark_stale_after_local_identity_rotation_revokes_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PairedDeviceStore::new(dir.path());
+        store.remember(device("aaaa")).unwrap();
+        store.trust_paired_device("aaaa", true).unwrap();
+
+        let count = store.mark_stale_after_local_identity_rotation().unwrap();
+        assert_eq!(count, 1);
+        let stale = store.get("aaaa").unwrap().unwrap();
+        assert_eq!(stale.pairing_status, PairingStatus::StaleLocalIdentity);
+        assert!(!stale.trusted);
+
+        // Re-pairing after rotation also starts untrusted.
+        let repaired = store.remember(device("aaaa")).unwrap();
+        assert_eq!(repaired.pairing_status, PairingStatus::Active);
+        assert!(!repaired.trusted);
+    }
+
+    #[test]
+    fn remember_resets_trust_when_reactivating_inactive_row() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("paired-devices.json"),
+            r#"{"devices":[{"endpoint_id":"aaaa","display_name":"Old","device_type":"laptop","os":"linux","paired_at":1,"last_seen_at":2,"pairing_status":"unpaired_remotely","trusted":true}]}"#,
+        )
+        .unwrap();
+
+        let store = PairedDeviceStore::new(dir.path());
+        let repaired = store.remember(device("aaaa")).unwrap();
+        assert_eq!(repaired.pairing_status, PairingStatus::Active);
+        assert!(!repaired.trusted);
     }
 }

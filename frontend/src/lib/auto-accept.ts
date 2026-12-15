@@ -25,6 +25,23 @@ function findDevice<T extends { endpoint_id: string }>(
 }
 
 /**
+ * True when `endpointId` has an active paired-device record — routes an invite
+ * or pair request to the paired flow rather than the Nearby fingerprint one.
+ *
+ * Devices marked `unpaired-remotely` or `stale-local-identity` are excluded so
+ * they are treated as unpaired until re-paired.
+ */
+export function isKnownPairedEndpoint(
+	devices: (Pick<PairedDevice, 'endpoint_id'> &
+		Partial<Pick<PairedDevice, 'pairing_status'>>)[],
+	endpointId: string
+): boolean {
+	const device = findDevice(devices, endpointId)
+	if (!device) return false
+	return (device.pairing_status ?? 'active') === 'active'
+}
+
+/**
  * True when an invite from `endpointId` should skip the accept dialog.
  *
  * The status check is not redundant with the trust check: a device whose local
