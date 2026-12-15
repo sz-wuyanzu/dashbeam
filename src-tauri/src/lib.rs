@@ -203,7 +203,11 @@ pub fn run() {
             send_items,
             stop_sharing,
             receive_file,
+            #[cfg(not(target_os = "android"))]
+            validate_receive_dir,
             cancel_receive,
+            #[cfg(desktop)]
+            relaunch_app,
             list_transfer_history,
             delete_transfer_record,
             transfer_open_target,

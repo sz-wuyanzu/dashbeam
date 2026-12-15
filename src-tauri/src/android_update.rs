@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Release page for a version, which is where the APKs are attached.
-const RELEASE_TAG_URL: &str = "https://github.com/tonyantony300/dashbeam/releases/tag/v";
+const RELEASE_TAG_URL: &str = "https://github.com/sz-wuyanzu/dashbeam/releases/tag/v";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(update.notes, "fixes");
         assert_eq!(
             update.url,
-            "https://github.com/tonyantony300/dashbeam/releases/tag/v0.8.0"
+            "https://github.com/sz-wuyanzu/dashbeam/releases/tag/v0.8.0"
         );
     }
 

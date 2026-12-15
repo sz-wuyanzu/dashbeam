@@ -13,7 +13,11 @@ pub struct AppState {
     pub is_share_starting: bool,
     pub is_transporting: bool,
     pub launch_intent: Option<String>,
+    pub receive_seq: u64,
+    pub current_receive_id: Option<u64>,
     pub current_receive_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Signals when the currently active `receive_file` call has finished unwinding.
+    pub current_receive_done: Option<tokio::sync::watch::Receiver<bool>>,
     /// Hash of the receive in flight, so history cannot delete the partial
     /// store out from under an active download.
     pub current_receive_hash: Option<String>,
@@ -31,7 +35,10 @@ impl Default for AppState {
             is_share_starting: false,
             is_transporting: false,
             launch_intent: None,
+            receive_seq: 0,
+            current_receive_id: None,
             current_receive_cancel: None,
+            current_receive_done: None,
             current_receive_hash: None,
             last_cancelled_recv: None,
         }

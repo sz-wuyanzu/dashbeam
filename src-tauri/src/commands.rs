@@ -7,14 +7,15 @@ use crate::state::{AppStateMutex, ShareHandle};
 use engine::{
     build_discovery_mode, build_proxy_mode, detect_system_proxy,
     diagnose_network as engine_diagnose_network, download, fetch_metadata,
-    get_relay_status_with_proxy as engine_get_relay_status_with_proxy,
-    resolve_relay_mode_with_fallback_and_proxy, start_share_items,
+    format_proxy_mode_redacted, get_relay_status_with_proxy as engine_get_relay_status_with_proxy,
+    redact_proxy_url, resolve_relay_mode_with_fallback_and_proxy, start_share_items,
     verify_discovery_with_proxy as engine_verify_discovery_with_proxy,
     verify_relays_with_proxy as engine_verify_relays_with_proxy, AddrInfoOptions, AppHandle,
-    DeviceInfo, Discoverability, EventEmitter, FileMetadata, FilePreviewItem, NearbyDevice,
-    NetworkDiagnosticsResponse, NodeService, PairedDevice, PairedDeviceInfo, ProxyConfigArg,
-    ProxyModeOption, ReceiveOptions, SendOptions, StagedStores, TransferDirection,
-    TransferHistoryStore, TransferPathType, TransferPeer, TransferRecord, TransferStatus,
+    DeviceInfo, Discoverability, DiscoveryModeOption, EventEmitter, FileMetadata, FilePreviewItem,
+    NearbyDevice, NetworkDiagnosticsResponse, NodeService, PairedDevice, PairedDeviceInfo,
+    ProxyConfigArg, ProxyModeOption, ReceiveOptions, RelayModeOption, SendOptions, StagedStores,
+    TransferDirection, TransferHistoryStore, TransferPathType, TransferPeer, TransferRecord,
+    TransferStatus,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -457,11 +458,6 @@ pub async fn stop_sharing(state: State<'_, AppStateMutex>) -> Result<(), String>
         let _ = std::fs::remove_dir_all(&share._path);
     }
 
-    #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
-    if let Some(node) = app_state.node.as_ref() {
-        node.stop_pairing_host().await;
-    }
-
     Ok(())
 }
 
@@ -623,18 +619,26 @@ pub async fn receive_file(
         let _ = app_handle.emit("relay-fell-back", payload);
     }
 
-    // Create a cancel channel and store the sender so cancel_receive can fire it.
+    // Create a cancel channel and generation-checked slot guard so `cancel_receive`
+    // can wait for unwinding and a late cleanup never clears a newer receive.
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
-    {
+    let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+    let receive_id = {
         let mut app_state = state.lock().await;
-        if app_state.current_receive_cancel.is_some() {
+        if app_state.current_receive_id.is_some() {
             return Err(
                 "Already receiving a file. Wait for the current download to finish.".to_string(),
             );
         }
+        app_state.receive_seq = app_state.receive_seq.wrapping_add(1).max(1);
+        let id = app_state.receive_seq;
+        app_state.current_receive_id = Some(id);
         app_state.current_receive_cancel = Some(cancel_tx);
+        app_state.current_receive_done = Some(done_rx);
         app_state.current_receive_hash = incoming_hash.clone();
-    }
+        id
+    };
+    let receive_guard = ReceiveSlotGuard::new(state.inner().clone(), receive_id, done_tx);
 
     if let Some(sync) = chat_sync.as_ref() {
         sync_received_chat_attachment(
@@ -654,17 +658,14 @@ pub async fn receive_file(
     let result = download(ticket, options, boxed_handle, cancel_rx).await;
 
     // Update state based on outcome.
-    {
+    if result.is_err() {
         let mut app_state = state.lock().await;
-        app_state.current_receive_cancel = None;
-        app_state.current_receive_hash = None;
         // Success deletes the store automatically (armed guard). A cancel or
         // a network error keeps the partial for same-session retry, so record
         // it for the next receive to decide whether to delete it.
-        if result.is_err() {
-            app_state.last_cancelled_recv = incoming_hash.map(|hash| (hash, output_dir.clone()));
-        }
+        app_state.last_cancelled_recv = incoming_hash.map(|hash| (hash, output_dir.clone()));
     }
+    receive_guard.finish().await;
     if result.is_ok() {
         if let Some(store) = store_path.as_deref() {
             let _ = staged.forget(store);
@@ -1101,15 +1102,119 @@ fn ensure_dir_writable(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Cancel the currently active receive, if any.
+/// Generation-checked guard for the active receive slot in `AppState`.
+/// Clears only its own `receive_id` and signals `done_tx` on both normal
+/// completion (`finish().await`) and unexpected unwind (`Drop`).
+struct ReceiveSlotGuard {
+    state: AppStateMutex,
+    receive_id: u64,
+    done_tx: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+impl ReceiveSlotGuard {
+    fn new(
+        state: AppStateMutex,
+        receive_id: u64,
+        done_tx: tokio::sync::watch::Sender<bool>,
+    ) -> Self {
+        Self {
+            state,
+            receive_id,
+            done_tx: Some(done_tx),
+        }
+    }
+
+    fn clear_slot_if_current(app_state: &mut crate::state::AppState, receive_id: u64) {
+        if app_state.current_receive_id == Some(receive_id) {
+            app_state.current_receive_id = None;
+            app_state.current_receive_cancel = None;
+            app_state.current_receive_done = None;
+            app_state.current_receive_hash = None;
+        }
+    }
+
+    async fn finish(mut self) {
+        {
+            let mut app_state = self.state.lock().await;
+            Self::clear_slot_if_current(&mut app_state, self.receive_id);
+        }
+        if let Some(tx) = self.done_tx.take() {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+impl Drop for ReceiveSlotGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.done_tx.take() {
+            let state = self.state.clone();
+            let receive_id = self.receive_id;
+            let cleared_sync = match state.try_lock() {
+                Ok(mut app_state) => {
+                    Self::clear_slot_if_current(&mut app_state, receive_id);
+                    true
+                }
+                Err(_) => false,
+            };
+            if cleared_sync {
+                let _ = tx.send(true);
+            } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let mut app_state = state.lock().await;
+                    Self::clear_slot_if_current(&mut app_state, receive_id);
+                    let _ = tx.send(true);
+                });
+            } else {
+                let _ = tx.send(true);
+            }
+        }
+    }
+}
+
+/// Pre-validate that a desktop receive destination (and optional per-sender
+/// subfolder) can be created and written to before accepting an invite.
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub async fn validate_receive_dir(
+    app_handle: tauri::AppHandle,
+    output_path: String,
+    sub_folder: Option<String>,
+) -> Result<String, String> {
+    let sanitized_sub_folder = sub_folder
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| engine::sanitize_folder_name(name, "Device"));
+    let dir =
+        resolve_receive_output_dir(&app_handle, output_path, sanitized_sub_folder.as_deref())?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+/// Restart the desktop app cleanly through Tauri's built-in `request_restart`,
+/// triggering `RunEvent::Exit` shutdown hooks without `tauri-plugin-process`.
+#[cfg(desktop)]
+#[tauri::command]
+pub fn relaunch_app(app_handle: tauri::AppHandle) {
+    app_handle.request_restart();
+}
+
+/// Cancel the currently active receive, if any, and wait briefly for its
+/// cleanup to finish so an immediate next receive does not collide with it.
 /// Partial data is preserved on disk so the transfer can be resumed.
 #[tauri::command]
 pub async fn cancel_receive(state: State<'_, AppStateMutex>) -> Result<(), String> {
-    let mut app_state = state.lock().await;
-    if let Some(tx) = app_state.current_receive_cancel.take() {
-        // Sending () signals the download future to stop. If the receiver is
-        // already gone (download finished first) this is a harmless no-op.
-        let _ = tx.send(());
+    let mut done_rx = {
+        let mut app_state = state.lock().await;
+        if let Some(tx) = app_state.current_receive_cancel.take() {
+            // Sending () signals the download future to stop. If the receiver is
+            // already gone (download finished first) this is a harmless no-op.
+            let _ = tx.send(());
+        }
+        app_state.current_receive_done.clone()
+    };
+    if let Some(rx) = done_rx.as_mut() {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), rx.wait_for(|&done| done))
+            .await;
     }
     Ok(())
 }
@@ -1329,10 +1434,18 @@ pub async fn export_debug_bundle(
     let proxy_mode = build_proxy_mode(proxy).unwrap_or_default();
     let sys_proxy = detect_system_proxy();
     out.push_str(&format!(
-        "Proxy config: {:?} (system_http={}, system_socks={})\n",
-        proxy_mode,
-        sys_proxy.http_proxy_url.as_deref().unwrap_or("-"),
-        sys_proxy.socks_only_proxy.as_deref().unwrap_or("-"),
+        "Proxy config: {} (system_http={}, system_socks={})\n",
+        format_proxy_mode_redacted(&proxy_mode),
+        sys_proxy
+            .http_proxy_url
+            .as_deref()
+            .map(redact_proxy_url)
+            .unwrap_or_else(|| "-".to_string()),
+        sys_proxy
+            .socks_only_proxy
+            .as_deref()
+            .map(redact_proxy_url)
+            .unwrap_or_else(|| "-".to_string()),
     ));
 
     match engine_get_relay_status_with_proxy(relay, proxy_mode).await {
@@ -1677,6 +1790,176 @@ fn load_persisted_proxy(app_handle: &tauri::AppHandle) -> ProxyModeOption {
         .unwrap_or(ProxyModeOption::System)
 }
 
+/// Reads `relayMode`, `relayUrls`, `relayAuthToken`, and `relayFallback` out of
+/// `settings.json` so `init_node_service` respects custom/disabled relays before
+/// ever opening a connection to the public relay pool.
+#[cfg(any(desktop, target_os = "android", target_os = "ios", test))]
+fn parse_persisted_relay(raw: &str) -> Option<RelayConfigArg> {
+    let file: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let envelope: serde_json::Value =
+        serde_json::from_str(file.get("app_settings")?.as_str()?).ok()?;
+    let state = envelope.get("state")?;
+    let mode = state
+        .get("relayMode")?
+        .as_str()?
+        .trim()
+        .to_ascii_lowercase();
+    let fallback = state
+        .get("relayFallback")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    match mode.as_str() {
+        "default" | "disabled" => Some(RelayConfigArg {
+            mode,
+            urls: Vec::new(),
+            auth_token: None,
+            fallback,
+        }),
+        "custom" => {
+            let urls: Vec<String> = state
+                .get("relayUrls")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let auth_token = state
+                .get("relayAuthToken")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            Some(RelayConfigArg {
+                mode,
+                urls,
+                auth_token,
+                fallback,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn load_persisted_relay(app_handle: &tauri::AppHandle) -> Option<RelayConfigArg> {
+    let data_dir = app_handle.path().app_data_dir().ok()?;
+    let raw = std::fs::read_to_string(data_dir.join("settings.json")).ok()?;
+    parse_persisted_relay(&raw)
+}
+
+/// Resolves the relay mode for cold-start `init_node_service`:
+/// - `disabled` and `default` apply directly without touching the network.
+/// - `custom` + `strict` binds directly to the custom relay (never falls back to
+///   public relays and never blocks startup or bricks `NodeService` if the custom
+///   relay is transiently offline).
+/// - `custom` + `public` probes the custom relay and falls back to public when
+///   unreachable.
+#[cfg(any(desktop, target_os = "android", target_os = "ios", test))]
+async fn resolve_startup_relay_mode(
+    persisted: Option<RelayConfigArg>,
+    proxy_mode: &ProxyModeOption,
+) -> RelayModeOption {
+    let Some(arg) = persisted else {
+        return RelayModeOption::Default;
+    };
+
+    match arg.mode.as_str() {
+        "disabled" => RelayModeOption::Disabled,
+        "default" => RelayModeOption::Default,
+        "custom" => {
+            if arg.urls.is_empty() {
+                return RelayModeOption::Default;
+            }
+            let fallback = relay_fallback_policy(&arg).unwrap_or(RelayFallbackPolicy::Strict);
+            match fallback {
+                RelayFallbackPolicy::Public => {
+                    match resolve_relay_mode_with_fallback_and_proxy(Some(arg), proxy_mode.clone())
+                        .await
+                    {
+                        Ok((mode, _)) => mode,
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                "persisted custom relay (public fallback) invalid at startup; using default"
+                            );
+                            RelayModeOption::Default
+                        }
+                    }
+                }
+                RelayFallbackPolicy::Strict => match build_relay_mode(Some(arg)) {
+                    Ok(mode) => mode,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "persisted strict custom relay invalid at startup; disabling relay instead of using public"
+                        );
+                        RelayModeOption::Disabled
+                    }
+                },
+            }
+        }
+        _ => RelayModeOption::Default,
+    }
+}
+
+/// Reads `discoveryMode`, `pkarrRelayUrl`, and `dnsOrigin` out of `settings.json`
+/// so `init_node_service` respects custom discovery before binding the node.
+#[cfg(any(desktop, target_os = "android", target_os = "ios", test))]
+fn parse_persisted_discovery(raw: &str) -> Option<DiscoveryConfigArg> {
+    let file: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let envelope: serde_json::Value =
+        serde_json::from_str(file.get("app_settings")?.as_str()?).ok()?;
+    let state = envelope.get("state")?;
+    let mode = state
+        .get("discoveryMode")?
+        .as_str()?
+        .trim()
+        .to_ascii_lowercase();
+
+    match mode.as_str() {
+        "default" => Some(DiscoveryConfigArg {
+            mode,
+            pkarr_relay_url: None,
+            dns_origin: None,
+        }),
+        "custom" => {
+            let pkarr_relay_url = state
+                .get("pkarrRelayUrl")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)?;
+            let dns_origin = state
+                .get("dnsOrigin")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            Some(DiscoveryConfigArg {
+                mode,
+                pkarr_relay_url: Some(pkarr_relay_url),
+                dns_origin,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn load_persisted_discovery(app_handle: &tauri::AppHandle) -> Option<DiscoveryConfigArg> {
+    let data_dir = app_handle.path().app_data_dir().ok()?;
+    let raw = std::fs::read_to_string(data_dir.join("settings.json")).ok()?;
+    parse_persisted_discovery(&raw)
+}
+
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 pub async fn init_node_service(app_handle: tauri::AppHandle) -> Result<(), String> {
     let data_dir = app_handle
@@ -1685,10 +1968,19 @@ pub async fn init_node_service(app_handle: tauri::AppHandle) -> Result<(), Strin
         .map_err(|e| e.to_string())?;
 
     let proxy_mode = load_persisted_proxy(&app_handle);
-    let (relay_mode, _) =
-        resolve_relay_mode_with_fallback_and_proxy(None, proxy_mode.clone()).await?;
+    let relay_mode =
+        resolve_startup_relay_mode(load_persisted_relay(&app_handle), &proxy_mode).await;
     let relay_mode: iroh::endpoint::RelayMode = relay_mode.into();
-    let discovery_mode = build_discovery_mode(None)?;
+    let discovery_mode = match build_discovery_mode(load_persisted_discovery(&app_handle)) {
+        Ok(mode) => mode,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "persisted discovery config invalid at startup; using default"
+            );
+            DiscoveryModeOption::Default
+        }
+    };
     let discoverability = effective_discoverability(load_persisted_discoverability(&app_handle));
 
     let emitter = Arc::new(TauriEventEmitter {
@@ -2659,17 +2951,29 @@ pub async fn list_transfer_history(
     history.list().map_err(|e| e.to_string())
 }
 
+fn is_active_receive_record(record: &TransferRecord, active_hash: Option<&str>) -> bool {
+    match (record.blob_hash.as_deref(), active_hash) {
+        (Some(record_hash), Some(active)) => record_hash == active,
+        _ => false,
+    }
+}
+
 /// Removes one row and the partial store it pointed at — the row is the only
-/// pointer to that disk space, so dropping it alone strands the bytes.
+/// pointer to that disk space, so dropping it alone strands the bytes. Skips
+/// reclaiming if that hash is actively downloading right now.
 #[tauri::command]
 pub async fn delete_transfer_record(
     id: String,
     history: State<'_, Arc<TransferHistoryStore>>,
     staged: State<'_, Arc<StagedStores>>,
+    state: State<'_, AppStateMutex>,
 ) -> Result<(), String> {
+    let active_hash = state.lock().await.current_receive_hash.clone();
     let removed = history.delete(&id).map_err(|e| e.to_string())?;
     if let Some(record) = removed {
-        engine::reclaim_partial(&record, &engine::storage::temp_dir(), &staged);
+        if !is_active_receive_record(&record, active_hash.as_deref()) {
+            engine::reclaim_partial(&record, &engine::storage::temp_dir(), &staged);
+        }
     }
     Ok(())
 }
@@ -2759,11 +3063,15 @@ pub async fn transfer_open_target(
 pub async fn clear_transfer_history(
     history: State<'_, Arc<TransferHistoryStore>>,
     staged: State<'_, Arc<StagedStores>>,
+    state: State<'_, AppStateMutex>,
 ) -> Result<(), String> {
+    let active_hash = state.lock().await.current_receive_hash.clone();
     let removed = history.clear().map_err(|e| e.to_string())?;
     let temp_dir = engine::storage::temp_dir();
     for record in &removed {
-        engine::reclaim_partial(record, &temp_dir, &staged);
+        if !is_active_receive_record(record, active_hash.as_deref()) {
+            engine::reclaim_partial(record, &temp_dir, &staged);
+        }
     }
     Ok(())
 }
@@ -3519,5 +3827,146 @@ mod chat_store_tests {
         });
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_persisted_relay_and_discovery_settings() {
+        let custom_json = serde_json::json!({
+            "app_settings": serde_json::json!({
+                "state": {
+                    "relayMode": "custom",
+                    "relayUrls": [" https://relay.internal:3340 ", ""],
+                    "relayAuthToken": " secret-token ",
+                    "relayFallback": "strict",
+                    "discoveryMode": "custom",
+                    "pkarrRelayUrl": " https://pkarr.internal/pkarr ",
+                    "dnsOrigin": " mesh.internal "
+                }
+            }).to_string()
+        })
+        .to_string();
+
+        let relay = super::parse_persisted_relay(&custom_json).expect("custom relay");
+        assert_eq!(relay.mode, "custom");
+        assert_eq!(relay.urls, vec!["https://relay.internal:3340"]);
+        assert_eq!(relay.auth_token.as_deref(), Some("secret-token"));
+        assert_eq!(relay.fallback.as_deref(), Some("strict"));
+
+        let discovery = super::parse_persisted_discovery(&custom_json).expect("custom discovery");
+        assert_eq!(discovery.mode, "custom");
+        assert_eq!(
+            discovery.pkarr_relay_url.as_deref(),
+            Some("https://pkarr.internal/pkarr")
+        );
+        assert_eq!(discovery.dns_origin.as_deref(), Some("mesh.internal"));
+
+        let disabled_json = serde_json::json!({
+            "app_settings": serde_json::json!({
+                "state": {
+                    "relayMode": "disabled",
+                    "relayUrls": ["https://ignored.example"],
+                    "relayAuthToken": "ignored",
+                    "discoveryMode": "custom",
+                    "pkarrRelayUrl": "   "
+                }
+            }).to_string()
+        })
+        .to_string();
+
+        let disabled = super::parse_persisted_relay(&disabled_json).expect("disabled relay");
+        assert_eq!(disabled.mode, "disabled");
+        assert!(disabled.urls.is_empty());
+        assert!(disabled.auth_token.is_none());
+        assert!(super::parse_persisted_discovery(&disabled_json).is_none());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let strict_custom =
+                super::resolve_startup_relay_mode(Some(relay), &engine::ProxyModeOption::Direct)
+                    .await;
+            assert!(matches!(
+                strict_custom,
+                engine::RelayModeOption::Custom { .. }
+            ));
+
+            let strict_invalid = super::resolve_startup_relay_mode(
+                Some(super::RelayConfigArg {
+                    mode: "custom".to_string(),
+                    urls: vec!["http://insecure.example.com".to_string()],
+                    auth_token: None,
+                    fallback: Some("strict".to_string()),
+                }),
+                &engine::ProxyModeOption::Direct,
+            )
+            .await;
+            assert!(matches!(strict_invalid, engine::RelayModeOption::Disabled));
+
+            let disabled_mode =
+                super::resolve_startup_relay_mode(Some(disabled), &engine::ProxyModeOption::Direct)
+                    .await;
+            assert!(matches!(disabled_mode, engine::RelayModeOption::Disabled));
+        });
+    }
+
+    #[test]
+    fn active_receive_record_matches_only_current_hash() {
+        let mut record = engine::TransferRecord::new(
+            engine::TransferDirection::Receive,
+            "a.bin".to_string(),
+            10,
+        );
+        record.status = engine::TransferStatus::Cancelled;
+        record.save_path = Some("/tmp".to_string());
+        record.resumable_store_path = Some("/tmp/.dashbeam-recv-abc".to_string());
+        record.blob_hash = Some("hash-active".to_string());
+        assert!(super::is_active_receive_record(
+            &record,
+            Some("hash-active")
+        ));
+        assert!(!super::is_active_receive_record(
+            &record,
+            Some("hash-other")
+        ));
+        assert!(!super::is_active_receive_record(&record, None));
+        record.blob_hash = None;
+        assert!(!super::is_active_receive_record(
+            &record,
+            Some("hash-active")
+        ));
+    }
+
+    #[test]
+    fn receive_slot_guard_clears_only_matching_generation_and_signals_done() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let state: crate::state::AppStateMutex =
+                std::sync::Arc::new(tokio::sync::Mutex::new(crate::state::AppState::default()));
+            let (tx1, _rx1) = tokio::sync::oneshot::channel();
+            let (done_tx1, mut done_rx1) = tokio::sync::watch::channel(false);
+            {
+                let mut guard = state.lock().await;
+                guard.current_receive_id = Some(1);
+                guard.current_receive_cancel = Some(tx1);
+                guard.current_receive_done = Some(done_rx1.clone());
+                guard.current_receive_hash = Some("hash-1".to_string());
+            }
+            let slot1 = super::ReceiveSlotGuard::new(state.clone(), 1, done_tx1);
+
+            // Simulate a stale guard from an older id — must not clear id 1.
+            let (stale_tx, mut stale_rx) = tokio::sync::watch::channel(false);
+            let stale_slot = super::ReceiveSlotGuard::new(state.clone(), 99, stale_tx);
+            stale_slot.finish().await;
+            assert!(*stale_rx.borrow_and_update());
+            assert_eq!(state.lock().await.current_receive_id, Some(1));
+
+            // Finishing slot 1 clears the slot and unblocks waiters.
+            slot1.finish().await;
+            assert!(done_rx1.wait_for(|&done| done).await.is_ok());
+            let guard = state.lock().await;
+            assert!(guard.current_receive_id.is_none());
+            assert!(guard.current_receive_cancel.is_none());
+            assert!(guard.current_receive_hash.is_none());
+            assert!(guard.current_receive_done.is_none());
+        });
     }
 }
