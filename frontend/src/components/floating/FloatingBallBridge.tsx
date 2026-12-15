@@ -105,7 +105,9 @@ export function FloatingBallBridge() {
 							(receiver.transferMetadata?.endTime ?? 0) >=
 								(sender.transferMetadata?.endTime ?? 0))
 					? 'receive'
-					: sender.isCompleted && !sender.transferMetadata?.wasStopped
+					: sender.isCompleted &&
+							!sender.transferMetadata?.wasStopped &&
+							!sender.transferMetadata?.wasFailed
 						? 'send'
 						: null
 	const current = direction === 'receive' ? receiver : sender

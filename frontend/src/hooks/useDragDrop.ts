@@ -363,7 +363,8 @@ export function useDragDrop(
 		}
 
 		let dropUnlisten: (() => void) | undefined
-		let hoverUnlisten: (() => void) | undefined
+		let dragEnterUnlisten: (() => void) | undefined
+		let dragOverUnlisten: (() => void) | undefined
 		let cancelUnlisten: (() => void) | undefined
 		let disposed = false
 
@@ -394,7 +395,7 @@ export function useDragDrop(
 				})
 
 			window
-				.listen('tauri://drag-hover', () => {
+				.listen('tauri://drag-enter', () => {
 					setIsDragActive(true)
 				})
 				.then((unlisten) => {
@@ -402,10 +403,25 @@ export function useDragDrop(
 						unlisten()
 						return
 					}
-					hoverUnlisten = unlisten
+					dragEnterUnlisten = unlisten
 				})
 				.catch((err) => {
-					console.error('Failed to register drag-hover listener:', err)
+					console.error('Failed to register drag-enter listener:', err)
+				})
+
+			window
+				.listen('tauri://drag-over', () => {
+					setIsDragActive(true)
+				})
+				.then((unlisten) => {
+					if (disposed) {
+						unlisten()
+						return
+					}
+					dragOverUnlisten = unlisten
+				})
+				.catch((err) => {
+					console.error('Failed to register drag-over listener:', err)
 				})
 
 			window
@@ -429,7 +445,8 @@ export function useDragDrop(
 		return () => {
 			disposed = true
 			dropUnlisten?.()
-			hoverUnlisten?.()
+			dragEnterUnlisten?.()
+			dragOverUnlisten?.()
 			cancelUnlisten?.()
 		}
 	}, [triggerFilesSelect])

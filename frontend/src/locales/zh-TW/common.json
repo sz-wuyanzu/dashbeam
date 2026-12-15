@@ -178,10 +178,13 @@
 		"calculating": "計算中...",
 		"complete": "傳輸完成！",
 		"stopped": "傳輸已停止",
+		"failed": "傳輸失敗",
 		"newTransfer": "新傳輸",
+		"retry": "重試",
 		"done": "完成",
 		"open": "打開",
 		"wasStopped": "傳輸在完成前已停止。",
+		"failedDesc": "傳輸在完成前失敗。",
 		"successMessage": "您的傳輸已成功完成。",
 		"file": "檔案",
 		"files": "檔案",
@@ -239,6 +242,14 @@
 			"autoCheckUpdates": {
 				"label": "自動檢查更新",
 				"description": "應用程式啟動時會自動檢查更新"
+			},
+			"defaultSavePath": {
+				"label": "預設儲存路徑",
+				"description": "接收的檔案預設儲存在這裡。在接收頁面臨時選擇的資料夾僅於本次執行期間有效。",
+				"current": "目前位置",
+				"downloads": "下載資料夾（預設）",
+				"choose": "選擇資料夾",
+				"reset": "恢復預設"
 			},
 			"systembar": {
 				"title": "系統匣",

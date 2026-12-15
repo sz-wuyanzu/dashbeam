@@ -30,9 +30,6 @@ export function PairedInviteDialog() {
 	const location = useLocation()
 	const invite = usePairedInviteStore((s) => s.invite)
 	const setInvite = usePairedInviteStore((s) => s.setInvite)
-	const acceptPairedInvite = useReceiverActionsStore(
-		(s) => s.acceptPairedInvite
-	)
 	const browseSaveFolder = useReceiverActionsStore((s) => s.browseSaveFolder)
 	const savePath = useReceiverActionsStore((s) => s.savePath)
 
@@ -52,10 +49,20 @@ export function PairedInviteDialog() {
 	const accept = async () => {
 		const current = usePairedInviteStore.getState().invite
 		if (!current) return
-		if (!acceptPairedInvite) {
+		const { acceptPairedInvite: latestAccept, isBusy } =
+			useReceiverActionsStore.getState()
+		if (!latestAccept) {
 			toastManager.add({
 				title: t('common:errors.receiveFailed'),
 				description: t('common:receiver.openReceiveTabHint'),
+				type: 'warning',
+			})
+			return
+		}
+		if (isBusy) {
+			toastManager.add({
+				title: t('common:receiver.receiveBusyTitle'),
+				description: t('common:receiver.receiveBusyDescription'),
 				type: 'warning',
 			})
 			return
@@ -70,7 +77,7 @@ export function PairedInviteDialog() {
 			navigate(targetRoute)
 		}
 		try {
-			await acceptPairedInvite(current)
+			await latestAccept(current)
 		} catch {
 			// receiveWithTicket / accept path surfaces its own errors
 		}

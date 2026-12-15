@@ -50,6 +50,7 @@ export function Sender({ onTransferStateChange }: SenderProps) {
 		removeSelectedPath,
 		startSharing,
 		stopSharing,
+		retryTransfer,
 		copyTicket,
 		closeAlert,
 		resetForNewTransfer,
@@ -109,6 +110,11 @@ export function Sender({ onTransferStateChange }: SenderProps) {
 					<TransferSuccessScreen
 						metadata={transferMetadata}
 						onDone={resetForNewTransfer}
+						onRetry={
+							transferMetadata.wasFailed && selectedPaths.length > 0
+								? () => void retryTransfer()
+								: undefined
+						}
 					/>
 				</div>
 			)}

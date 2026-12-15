@@ -100,6 +100,7 @@ export interface UseSenderReturn {
 	removeSelectedPath: (path: string) => void
 	startSharing: () => Promise<string | null>
 	stopSharing: () => Promise<void>
+	retryTransfer: () => Promise<void>
 	copyTicket: () => Promise<void>
 	showAlert: (title: string, description: string, type?: AlertType) => void
 	closeAlert: () => void
@@ -564,7 +565,7 @@ export function useSender(): UseSenderReturn {
 						duration,
 						startTime: transferStartTimeRef.current || endTime,
 						endTime,
-						wasStopped: true,
+						wasFailed: true,
 						pathType: pathTypeToUse,
 						itemCount,
 					})
@@ -744,7 +745,8 @@ export function useSender(): UseSenderReturn {
 			const storeState = useSenderStore.getState()
 			const wasActiveTransfer =
 				storeState.viewState === 'TRANSPORTING' &&
-				!storeState.transferMetadata?.wasStopped
+				!storeState.transferMetadata?.wasStopped &&
+				!storeState.transferMetadata?.wasFailed
 			const isCompletedTransfer =
 				storeState.viewState === 'SUCCESS' && storeState.transferMetadata
 
@@ -840,6 +842,24 @@ export function useSender(): UseSenderReturn {
 
 	const resetForNewTransfer = async () => {
 		await stopSharing()
+	}
+
+	const retryTransfer = async () => {
+		const storeState = useSenderStore.getState()
+		const pathsToRetry = [...storeState.selectedPaths]
+		const pathTypeToRetry = storeState.pathType
+		if (!pathsToRetry.length) {
+			await resetForNewTransfer()
+			return
+		}
+		try {
+			await invoke('stop_sharing')
+		} catch {
+			// Best-effort clear of the failed share slot before re-sharing.
+		}
+		setSelectedPaths(pathsToRetry)
+		setPathType(pathTypeToRetry)
+		await startSharing()
 	}
 
 	const resolveShareTotalSize = async (): Promise<number> => {
@@ -1115,6 +1135,7 @@ export function useSender(): UseSenderReturn {
 		removeSelectedPath,
 		startSharing,
 		stopSharing,
+		retryTransfer,
 		copyTicket,
 		showAlert,
 		closeAlert,

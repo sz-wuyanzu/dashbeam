@@ -7,6 +7,7 @@ export interface TransferMetadata {
 	endTime: number
 	downloadPath?: string
 	wasStopped?: boolean
+	wasFailed?: boolean
 	pathType?: 'file' | 'directory' | null
 	thumbnailUrl?: string
 	itemCount?: number
@@ -43,6 +44,7 @@ export interface TicketPreviewItem {
 export interface SuccessScreenProps {
 	metadata: TransferMetadata
 	onDone: () => void
+	onRetry?: () => void
 	wasStopped?: boolean
 	onOpenFolder?: () => Promise<void>
 	/**

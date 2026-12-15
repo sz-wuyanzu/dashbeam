@@ -132,6 +132,7 @@ export function ChatPage() {
 		selectedPath,
 		handleFilesSelect,
 		clearSelectedPath,
+		stopSharing,
 		resetForNewTransfer,
 		sendToPairedDevice,
 	} = useSenderContext()
@@ -307,6 +308,19 @@ export function ChatPage() {
 			setIsSendingFiles(true)
 			let recordedId = existingMessageId ?? null
 			let recordedRecord: ChatMessageRecord | null = null
+			let inviteDelivered = false
+			const cleanupAbandonedShare = async () => {
+				const senderState = useSenderStore.getState()
+				if (
+					senderState.viewState === 'SHARING' ||
+					(Boolean(senderState.ticket) &&
+						senderState.viewState !== 'TRANSPORTING')
+				) {
+					await stopSharing()
+				} else {
+					clearSelectedPath()
+				}
+			}
 			try {
 				if (recordedId) {
 					recordedRecord = await updateMessageStatus(
@@ -349,6 +363,7 @@ export function ChatPage() {
 					suppressToast: true,
 				})
 				if (ok) {
+					inviteDelivered = true
 					if (recordedId) {
 						await updateMessageStatus(
 							selectedDevice.endpoint_id,
@@ -376,7 +391,7 @@ export function ChatPage() {
 							'send'
 						)
 					}
-					clearSelectedPath()
+					await cleanupAbandonedShare()
 				}
 			} catch (error) {
 				const errMsg =
@@ -392,7 +407,9 @@ export function ChatPage() {
 						'send'
 					).catch(() => {})
 				}
-				clearSelectedPath()
+				if (!inviteDelivered) {
+					await cleanupAbandonedShare().catch(() => {})
+				}
 				toastManager.add({
 					title: t('common:chat.fileSendFailedTitle'),
 					description: errMsg,
@@ -413,6 +430,7 @@ export function ChatPage() {
 			resetForNewTransfer,
 			selectedDevice,
 			sendToPairedDevice,
+			stopSharing,
 			t,
 			updateMessageStatus,
 		]

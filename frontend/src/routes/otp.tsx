@@ -9,7 +9,7 @@ import {
 	Trash2,
 	XCircle,
 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { MailProxyBadge } from '@/components/otp/MailProxyBadge'
 import { Button } from '@/components/ui/button'
 import {
@@ -153,6 +153,7 @@ export function OtpPage() {
 	} | null>(null)
 
 	const [rulesDraft, setRulesDraft] = useState<OtpFilterRules>(storeRules)
+	const isRulesDirtyRef = useRef(false)
 	const [newAllowlist, setNewAllowlist] = useState('')
 	const [newRegex, setNewRegex] = useState('')
 	const [isSavingRules, setIsSavingRules] = useState(false)
@@ -165,6 +166,23 @@ export function OtpPage() {
 		null
 	)
 
+	const updateRulesDraft = useCallback(
+		(updater: (prev: OtpFilterRules) => OtpFilterRules) => {
+			isRulesDirtyRef.current = true
+			setRulesDraft(updater)
+		},
+		[]
+	)
+
+	const refreshAccounts = useCallback(async () => {
+		const [nextAccounts, nextStatuses] = await Promise.all([
+			listMailAccounts(),
+			listMailStatuses(),
+		])
+		setAccounts(nextAccounts)
+		setStatuses(nextStatuses)
+	}, [setAccounts, setStatuses])
+
 	const refreshAll = useCallback(async () => {
 		const [nextAccounts, nextStatuses, nextRules] = await Promise.all([
 			listMailAccounts(),
@@ -174,7 +192,9 @@ export function OtpPage() {
 		setAccounts(nextAccounts)
 		setStatuses(nextStatuses)
 		setStoreRules(nextRules)
-		setRulesDraft(nextRules)
+		if (!isRulesDirtyRef.current) {
+			setRulesDraft(nextRules)
+		}
 	}, [setAccounts, setStatuses, setStoreRules])
 
 	useEffect(() => {
@@ -272,7 +292,7 @@ export function OtpPage() {
 		setTestBanner(null)
 		try {
 			await upsertMailAccount(form)
-			await refreshAll()
+			await refreshAccounts()
 			setForm(emptyAccountForm())
 			setShowPassword(false)
 			setShowProxyPassword(false)
@@ -372,7 +392,7 @@ export function OtpPage() {
 	const handleToggleAccount = async (acc: MailAccountView) => {
 		try {
 			await setMailAccountEnabled(acc.id, !acc.enabled)
-			await refreshAll()
+			await refreshAccounts()
 		} catch (error) {
 			toastManager.add({
 				title: t('common:otp.toast.toggleFailed'),
@@ -385,7 +405,7 @@ export function OtpPage() {
 	const handleDeleteAccount = async (acc: MailAccountView) => {
 		try {
 			await deleteMailAccount(acc.id)
-			await refreshAll()
+			await refreshAccounts()
 		} catch (error) {
 			toastManager.add({
 				title: t('common:otp.toast.deleteFailed'),
@@ -399,7 +419,7 @@ export function OtpPage() {
 		const trimmed = newAllowlist.trim()
 		if (!trimmed) return
 		if (!rulesDraft.senderAllowlist.includes(trimmed)) {
-			setRulesDraft((prev) => ({
+			updateRulesDraft((prev) => ({
 				...prev,
 				senderAllowlist: [...prev.senderAllowlist, trimmed],
 			}))
@@ -411,7 +431,7 @@ export function OtpPage() {
 		const trimmed = newRegex.trim()
 		if (!trimmed) return
 		if (!rulesDraft.customRegexes.includes(trimmed)) {
-			setRulesDraft((prev) => ({
+			updateRulesDraft((prev) => ({
 				...prev,
 				customRegexes: [...prev.customRegexes, trimmed],
 			}))
@@ -423,6 +443,7 @@ export function OtpPage() {
 		setIsSavingRules(true)
 		try {
 			const saved = await saveMailRules(rulesDraft)
+			isRulesDirtyRef.current = false
 			setStoreRules(saved)
 			setRulesDraft(saved)
 			toastManager.add({
@@ -912,7 +933,7 @@ export function OtpPage() {
 						<Switch
 							checked={rulesDraft.enableBuiltinFallback}
 							onCheckedChange={(checked: boolean) =>
-								setRulesDraft((p) => ({
+								updateRulesDraft((p) => ({
 									...p,
 									enableBuiltinFallback: checked,
 								}))
@@ -933,7 +954,7 @@ export function OtpPage() {
 										<button
 											type="button"
 											onClick={() =>
-												setRulesDraft((p) => ({
+												updateRulesDraft((p) => ({
 													...p,
 													senderAllowlist: p.senderAllowlist.filter(
 														(x) => x !== item
@@ -978,7 +999,7 @@ export function OtpPage() {
 										<button
 											type="button"
 											onClick={() =>
-												setRulesDraft((p) => ({
+												updateRulesDraft((p) => ({
 													...p,
 													customRegexes: p.customRegexes.filter(
 														(x) => x !== pattern

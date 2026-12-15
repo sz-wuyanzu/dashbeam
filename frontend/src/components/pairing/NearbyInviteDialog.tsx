@@ -39,9 +39,6 @@ export function NearbyInviteDialog() {
 	const navigate = useNavigate()
 	const location = useLocation()
 	const [invite, setInvite] = useState<PairedInvitePayload | null>(null)
-	const acceptPairedInvite = useReceiverActionsStore(
-		(s) => s.acceptPairedInvite
-	)
 
 	useEffect(() => {
 		if (!IS_NEARBY_CAPABLE) return
@@ -113,10 +110,20 @@ export function NearbyInviteDialog() {
 		// Never accept without a verification code (malformed endpoint id). The
 		// button below is disabled for the same reason.
 		if (!shortFingerprint(current.remote_endpoint_id)) return
-		if (!acceptPairedInvite) {
+		const { acceptPairedInvite: latestAccept, isBusy } =
+			useReceiverActionsStore.getState()
+		if (!latestAccept) {
 			toastManager.add({
 				title: t('common:errors.receiveFailed'),
 				description: t('common:receiver.openReceiveTabHint'),
+				type: 'warning',
+			})
+			return
+		}
+		if (isBusy) {
+			toastManager.add({
+				title: t('common:receiver.receiveBusyTitle'),
+				description: t('common:receiver.receiveBusyDescription'),
 				type: 'warning',
 			})
 			return
@@ -129,7 +136,7 @@ export function NearbyInviteDialog() {
 			navigate(targetRoute)
 		}
 		try {
-			await acceptPairedInvite(current)
+			await latestAccept(current)
 		} catch {
 			// receiveWithTicket / accept path surfaces its own errors
 		}

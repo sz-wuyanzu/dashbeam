@@ -202,10 +202,13 @@
 		"calculating": "Calculating...",
 		"complete": "Transfer Complete!",
 		"stopped": "Transmission Stopped",
+		"failed": "Transfer Failed",
 		"newTransfer": "New Transfer",
+		"retry": "Retry",
 		"done": "Done",
 		"open": "Open",
 		"wasStopped": "The transfer was stopped before completion.",
+		"failedDesc": "The transfer failed before completion.",
 		"successMessage": "Your transfer has been completed successfully.",
 		"file": "File",
 		"files": "Files",
@@ -272,6 +275,14 @@
 			"autoCheckUpdates": {
 				"label": "Automatically check for updates",
 				"description": "The app will automatically check for updates on startup"
+			},
+			"defaultSavePath": {
+				"label": "Default save location",
+				"description": "Where received files are stored. Choosing a folder on the receive page applies to that session only.",
+				"current": "Current location",
+				"downloads": "Downloads folder (default)",
+				"choose": "Choose folder",
+				"reset": "Use Downloads"
 			},
 			"systembar": {
 				"title": "Startup & background",

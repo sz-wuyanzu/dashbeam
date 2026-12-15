@@ -47,10 +47,13 @@ function calculateAverageSpeed(
 export function TransferSuccessScreen({
 	metadata,
 	onDone,
+	onRetry,
 	onOpenFolder,
 	isOpenPending = false,
 }: SuccessScreenProps) {
 	const wasStopped = metadata.wasStopped || false
+	const wasFailed = metadata.wasFailed || false
+	const isIncomplete = wasStopped || wasFailed
 	const isDirectory = metadata.pathType === 'directory'
 	const { t } = useTranslation()
 	const donateLinkText = t('common:transfer.donateLink')
@@ -61,7 +64,7 @@ export function TransferSuccessScreen({
 	return (
 		<div className="flex flex-col items-center justify-center space-y-6 ">
 			<div className="flex items-center justify-center">
-				{wasStopped ? (
+				{isIncomplete ? (
 					<XCircle size={44} className="text-destructive" />
 				) : (
 					<CheckCircle size={44} className="text-success" />
@@ -70,14 +73,18 @@ export function TransferSuccessScreen({
 
 			<div className="text-center">
 				<h2 className="text-2xl font-semibold mb-2">
-					{wasStopped
-						? t('common:transfer.stopped')
-						: t('common:transfer.complete')}
+					{wasFailed
+						? t('common:transfer.failed')
+						: wasStopped
+							? t('common:transfer.stopped')
+							: t('common:transfer.complete')}
 				</h2>
 				<p className="text-sm text-muted-foreground">
-					{wasStopped
-						? t('common:transfer.wasStopped')
-						: t('common:transfer.successMessage')}
+					{wasFailed
+						? t('common:transfer.failedDesc')
+						: wasStopped
+							? t('common:transfer.wasStopped')
+							: t('common:transfer.successMessage')}
 				</p>
 			</div>
 
@@ -126,7 +133,7 @@ export function TransferSuccessScreen({
 							:
 						</span>
 						<span className="text-sm">
-							{wasStopped
+							{isIncomplete
 								? 'NA'
 								: formatFileSize(metadata.fileSize, {
 										zeroValue: 'NA',
@@ -141,7 +148,7 @@ export function TransferSuccessScreen({
 							{t('common:transfer.duration')}:
 						</span>
 						<span className="text-sm">
-							{wasStopped ? 'NA' : formatDuration(metadata.duration)}
+							{isIncomplete ? 'NA' : formatDuration(metadata.duration)}
 						</span>
 					</div>
 
@@ -150,7 +157,7 @@ export function TransferSuccessScreen({
 							{t('common:transfer.avgSpeed')}:
 						</span>
 						<span className="text-sm">
-							{wasStopped
+							{isIncomplete
 								? 'NA'
 								: formatSpeed(
 										calculateAverageSpeed(metadata.fileSize, metadata.duration)
@@ -160,7 +167,21 @@ export function TransferSuccessScreen({
 				</div>
 			</div>
 
-			{onOpenFolder && !IS_WEB ? (
+			{wasFailed && onRetry ? (
+				<div className="flex gap-3 w-full max-w-sm">
+					<Button
+						type="button"
+						variant="secondary"
+						onClick={onRetry}
+						className="flex-1"
+					>
+						{t('common:transfer.retry')}
+					</Button>
+					<Button type="button" className="flex-1" onClick={onDone}>
+						{t('common:transfer.done')}
+					</Button>
+				</div>
+			) : onOpenFolder && !IS_WEB ? (
 				<div className="flex gap-3 w-full max-w-sm">
 					{/* Rendered from the first frame, disabled until the files land —
 					    a button that appears late reads as broken. */}
@@ -188,7 +209,7 @@ export function TransferSuccessScreen({
 				</Button>
 			)}
 
-			{!wasStopped ? (
+			{!isIncomplete ? (
 				<p className="text-center text-xs sm:text-sm text-muted-foreground">
 					{donatePromptBefore}
 					<a
