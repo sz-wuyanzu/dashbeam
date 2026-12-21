@@ -1,6 +1,23 @@
 {
 	"$schema": "https://schema.tauri.app/config/2",
+	"identifier": "com.dashbeam.ios",
+	"build": {
+		"beforeBuildCommand": "pnpm run build"
+	},
+	"app": {
+		"macOSPrivateApi": false,
+		"windows": [
+			{
+				"label": "main",
+				"title": "DashBeam"
+			}
+		]
+	},
+	"plugins": {
+		"updater": null
+	},
 	"bundle": {
+		"createUpdaterArtifacts": false,
 		"iOS": {
 			"template": "src-tauri/ios/project.yml",
 			"frameworks": ["SystemConfiguration"]

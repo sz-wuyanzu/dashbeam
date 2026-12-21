@@ -286,6 +286,9 @@ impl MobileKvmManager {
             &KvmControlMessage::Hello {
                 version: KVM_PROTOCOL_VERSION,
                 device_name: local_info.display_name,
+                // Desktop v1.0.0 peers treat `KvmOs::Android` as the mobile
+                // touchpad controller marker (skipping cursor warp & edge glow).
+                // Keep sending it on both Android and iOS for wire compatibility.
                 os: KvmOs::Android,
                 screen: MOBILE_DEFAULT_SCREEN,
                 allow_relay,

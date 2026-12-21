@@ -3161,7 +3161,7 @@ pub async fn clear_transfer_temp_data(
     Ok(())
 }
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn mail_watcher_list_accounts(
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,
@@ -3169,7 +3169,7 @@ pub async fn mail_watcher_list_accounts(
     Ok(watcher.list_accounts())
 }
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn mail_watcher_upsert_account(
     input: crate::mail_watcher::config::MailAccountInput,
@@ -3183,7 +3183,7 @@ pub async fn mail_watcher_upsert_account(
     Ok(view)
 }
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn mail_watcher_delete_account(
     account_id: String,
@@ -3199,7 +3199,7 @@ pub async fn mail_watcher_delete_account(
     Ok(())
 }
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn mail_watcher_set_enabled(
     account_id: String,
@@ -3216,7 +3216,7 @@ pub async fn mail_watcher_set_enabled(
     Ok(())
 }
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn mail_watcher_test_account(
     input: crate::mail_watcher::config::MailAccountInput,
@@ -3225,7 +3225,7 @@ pub async fn mail_watcher_test_account(
     watcher.test_account(input).await
 }
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn mail_watcher_get_rules(
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,
@@ -3233,7 +3233,7 @@ pub async fn mail_watcher_get_rules(
     Ok(watcher.get_rules())
 }
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn mail_watcher_save_rules(
     rules: crate::mail_watcher::config::OtpFilterRules,
@@ -3242,7 +3242,7 @@ pub async fn mail_watcher_save_rules(
     watcher.save_rules(rules)
 }
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn mail_watcher_test_sandbox(
     sender: String,
@@ -3253,7 +3253,7 @@ pub async fn mail_watcher_test_sandbox(
     watcher.test_rules_sandbox(&sender, &body, rules)
 }
 
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub async fn mail_watcher_list_statuses(
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,

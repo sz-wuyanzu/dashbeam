@@ -1,0 +1,111 @@
+name: 'iOS unsigned IPA'
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing GitHub Release tag (e.g. v1.0.0) to upload the built IPA to'
+        required: false
+        default: ''
+
+jobs:
+  ios-unsigned-ipa:
+    name: iOS · arm64 (unsigned IPA)
+    permissions:
+      contents: write
+    runs-on: macos-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        with:
+          version: 10.12.1
+
+      - name: Set up Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+
+      - name: Set up Rust 1.91 and iOS target
+        uses: dtolnay/rust-toolchain@3056ad9b1fc916cb9a55f7f72ae4a848b7d50249 # 1.91.0
+        with:
+          components: rustfmt
+          targets: aarch64-apple-ios
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+        with:
+          workspaces: './src-tauri -> target'
+          key: macos-ios-aarch64-cargo
+
+      - name: Resolve version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RELEASE_TAG" ]; then
+            VERSION="${RELEASE_TAG#v}"
+            pnpm pkg set version="$VERSION"
+            pnpm run sync-version
+            node scripts/validate-version.js
+          else
+            VERSION="$(node -p "require('./package.json').version")"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=${RELEASE_TAG:-v$VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build unsigned arm64 IPA
+        shell: bash
+        run: bash scripts/ios-build-unsigned-ipa.sh "build/ios/DashBeam-${TAG}-ios-unsigned.ipa"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dashbeam-${{ env.TAG }}-ios-unsigned-ipa
+          path: build/ios/DashBeam-${{ env.TAG }}-ios-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload IPA to GitHub release (if release_tag provided)
+        if: ${{ inputs.release_tag != '' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          IPA="build/ios/DashBeam-${RELEASE_TAG}-ios-unsigned.ipa"
+          if [ ! -f "$IPA" ]; then
+            echo "ERROR: expected IPA at $IPA" >&2
+            exit 1
+          fi
+          RELEASE_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
+            --jq "map(select(.tag_name == \"${RELEASE_TAG}\")) | first | .id // empty")
+          if [ -z "$RELEASE_ID" ]; then
+            echo "ERROR: release for tag ${RELEASE_TAG} not found" >&2
+            exit 1
+          fi
+          RENAME="DashBeam-${RELEASE_TAG}-ios-unsigned.ipa"
+          ASSET_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
+            --jq ".[] | select(.name == \"${RENAME}\") | .id // empty")
+          if [ -n "$ASSET_ID" ]; then
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" >/dev/null
+          fi
+          echo "Uploading $RENAME to release $RELEASE_TAG (id=$RELEASE_ID)"
+          gh api --method POST \
+            -H "Content-Type: application/octet-stream" \
+            --input "$IPA" \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${RENAME}" >/dev/null

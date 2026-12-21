@@ -50,3 +50,15 @@ struct CopyFailure: Encodable {
   var copiedBytes = "0"
   var totalBytes = "0"
 }
+
+struct ClipboardTextResponse: Encodable {
+  let text: String?
+}
+
+struct WriteClipboardTextArgs: Decodable {
+  let text: String
+}
+
+struct SetKeepScreenOnArgs: Decodable {
+  let enabled: Bool
+}

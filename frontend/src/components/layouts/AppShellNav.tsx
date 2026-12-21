@@ -21,9 +21,9 @@ import {
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from '@/i18n'
 import {
-	IS_ANDROID,
 	IS_DESKTOP,
 	IS_HOSTS_SUPPORTED,
+	IS_KVM_TOUCHPAD_SUPPORTED,
 	IS_MAIL_WATCHER_SUPPORTED,
 	IS_MOBILE,
 	IS_TAURI,
@@ -619,7 +619,7 @@ export function MobileWorkbenchBottomNav() {
 					},
 				]
 			: []),
-		...(IS_ANDROID
+		...(IS_KVM_TOUCHPAD_SUPPORTED
 			? [
 					{
 						to: '/touchpad',

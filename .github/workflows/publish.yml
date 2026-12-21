@@ -392,6 +392,93 @@ jobs:
             --input "$RENAME" \
             "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${RENAME}" >/dev/null
 
+  ios-unsigned-ipa:
+    name: iOS · arm64 (unsigned IPA)
+    needs: prepare-release
+    permissions:
+      contents: write
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        with:
+          version: 10.12.1
+
+      - name: Set up Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+
+      - name: Set up Rust 1.91 and iOS target
+        uses: dtolnay/rust-toolchain@3056ad9b1fc916cb9a55f7f72ae4a848b7d50249 # 1.91.0
+        with:
+          components: rustfmt
+          targets: aarch64-apple-ios
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+        with:
+          workspaces: './src-tauri -> target'
+          key: macos-ios-aarch64-cargo
+
+      - name: Extract version from tag and sync
+        shell: bash
+        run: |
+          VERSION="${{ needs.prepare-release.outputs.version }}"
+          pnpm pkg set version="$VERSION"
+          pnpm run sync-version
+          node scripts/validate-version.js
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build unsigned arm64 IPA
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash scripts/ios-build-unsigned-ipa.sh "build/ios/DashBeam-${TAG}-ios-unsigned.ipa"
+
+      - name: Upload iOS unsigned IPA to GitHub release
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_ID" ]; then
+            echo "ERROR: release id missing (prepare-release should have created it)"
+            exit 1
+          fi
+          IPA="build/ios/DashBeam-${TAG}-ios-unsigned.ipa"
+          if [ ! -f "$IPA" ]; then
+            echo "ERROR: expected unsigned IPA at $IPA"
+            ls -la "$(dirname "$IPA")" 2>&1 || true
+            exit 1
+          fi
+          RENAME="DashBeam-${TAG}-ios-unsigned.ipa"
+          echo "Uploading $RENAME to release $TAG"
+          ASSET_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
+            --jq ".[] | select(.name == \"${RENAME}\") | .id // empty")
+          if [ -n "$ASSET_ID" ]; then
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" >/dev/null
+          fi
+          gh api --method POST \
+            -H "Content-Type: application/octet-stream" \
+            --input "$IPA" \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${RENAME}" >/dev/null
+
   deploy-web:
     name: Deploy web app (optional)
     needs: prepare-release
@@ -477,7 +564,7 @@ jobs:
 
   finalize-release:
     name: Publish GitHub release
-    needs: [prepare-release, publish-tauri, android-release-apks, deploy-web]
+    needs: [prepare-release, publish-tauri, android-release-apks, ios-unsigned-ipa, deploy-web]
     permissions:
       contents: write
     runs-on: ubuntu-latest

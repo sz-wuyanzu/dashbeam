@@ -19,10 +19,10 @@ mod history;
 mod hosts;
 #[cfg(desktop)]
 mod kvm;
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 mod kvm_mobile;
 mod logging;
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 mod mail_watcher;
 mod platform;
 #[cfg(target_os = "android")]
@@ -343,23 +343,23 @@ pub fn run() {
             chat_update_group_member_status,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             stage_clipboard_image,
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             mail_watcher_list_accounts,
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             mail_watcher_upsert_account,
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             mail_watcher_delete_account,
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             mail_watcher_set_enabled,
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             mail_watcher_test_account,
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             mail_watcher_get_rules,
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             mail_watcher_save_rules,
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             mail_watcher_test_sandbox,
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             mail_watcher_list_statuses,
             #[cfg(desktop)]
             floating_ball::get_floating_ball_state,
@@ -421,19 +421,19 @@ pub fn run() {
             kvm::commands::kvm_release_control,
             #[cfg(desktop)]
             kvm::commands::kvm_preview_edge_glow,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             kvm_mobile::kvm_mobile_list_targets,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             kvm_mobile::kvm_mobile_connect,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             kvm_mobile::kvm_mobile_disconnect,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             kvm_mobile::kvm_mobile_send_input,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             kvm_mobile::kvm_mobile_push_clipboard,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             kvm_mobile::kvm_mobile_request_clipboard,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             kvm_mobile::kvm_mobile_get_state,
         ])
         .setup(|app| {
@@ -502,7 +502,7 @@ pub fn run() {
                     }
                 });
             }
-            #[cfg(any(desktop, target_os = "android"))]
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             {
                 let watcher_data_dir = app
                     .path()
@@ -541,7 +541,7 @@ pub fn run() {
                     }
                 });
             }
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             {
                 let mobile_kvm = kvm_mobile::MobileKvmManager::new(app.handle().clone());
                 app.manage(mobile_kvm);
@@ -702,7 +702,7 @@ pub fn run() {
                         }
                     });
                 }
-                #[cfg(any(desktop, target_os = "android"))]
+                #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
                 if let Some(watcher) = app.try_state::<Arc<mail_watcher::MailWatcherManager>>() {
                     let watcher = watcher.inner().clone();
                     tauri::async_runtime::block_on(async move {
