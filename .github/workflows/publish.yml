@@ -419,9 +419,20 @@ jobs:
           targets: aarch64-apple-ios
 
       - name: Install XcodeGen
+        shell: bash
         run: |
+          set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            XCODEGEN_VERSION="2.49.1"
+            XCODEGEN_DIR="${RUNNER_TEMP}/xcodegen-pkg"
+            mkdir -p "${XCODEGEN_DIR}"
+            curl -fsSL --retry 3 --retry-delay 5 \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" \
+              -o "${XCODEGEN_DIR}/xcodegen.zip"
+            unzip -q -o "${XCODEGEN_DIR}/xcodegen.zip" -d "${XCODEGEN_DIR}"
+            chmod +x "${XCODEGEN_DIR}/xcodegen/bin/xcodegen"
+            echo "${XCODEGEN_DIR}/xcodegen/bin" >> "${GITHUB_PATH}"
+            export PATH="${XCODEGEN_DIR}/xcodegen/bin:${PATH}"
           fi
           xcodegen --version
 
