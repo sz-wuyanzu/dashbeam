@@ -91,29 +91,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macos-arm64
+          - label: macos-arm64+x64
             platform: 'macos-latest'
             arch: aarch64
             rust_target: aarch64-apple-darwin
             args: '--target aarch64-apple-darwin'
+            extra_args: '--target x86_64-apple-darwin'
             cache_key: macos-aarch64
-          - label: macos-x64
-            platform: 'macos-latest'
-            arch: x86_64
-            rust_target: x86_64-apple-darwin
-            args: '--target x86_64-apple-darwin'
-            cache_key: macos-x86_64
           - label: windows-x64
             platform: 'windows-latest'
             arch: x86_64
             rust_target: x86_64-pc-windows-msvc
             args: '--target x86_64-pc-windows-msvc --bundles nsis,msi'
+            extra_args: ''
             cache_key: windows-x86_64
           - label: windows-arm64
             platform: 'windows-latest'
             arch: aarch64
             rust_target: aarch64-pc-windows-msvc
             args: '--target aarch64-pc-windows-msvc --bundles nsis'
+            extra_args: ''
             cache_key: windows-aarch64
 
     runs-on: ${{ matrix.platform }}
@@ -296,6 +293,22 @@ jobs:
           uploadUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}
           retryAttempts: 2
 
+      - name: Build secondary target (macOS x64)
+        if: matrix.extra_args != ''
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: ./src-tauri
+          tauriScript: 'pnpm run tauri'
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          args: ${{ matrix.extra_args }}
+          releaseDraft: true
+          prerelease: false
+          uploadUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}
+          retryAttempts: 2
+
       - name: Package Windows portable ZIP
         if: matrix.platform == 'windows-latest'
         shell: bash
@@ -335,30 +348,30 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4.0.1
         with:
-          packages: build-tools;36.0.0 platform-tools platforms;android-36
-
-      - name: Set up NDK
-        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779
-        id: setup-ndk
-        with:
-          ndk-version: r28b
-          local-cache: true
+          packages: build-tools;36.0.0 platform-tools platforms;android-36 ndk;28.2.13676358
 
       - name: NDK and SDK env
         shell: bash
         run: |
-          NDK_PATH="${{ steps.setup-ndk.outputs.ndk-path }}"
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_PATH="${SDK_ROOT}/ndk/28.2.13676358"
+          if [ ! -d "$NDK_PATH" ]; then
+            echo "ERROR: Android NDK not found at $NDK_PATH"
+            ls -la "${SDK_ROOT}/ndk" 2>&1 || true
+            exit 1
+          fi
+          TOOLCHAIN_BIN="${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "${TOOLCHAIN_BIN}/aarch64-linux-android24-clang" --version
+          "${TOOLCHAIN_BIN}/armv7a-linux-androideabi24-clang" --version
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
-          if [ -n "${ANDROID_HOME:-}" ]; then
-            echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
-          fi
-          if [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -z "${ANDROID_HOME:-}" ]; then
-            echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-          fi
+          echo "$TOOLCHAIN_BIN" >> "$GITHUB_PATH"
 
       - name: Set Rust 1.91 and Android targets
         uses: dtolnay/rust-toolchain@3056ad9b1fc916cb9a55f7f72ae4a848b7d50249 # 1.91.0
