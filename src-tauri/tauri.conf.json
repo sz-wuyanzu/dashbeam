@@ -100,7 +100,7 @@
 			"icons/tray-windows.png"
 		],
 		"macOS": {
-			"signingIdentity": null
+			"signingIdentity": "-"
 		},
 		"windows": {
 			"certificateThumbprint": null,
