@@ -10,9 +10,6 @@
 			}
 		]
 	},
-	"plugins": {
-		"updater": null
-	},
 	"bundle": {
 		"createUpdaterArtifacts": false,
 		"android": {

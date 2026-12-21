@@ -39,8 +39,8 @@ jobs:
           license: AGPL-3.0
           copyright: Copyright (c) 2026 Tony Antony
           urls: |
-            Homepage: https://github.com/tonyantony300/dashbeam
-            License: https://github.com/tonyantony300/dashbeam/blob/main/LICENSE
+            Homepage: https://github.com/sz-wuyanzu/dashbeam
+            License: https://github.com/sz-wuyanzu/dashbeam/blob/main/LICENSE
 
       # ARM64 Windows builds ship NSIS only (WiX MSI is not produced for aarch64 cross-builds).
       - name: Publish ARM64 NSIS to WinGet
@@ -60,5 +60,5 @@ jobs:
           license: AGPL-3.0
           copyright: Copyright (c) 2026 Tony Antony
           urls: |
-            Homepage: https://github.com/tonyantony300/dashbeam
-            License: https://github.com/tonyantony300/dashbeam/blob/main/LICENSE
+            Homepage: https://github.com/sz-wuyanzu/dashbeam
+            License: https://github.com/sz-wuyanzu/dashbeam/blob/main/LICENSE

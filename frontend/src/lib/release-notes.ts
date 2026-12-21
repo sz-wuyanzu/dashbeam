@@ -145,11 +145,27 @@ function dropReleasePageFooter(blocks: NotesBlock[]): NotesBlock[] {
 
 const REPO = 'sz-wuyanzu/dashbeam'
 
+export const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${REPO}/releases/latest`
+
 export function releasePageUrl(version: string): string {
 	return `https://github.com/${REPO}/releases/tag/v${version}`
 }
 
 export type ReleaseNotes = { body: string; url: string }
+
+export type LatestRelease = {
+	version: string
+	url: string
+	notes: string | null
+}
+
+export type GithubLatestReleasePayload = {
+	tag_name?: string | null
+	html_url?: string | null
+	body?: string | null
+	draft?: boolean
+	prerelease?: boolean
+}
 
 /** Throws on any failure; callers fall back to the release page link. */
 export async function fetchReleaseNotes(
@@ -172,24 +188,71 @@ export async function fetchReleaseNotes(
 	return { body, url: release.html_url ?? releasePageUrl(version) }
 }
 
-/** Numeric core of a version; pre-release and build suffixes are ignored. */
-function versionCore(version: string): number[] {
-	return version
-		.trim()
-		.replace(/^v/, '')
-		.split(/[-+]/)[0]
-		.split('.')
-		.map((part) => Number.parseInt(part, 10) || 0)
+/**
+ * Semver-ish precedence matching `android_update.rs`: numeric core components
+ * compare as integers, missing components read as zero, build metadata (`+...`)
+ * is ignored, and a pre-release (`-...`) ranks below its full release.
+ */
+function versionPrecedence(version: string): {
+	core: number[]
+	prerelease: boolean
+} {
+	const withoutBuild = version.trim().replace(/^v/i, '').split('+')[0] ?? ''
+	const dashIndex = withoutBuild.indexOf('-')
+	const corePart =
+		dashIndex >= 0 ? withoutBuild.slice(0, dashIndex) : withoutBuild
+	const prerelease =
+		dashIndex >= 0 && withoutBuild.slice(dashIndex + 1).length > 0
+	const core = corePart.split('.').map((part) => Number.parseInt(part, 10) || 0)
+	return { core, prerelease }
 }
 
 export function isNewerVersion(candidate: string, baseline: string): boolean {
-	const a = versionCore(candidate)
-	const b = versionCore(baseline)
-	for (let i = 0; i < Math.max(a.length, b.length); i++) {
-		const diff = (a[i] ?? 0) - (b[i] ?? 0)
+	const a = versionPrecedence(candidate)
+	const b = versionPrecedence(baseline)
+	for (let i = 0; i < Math.max(a.core.length, b.core.length); i++) {
+		const diff = (a.core[i] ?? 0) - (b.core[i] ?? 0)
 		if (diff !== 0) return diff > 0
 	}
-	return false
+	return b.prerelease && !a.prerelease
+}
+
+/**
+ * Parses a GitHub `/releases/latest` payload against `currentVersion`.
+ * Returns `null` when the release is a draft/prerelease or not newer.
+ */
+export function parseLatestRelease(
+	payload: GithubLatestReleasePayload,
+	currentVersion: string
+): LatestRelease | null {
+	if (payload.draft || payload.prerelease) return null
+	const rawTag = payload.tag_name?.trim()
+	if (!rawTag) return null
+	const version = rawTag.replace(/^v/i, '')
+	if (!version || !isNewerVersion(version, currentVersion)) return null
+	const rawUrl = payload.html_url?.trim()
+	const url = rawUrl?.startsWith('https://') ? rawUrl : releasePageUrl(version)
+	const notes = payload.body?.trim() || null
+	return { version, url, notes }
+}
+
+/**
+ * Checks GitHub Releases for a newer version than `currentVersion`.
+ * Throws on network/HTTP failures so manual checks can notify the user.
+ */
+export async function fetchLatestRelease(
+	currentVersion: string,
+	signal?: AbortSignal
+): Promise<LatestRelease | null> {
+	const response = await fetch(LATEST_RELEASE_API_URL, {
+		headers: { Accept: 'application/vnd.github+json' },
+		signal,
+	})
+	if (!response.ok) {
+		throw new Error(`Latest release request failed: ${response.status}`)
+	}
+	const payload = (await response.json()) as GithubLatestReleasePayload
+	return parseLatestRelease(payload, currentVersion)
 }
 
 /**

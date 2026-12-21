@@ -6,28 +6,44 @@ import {
 	useQueryClient,
 } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
-import { check } from '@tauri-apps/plugin-updater'
 import { toastManager } from '../components/ui/toast'
 import { useTranslation } from '../i18n/react-i18next-compat'
 import {
+	IS_ANDROID,
 	IS_ANDROID_UPDATE_CHECK_ENABLED,
-	IS_MOBILE,
-	IS_WEB,
 	IS_FLATPAK,
+	IS_IOS,
+	IS_IOS_UPDATE_CHECK_ENABLED,
+	IS_WEB,
 } from '../lib/platform'
 import { invoke } from '../lib/platform-api'
 import { openExternalUrl } from '../lib/openExternalUrl'
-import { fetchReleaseNotes, shouldAnnounceUpdate } from '../lib/release-notes'
+import {
+	fetchLatestRelease,
+	fetchReleaseNotes,
+	shouldAnnounceUpdate,
+} from '../lib/release-notes'
 import { VERSION } from '../lib/version'
 import { useUpdaterStore } from '../store/updater-store'
 import { useTransferBusy } from './use-transfer-busy'
 import { isWindowsPortableBuild } from './use-windows-portable'
 
-type TauriUpdate = NonNullable<Awaited<ReturnType<typeof check>>>
+type TauriUpdate = {
+	download: (
+		onEvent?: (
+			event:
+				| { event: 'Started'; data: { contentLength?: number } }
+				| { event: 'Progress'; data: { chunkLength: number } }
+				| { event: 'Finished' }
+		) => void
+	) => Promise<void>
+	install: () => Promise<void>
+}
 
 /**
- * What a sideloaded Android check yields: there is nothing to install, only a
- * release page to open. Mirrors the `AndroidUpdate` the Rust command returns.
+ * What the Android native update check yields: a newer release tag, optional
+ * markdown release notes, and the GitHub Release page URL to open.
+ * Mirrors the `AndroidUpdate` the Rust command returns.
  */
 type AndroidUpdate = {
 	version: string
@@ -36,15 +52,15 @@ type AndroidUpdate = {
 }
 
 /**
- * One shape for both paths. `handle` is the plugin's `Update`, present only
- * where the app can install the release itself; `url` is set instead where it
- * can only point at one.
+ * One shape for all platforms. In lightweight GitHub Releases mode every
+ * platform sets `url` (the GitHub Release page) and leaves `handle` null so
+ * clicking Download opens the browser to grab the matching installer.
  */
 export type UpdateInfo = {
 	version: string
 	handle: TauriUpdate | null
 	url: string | null
-	/** Notes from the update manifest; the dialog prefers GitHub's. */
+	/** Notes from the release payload; the dialog prefers GitHub's tag notes. */
 	notes: string | null
 } | null
 
@@ -56,9 +72,13 @@ export type UpdateInfo = {
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 
 async function checkForUpdate(): Promise<UpdateInfo> {
-	// The updater plugin is registered `#[cfg(desktop)]`, so calling it on
-	// mobile always rejects. Sideloaded Android asks GitHub directly instead.
-	if (IS_MOBILE) {
+	// Web and Flatpak builds do not check GitHub releases in-app.
+	if (IS_WEB || IS_FLATPAK) {
+		return null
+	}
+	// Android uses the native HttpURLConnection bridge to avoid WebView TLS/CORS
+	// quirks while querying the same GitHub Releases latest endpoint.
+	if (IS_ANDROID) {
 		if (!IS_ANDROID_UPDATE_CHECK_ENABLED) return null
 		const update = await invoke<AndroidUpdate | null>('check_android_update')
 		return update
@@ -70,22 +90,29 @@ async function checkForUpdate(): Promise<UpdateInfo> {
 				}
 			: null
 	}
-	// Flatpak builds omit the updater plugin.
-	if (IS_WEB || IS_FLATPAK) {
-		return null
+	if (IS_IOS) {
+		if (!IS_IOS_UPDATE_CHECK_ENABLED) return null
+		const release = await fetchLatestRelease(VERSION)
+		return release
+			? {
+					version: release.version,
+					handle: null,
+					url: release.url,
+					notes: release.notes,
+				}
+			: null
 	}
-	// Portable ZIP users must download a new archive; applying the NSIS/MSI
-	// updater would install over / beside the extracted folder incorrectly.
+	// Portable ZIP users see their dedicated portable guidance card in settings.
 	if (await isWindowsPortableBuild()) {
 		return null
 	}
-	const update = await check()
-	return update
+	const release = await fetchLatestRelease(VERSION)
+	return release
 		? {
-				version: update.version,
-				handle: update,
-				url: null,
-				notes: update.body || null,
+				version: release.version,
+				handle: null,
+				url: release.url,
+				notes: release.notes,
 			}
 		: null
 }

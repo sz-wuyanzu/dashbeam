@@ -10,7 +10,7 @@ assignees: ''
 
 <!--
 Before filing, please check:
-https://github.com/tonyantony300/dashbeam/blob/main/docs/troubleshooting.md
+https://github.com/sz-wuyanzu/dashbeam/blob/main/docs/troubleshooting.md
 It's organised by symptom and covers every platform.
 -->
 
@@ -56,7 +56,7 @@ Logs make almost every report faster to resolve.
 For transfer, connection, relay or pairing problems, the easiest way is **Settings →
 General → Debug logging**, then restart, reproduce, and **Save diagnostics…**. If the app
 won't open or shows a blank window, use the `RUST_LOG` commands instead. Both are covered
-in [collecting logs](https://github.com/tonyantony300/dashbeam/blob/main/docs/troubleshooting.md#collecting-logs).
+in [collecting logs](https://github.com/sz-wuyanzu/dashbeam/blob/main/docs/troubleshooting.md#collecting-logs).
 
 Please open the file and check it before attaching. It includes IP addresses, device
 identifiers, your device name, and names of files you shared.

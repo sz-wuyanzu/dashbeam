@@ -15,7 +15,6 @@
 		"os:default",
 		"opener:default",
 		"notification:default",
-		"dialog:default",
-		"updater:default"
+		"dialog:default"
 	]
 }

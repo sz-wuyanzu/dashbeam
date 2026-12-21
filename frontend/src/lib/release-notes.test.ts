@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
 	isNewerVersion,
+	LATEST_RELEASE_API_URL,
 	parseInline,
+	parseLatestRelease,
 	parseReleaseNotes,
 	releasePageUrl,
 	shouldAnnounceUpdate,
@@ -145,6 +147,52 @@ test('isNewerVersion compares components numerically', () => {
 	assert.equal(isNewerVersion('0.7.3', '0.7.3'), false)
 	assert.equal(isNewerVersion('0.7.2', '0.7.3'), false)
 	assert.equal(isNewerVersion('v0.8', '0.7.9'), true)
+	assert.equal(isNewerVersion('1.0.0', '1.0.0-rc.1'), true)
+	assert.equal(isNewerVersion('1.0.0-rc.1', '1.0.0'), false)
+	assert.equal(isNewerVersion('1.0.0+build.5', '1.0.0'), false)
+})
+
+test('parseLatestRelease extracts newer GitHub releases and ignores drafts/prereleases', () => {
+	assert.equal(
+		LATEST_RELEASE_API_URL,
+		'https://api.github.com/repos/sz-wuyanzu/dashbeam/releases/latest'
+	)
+	assert.deepEqual(
+		parseLatestRelease(
+			{
+				tag_name: 'v1.1.0',
+				html_url: 'https://github.com/sz-wuyanzu/dashbeam/releases/tag/v1.1.0',
+				body: '  ## Highlights\n- Fix KVM  ',
+				draft: false,
+				prerelease: false,
+			},
+			'1.0.0'
+		),
+		{
+			version: '1.1.0',
+			url: 'https://github.com/sz-wuyanzu/dashbeam/releases/tag/v1.1.0',
+			notes: '## Highlights\n- Fix KVM',
+		}
+	)
+	assert.deepEqual(
+		parseLatestRelease({ tag_name: 'v1.2.0', body: '' }, '1.0.0'),
+		{
+			version: '1.2.0',
+			url: 'https://github.com/sz-wuyanzu/dashbeam/releases/tag/v1.2.0',
+			notes: null,
+		}
+	)
+	assert.equal(parseLatestRelease({ tag_name: 'v1.0.0' }, '1.0.0'), null)
+	assert.equal(parseLatestRelease({ tag_name: 'v0.9.9' }, '1.0.0'), null)
+	assert.equal(
+		parseLatestRelease({ tag_name: 'v2.0.0', draft: true }, '1.0.0'),
+		null
+	)
+	assert.equal(
+		parseLatestRelease({ tag_name: 'v2.0.0-rc.1', prerelease: true }, '1.0.0'),
+		null
+	)
+	assert.equal(parseLatestRelease({ tag_name: '' }, '1.0.0'), null)
 })
 
 test('an update is announced only on the first launch of a newer version', () => {

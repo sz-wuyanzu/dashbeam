@@ -119,13 +119,12 @@ class NativeUtils(private val activity: Activity) : Plugin(activity) {
             "com.android.externalstorage.documents"
 
         /**
-         * The manifest the desktop updater already reads, kept here rather than
+         * GitHub Releases latest endpoint, kept hardcoded here rather than
          * taken as an argument so this cannot become a general-purpose fetch
-         * primitive for the webview. Mirrors
-         * `tauri.conf.json` -> `plugins.updater.endpoints`.
+         * primitive for the webview.
          */
         private const val LATEST_MANIFEST_URL =
-            "https://github.com/sz-wuyanzu/dashbeam/releases/latest/download/latest.json"
+            "https://api.github.com/repos/sz-wuyanzu/dashbeam/releases/latest"
 
         private const val MANIFEST_TIMEOUT_MS = 15_000
 
@@ -357,7 +356,8 @@ class NativeUtils(private val activity: Activity) : Plugin(activity) {
                     // github.com 302s release assets to another host; both
                     // legs are https, so the built-in follower handles it.
                     instanceFollowRedirects = true
-                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "DashBeam-Android")
                 }
 
                 val status = connection.responseCode

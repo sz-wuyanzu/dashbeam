@@ -55,27 +55,33 @@ export const IS_PAIRING_CAPABLE = IS_DESKTOP || IS_MOBILE
  */
 export const IS_NEARBY_CAPABLE = IS_PAIRING_CAPABLE && !IS_IOS
 
-export const IS_FLATPAK = IS_TAURI && import.meta.env.VITE_IS_FLATPAK === 'true'
+export const IS_FLATPAK =
+	IS_TAURI && import.meta.env?.VITE_IS_FLATPAK === 'true'
 
 /**
  * Android APKs are sideloaded from GitHub releases, so those builds check for
- * a newer one and hand the user to the release page — they cannot install it
- * themselves. Opt-in per build, because a Play Store build must not do this:
- * Play forbids an app updating itself outside Play's own mechanism, and the
- * Play copy is signed by a different key, so its users could not install the
- * GitHub APK over it anyway. Only the APK release job sets this.
+ * a newer release and open the GitHub Release page in the browser. A Play Store
+ * build can disable this at build time with `VITE_ANDROID_UPDATE_CHECK=false`.
  */
 export const IS_ANDROID_UPDATE_CHECK_ENABLED =
-	IS_ANDROID && import.meta.env.VITE_ANDROID_UPDATE_CHECK === 'true'
+	IS_ANDROID && import.meta.env?.VITE_ANDROID_UPDATE_CHECK !== 'false'
 
 /**
- * Whether this build has an in-app updater at all. Flatpak updates through
- * `flatpak update` and a Play build through Play, so neither has anything to
- * check. The periodic check and every surface that displays it share this, so
- * they cannot drift — a check running with nothing to show it is how the
- * Android updater ended up unreachable.
+ * iOS IPAs are sideloaded from GitHub releases, so iOS builds also check the
+ * GitHub Releases API and open the release page to download newer builds.
+ */
+export const IS_IOS_UPDATE_CHECK_ENABLED =
+	IS_IOS && import.meta.env?.VITE_IOS_UPDATE_CHECK !== 'false'
+
+/**
+ * Whether this build has an in-app update checker at all. Flatpak updates
+ * through `flatpak update` and store builds can opt out via env flags. The
+ * periodic check and every surface that displays it share this flag so they
+ * cannot drift.
  *
  * Windows portable is excluded too, but only at runtime (`useIsWindowsPortable`).
  */
 export const IS_UPDATER_AVAILABLE =
-	(IS_DESKTOP && !IS_FLATPAK) || IS_ANDROID_UPDATE_CHECK_ENABLED
+	(IS_DESKTOP && !IS_FLATPAK) ||
+	IS_ANDROID_UPDATE_CHECK_ENABLED ||
+	IS_IOS_UPDATE_CHECK_ENABLED
