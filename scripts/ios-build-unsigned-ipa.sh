@@ -12,6 +12,10 @@ VERSION="${VERSION:-$(node -p "require('./package.json').version")}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/build/ios}"
 OUT_NAME="${OUT_NAME:-DashBeam-v${VERSION}-ios-unsigned.ipa}"
 OUT_IPA="${1:-$OUT_DIR/$OUT_NAME}"
+case "$OUT_IPA" in
+  /*) ;;
+  *) OUT_IPA="$ROOT_DIR/$OUT_IPA" ;;
+esac
 
 if ! command -v xcodebuild >/dev/null 2>&1; then
   echo "ERROR: xcodebuild not found (full Xcode is required for iOS builds)." >&2
