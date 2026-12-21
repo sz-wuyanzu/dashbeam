@@ -16,7 +16,7 @@ jobs:
     name: iOS · arm64 (unsigned IPA)
     permissions:
       contents: write
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 90
 
     steps:
