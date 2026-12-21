@@ -91,19 +91,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macos-arm64+x64
+          - label: macos-arm64
             platform: 'macos-latest'
             arch: aarch64
             rust_target: aarch64-apple-darwin
             args: '--target aarch64-apple-darwin'
-            extra_args: '--target x86_64-apple-darwin'
             cache_key: macos-aarch64
           - label: windows-x64
             platform: 'windows-latest'
             arch: x86_64
             rust_target: x86_64-pc-windows-msvc
             args: '--target x86_64-pc-windows-msvc --bundles nsis,msi'
-            extra_args: ''
             cache_key: windows-x86_64
 
     runs-on: ${{ matrix.platform }}
@@ -126,7 +124,7 @@ jobs:
         uses: dtolnay/rust-toolchain@3056ad9b1fc916cb9a55f7f72ae4a848b7d50249 # 1.91.0
         with:
           components: rustfmt
-          targets: "${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.rust_target }}"
+          targets: "${{ matrix.rust_target }}"
 
       - name: Install NSIS (Windows only)
         if: matrix.platform == 'windows-latest'
@@ -201,7 +199,6 @@ jobs:
           set -eux
           rustup show
           rustup target add aarch64-apple-darwin
-          rustup target add x86_64-apple-darwin
           rustup target list --installed
 
       - name: Import Apple certificate and configure signing (macOS only, optional)
@@ -273,22 +270,6 @@ jobs:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           tagName: ${{ github.ref_name }}
           args: ${{ matrix.args }}
-          releaseDraft: true
-          prerelease: false
-          uploadUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}
-          retryAttempts: 2
-
-      - name: Build secondary target (macOS x64)
-        if: matrix.extra_args != ''
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: ./src-tauri
-          tauriScript: 'pnpm run tauri'
-          releaseId: ${{ needs.prepare-release.outputs.release_id }}
-          tagName: ${{ github.ref_name }}
-          args: ${{ matrix.extra_args }}
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}
