@@ -31,6 +31,20 @@ export const IS_WINDOWS = IS_TAURI && platform.includes('windows')
 export const IS_LINUX = IS_TAURI && platform.includes('linux')
 export const IS_DESKTOP =
 	IS_TAURI && !IS_MOBILE && (IS_MACOS || IS_WINDOWS || IS_LINUX)
+/** Local hosts file management is supported on macOS and Windows desktop builds. */
+export const IS_HOSTS_SUPPORTED = IS_MACOS || IS_WINDOWS
+/** IMAP mailbox OTP watcher is supported on desktop and Android builds. */
+export const IS_MAIL_WATCHER_SUPPORTED = IS_DESKTOP || IS_ANDROID
+/** Cross-screen KVM (keyboard/mouse sharing) is supported on macOS and Windows desktop builds. */
+export const IS_KVM_SUPPORTED = IS_MACOS || IS_WINDOWS
+/** Show KVM settings on supported desktop builds and in local dev browser previews. */
+export const SHOW_KVM_SETTINGS =
+	IS_KVM_SUPPORTED || (IS_WEB && Boolean(import.meta.env?.DEV))
+/** Remote touchpad + keyboard KVM controller is supported on Android builds. */
+export const IS_KVM_TOUCHPAD_SUPPORTED = IS_ANDROID
+/** Show mobile touchpad route on Android and in local dev browser previews. */
+export const SHOW_KVM_TOUCHPAD =
+	IS_KVM_TOUCHPAD_SUPPORTED || (IS_WEB && Boolean(import.meta.env?.DEV))
 /** Persistent pairing node (host/join/invite) — every native app, not web. */
 export const IS_PAIRING_CAPABLE = IS_DESKTOP || IS_MOBILE
 /**

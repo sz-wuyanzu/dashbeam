@@ -8,15 +8,19 @@ import {
 	IS_DESKTOP,
 	IS_LINUX,
 	IS_MACOS,
+	IS_MAIL_WATCHER_SUPPORTED,
+	IS_MOBILE,
 	IS_PAIRING_CAPABLE,
 	IS_TAURI,
 	IS_UPDATER_AVAILABLE,
 	IS_WEB,
 	IS_WINDOWS,
+	SHOW_KVM_SETTINGS,
 } from '@/lib/platform'
 import { invoke, listen, listenForReceiveLinks } from '@/lib/platform-api'
 import { ticketFromReceiveLink } from '@/lib/receive-link'
 import { relayFallbackToastDescriptionKey } from '@/lib/relay-fallback-toast'
+import { cn } from '@/lib/utils'
 import { useSenderStore } from '@/store/sender-store'
 import { useTransferTabStore } from '@/store/transfer-tab-store'
 import { useAutostartFirstRun } from '../../hooks/useAutostartFirstRun'
@@ -37,6 +41,7 @@ import {
 } from '../receiver/ReceiverProvider'
 import { SenderProvider } from '../sender/SenderProvider'
 import { WindowsContextMenuSync } from '../settings/system-tray/context-menu-toggle'
+import { KvmGlobalAuthHost } from '../settings/kvm/KvmGlobalAuthHost'
 import { TitleBar } from '../TitleBar'
 import {
 	DesktopWorkbenchRail,
@@ -135,8 +140,9 @@ export function RootLayout() {
 				{IS_PAIRING_CAPABLE && <NearbyPairRequestDialog />}
 				{IS_PAIRING_CAPABLE && <NearbyVerificationDialog />}
 				{IS_PAIRING_CAPABLE && <ChatGlobalSync />}
-				{IS_DESKTOP && <OtpGlobalSync />}
+				{IS_MAIL_WATCHER_SUPPORTED && <OtpGlobalSync />}
 				{IS_DESKTOP && <FloatingBallBridge />}
+				{IS_TAURI && SHOW_KVM_SETTINGS && <KvmGlobalAuthHost />}
 				<main
 					className={
 						IS_WEB
@@ -148,7 +154,7 @@ export function RootLayout() {
 
 					{IS_MACOS && (
 						<div
-							className="h-9 shrink-0 flex items-center justify-end px-4 border-b border-border/50"
+							className="h-9 shrink-0 flex items-center justify-end px-4 border-b border-border/60 bg-background/72 backdrop-blur-xl"
 							data-tauri-drag-region
 						>
 							<WorkbenchTopTransferPill />
@@ -160,7 +166,13 @@ export function RootLayout() {
 							<DesktopWorkbenchRail />
 							<div className="flex flex-1 min-w-0 min-h-0 flex-col">
 								{!IS_MACOS ? (
-									<div className="flex justify-end px-4 pt-2 empty:hidden">
+									<div
+										className={cn(
+											'flex justify-end px-4 pt-2 empty:hidden',
+											IS_MOBILE &&
+												'pt-[calc(0.5rem+var(--safe-area-top))] pr-[calc(1rem+var(--safe-area-right))]'
+										)}
+									>
 										<WorkbenchTopTransferPill />
 									</div>
 								) : null}
@@ -172,7 +184,7 @@ export function RootLayout() {
 					)}
 
 					<MobileWorkbenchBottomNav />
-					<AppFooter />
+					{!(IS_TAURI && IS_MOBILE) ? <AppFooter /> : null}
 				</main>
 			</ReceiverProvider>
 		</SenderProvider>

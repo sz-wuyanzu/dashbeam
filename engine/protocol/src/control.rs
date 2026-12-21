@@ -13,6 +13,35 @@ pub const CHAT_INVITE_MAX_THUMBNAIL_BYTES: usize = 512 * 1024;
 /// Maximum UTF-8 byte length for a display filename inside a chat invite attachment payload.
 pub const CHAT_INVITE_MAX_NAME_BYTES: usize = 512;
 
+/// Maximum UTF-8 byte length for a group chat display name.
+pub const CHAT_GROUP_MAX_NAME_BYTES: usize = 128;
+
+/// Maximum number of members permitted in a single group chat.
+pub const CHAT_GROUP_MAX_MEMBERS: usize = 32;
+
+fn clamp_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() > max_bytes {
+        let mut end = max_bytes;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+}
+
+fn sanitize_optional_text(value: Option<String>, max_bytes: usize) -> Option<String> {
+    let mut trimmed = value?.trim().to_string();
+    if trimmed.is_empty() {
+        return None;
+    }
+    clamp_utf8(&mut trimmed, max_bytes);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChatAttachmentKind {
@@ -32,6 +61,10 @@ pub struct ChatInviteAttachment {
     pub total_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_data_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
 }
 
 impl ChatInviteAttachment {
@@ -44,16 +77,10 @@ impl ChatInviteAttachment {
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
     }
 
-    /// Clamps display name and strips unsafe/oversized thumbnail data URLs before
-    /// sending over the wire or surfacing to the UI.
+    /// Clamps display name, optional group metadata, and strips unsafe/oversized
+    /// thumbnail data URLs before sending over the wire or surfacing to the UI.
     pub fn sanitized(mut self) -> Self {
-        if self.name.len() > CHAT_INVITE_MAX_NAME_BYTES {
-            let mut end = CHAT_INVITE_MAX_NAME_BYTES;
-            while end > 0 && !self.name.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.name.truncate(end);
-        }
+        clamp_utf8(&mut self.name, CHAT_INVITE_MAX_NAME_BYTES);
         if self
             .thumbnail_data_url
             .as_deref()
@@ -61,8 +88,40 @@ impl ChatInviteAttachment {
         {
             self.thumbnail_data_url = None;
         }
+        self.group_id = sanitize_optional_text(self.group_id, 128);
+        self.group_name = sanitize_optional_text(self.group_name, CHAT_GROUP_MAX_NAME_BYTES);
         self
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatGroupMemberWire {
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub device_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatGroupWire {
+    pub id: String,
+    pub name: String,
+    pub created_by: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub version: u64,
+    #[serde(default)]
+    pub members: Vec<ChatGroupMemberWire>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupSyncAction {
+    Upsert,
+    Leave,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,6 +194,36 @@ pub enum ControlMessage {
         message_id: String,
         received_at: u64,
     },
+    /// Synchronizes group chat metadata (create, rename, add members, or leave).
+    GroupSync {
+        action: GroupSyncAction,
+        group: ChatGroupWire,
+        #[serde(default)]
+        sender_name: String,
+    },
+    /// Receiver acknowledgement confirming `GroupSync` was processed locally.
+    GroupSyncAck {
+        group_id: String,
+        version: u64,
+        received_at: u64,
+    },
+    /// Paired quick-chat group plain text message delivered over `CONTROL_ALPN`.
+    GroupTextMessage {
+        group_id: String,
+        message_id: String,
+        text: String,
+        sent_at: u64,
+        #[serde(default)]
+        sender_name: String,
+        #[serde(default)]
+        group_name: String,
+    },
+    /// Receiver acknowledgement confirming `GroupTextMessage` was persisted locally.
+    GroupTextAck {
+        group_id: String,
+        message_id: String,
+        received_at: u64,
+    },
 }
 
 impl ControlMessage {
@@ -153,6 +242,10 @@ impl ControlMessage {
             Self::PairRequest { .. } => "pair-request",
             Self::TextMessage { .. } => "text-message",
             Self::TextAck { .. } => "text-ack",
+            Self::GroupSync { .. } => "group-sync",
+            Self::GroupSyncAck { .. } => "group-sync-ack",
+            Self::GroupTextMessage { .. } => "group-text-message",
+            Self::GroupTextAck { .. } => "group-text-ack",
         }
     }
 }
@@ -401,6 +494,37 @@ mod nearby_message_tests {
                 message_id: String::new(),
                 received_at: 0,
             },
+            ControlMessage::GroupSync {
+                action: super::GroupSyncAction::Upsert,
+                group: super::ChatGroupWire {
+                    id: String::new(),
+                    name: String::new(),
+                    created_by: String::new(),
+                    created_at: 0,
+                    updated_at: 0,
+                    version: 1,
+                    members: Vec::new(),
+                },
+                sender_name: String::new(),
+            },
+            ControlMessage::GroupSyncAck {
+                group_id: String::new(),
+                version: 1,
+                received_at: 0,
+            },
+            ControlMessage::GroupTextMessage {
+                group_id: String::new(),
+                message_id: String::new(),
+                text: String::new(),
+                sent_at: 0,
+                sender_name: String::new(),
+                group_name: String::new(),
+            },
+            ControlMessage::GroupTextAck {
+                group_id: String::new(),
+                message_id: String::new(),
+                received_at: 0,
+            },
         ];
 
         for message in samples {
@@ -463,6 +587,8 @@ mod nearby_message_tests {
                 item_count: 1,
                 total_bytes: 2048,
                 thumbnail_data_url: Some("data:image/jpeg;base64,abc".to_string()),
+                group_id: Some("grp-1".to_string()),
+                group_name: Some("Design Team".to_string()),
             }),
         };
         let encoded = serde_json::to_value(&with_chat).unwrap();
@@ -474,6 +600,8 @@ mod nearby_message_tests {
                 assert_eq!(att.message_id, "msg-1");
                 assert_eq!(att.kind, super::ChatAttachmentKind::Image);
                 assert_eq!(att.name, "clip.png");
+                assert_eq!(att.group_id.as_deref(), Some("grp-1"));
+                assert_eq!(att.group_name.as_deref(), Some("Design Team"));
             }
             other => panic!("expected Invite with attachment, got {other:?}"),
         }
@@ -485,10 +613,19 @@ mod nearby_message_tests {
             item_count: 1,
             total_bytes: 100,
             thumbnail_data_url: Some("https://evil.example/track.png".to_string()),
+            group_id: Some("   ".to_string()),
+            group_name: Some("群".repeat(100)),
         }
         .sanitized();
         assert!(unsafe_thumb.name.len() <= super::CHAT_INVITE_MAX_NAME_BYTES);
         assert!(unsafe_thumb.thumbnail_data_url.is_none());
+        assert!(unsafe_thumb.group_id.is_none());
+        assert!(
+            unsafe_thumb
+                .group_name
+                .as_deref()
+                .is_some_and(|name| name.len() <= super::CHAT_GROUP_MAX_NAME_BYTES)
+        );
 
         let valid_thumb = super::ChatInviteAttachment {
             message_id: "msg-3".to_string(),
@@ -497,6 +634,8 @@ mod nearby_message_tests {
             item_count: 1,
             total_bytes: 100,
             thumbnail_data_url: Some("DATA:IMAGE/PNG;base64,AA==".to_string()),
+            group_id: None,
+            group_name: None,
         }
         .sanitized();
         assert!(valid_thumb.thumbnail_data_url.is_some());
@@ -541,6 +680,116 @@ mod nearby_message_tests {
                 assert_eq!(received_at, 1_700_000_000_123);
             }
             other => panic!("expected TextAck, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn group_sync_and_text_round_trip() {
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let sync = ControlMessage::GroupSync {
+            action: super::GroupSyncAction::Upsert,
+            group: super::ChatGroupWire {
+                id: "grp-1".to_string(),
+                name: "Dev Mesh".to_string(),
+                created_by: "aa".repeat(32),
+                created_at: 1_700_000_000_000,
+                updated_at: 1_700_000_000_100,
+                version: 2,
+                members: vec![
+                    super::ChatGroupMemberWire {
+                        endpoint_id: "aa".repeat(32),
+                        display_name: "Mac".to_string(),
+                        device_type: "laptop".to_string(),
+                    },
+                    super::ChatGroupMemberWire {
+                        endpoint_id: "bb".repeat(32),
+                        display_name: "Phone".to_string(),
+                        device_type: "phone".to_string(),
+                    },
+                ],
+            },
+            sender_name: "Mac".to_string(),
+        };
+        write_message(&mut client, &sync).await.unwrap();
+        match read_message(&mut server).await.unwrap() {
+            ControlMessage::GroupSync {
+                action,
+                group,
+                sender_name,
+            } => {
+                assert_eq!(action, super::GroupSyncAction::Upsert);
+                assert_eq!(group.id, "grp-1");
+                assert_eq!(group.version, 2);
+                assert_eq!(group.members.len(), 2);
+                assert_eq!(sender_name, "Mac");
+            }
+            other => panic!("expected GroupSync, got {other:?}"),
+        }
+
+        let sync_ack = ControlMessage::GroupSyncAck {
+            group_id: "grp-1".to_string(),
+            version: 2,
+            received_at: 1_700_000_000_200,
+        };
+        write_message(&mut server, &sync_ack).await.unwrap();
+        match read_message(&mut client).await.unwrap() {
+            ControlMessage::GroupSyncAck {
+                group_id,
+                version,
+                received_at,
+            } => {
+                assert_eq!(group_id, "grp-1");
+                assert_eq!(version, 2);
+                assert_eq!(received_at, 1_700_000_000_200);
+            }
+            other => panic!("expected GroupSyncAck, got {other:?}"),
+        }
+
+        let gmsg = ControlMessage::GroupTextMessage {
+            group_id: "grp-1".to_string(),
+            message_id: "gmsg-1".to_string(),
+            text: "hi team".to_string(),
+            sent_at: 1_700_000_000_300,
+            sender_name: "Mac".to_string(),
+            group_name: "Dev Mesh".to_string(),
+        };
+        write_message(&mut client, &gmsg).await.unwrap();
+        match read_message(&mut server).await.unwrap() {
+            ControlMessage::GroupTextMessage {
+                group_id,
+                message_id,
+                text,
+                sent_at,
+                sender_name,
+                group_name,
+            } => {
+                assert_eq!(group_id, "grp-1");
+                assert_eq!(message_id, "gmsg-1");
+                assert_eq!(text, "hi team");
+                assert_eq!(sent_at, 1_700_000_000_300);
+                assert_eq!(sender_name, "Mac");
+                assert_eq!(group_name, "Dev Mesh");
+            }
+            other => panic!("expected GroupTextMessage, got {other:?}"),
+        }
+
+        let gack = ControlMessage::GroupTextAck {
+            group_id: "grp-1".to_string(),
+            message_id: "gmsg-1".to_string(),
+            received_at: 1_700_000_000_400,
+        };
+        write_message(&mut server, &gack).await.unwrap();
+        match read_message(&mut client).await.unwrap() {
+            ControlMessage::GroupTextAck {
+                group_id,
+                message_id,
+                received_at,
+            } => {
+                assert_eq!(group_id, "grp-1");
+                assert_eq!(message_id, "gmsg-1");
+                assert_eq!(received_at, 1_700_000_000_400);
+            }
+            other => panic!("expected GroupTextAck, got {other:?}"),
         }
     }
 }

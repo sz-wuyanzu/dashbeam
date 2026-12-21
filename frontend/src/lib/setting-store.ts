@@ -1,6 +1,7 @@
 import type { StateStorage } from 'zustand/middleware'
 import type { AppSettingsState } from '../store/app-setting'
 import { IS_WEB } from './platform'
+import { DEFAULT_WORKBENCH_NAV_ORDER } from './workbench-nav'
 
 export const SETTING_FILE = 'settings.json'
 
@@ -33,6 +34,7 @@ export const defaultAppSettings: AppSettingsState = {
 	floatingBallEnabled: true,
 	floatingBallMode: 'orb',
 	floatingBallPrivacy: false,
+	workbenchNavOrder: [...DEFAULT_WORKBENCH_NAV_ORDER],
 }
 
 const webSettingStorage: StateStorage = {

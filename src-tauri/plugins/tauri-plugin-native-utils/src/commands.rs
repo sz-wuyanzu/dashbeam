@@ -103,3 +103,28 @@ pub(crate) async fn write_text_to_uri<R: Runtime>(
 pub(crate) async fn fetch_update_manifest<R: Runtime>(app: AppHandle<R>) -> Result<String> {
     app.native_utils().fetch_update_manifest()
 }
+
+#[command]
+pub(crate) async fn read_clipboard_text<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<ClipboardTextResponse> {
+    app.native_utils().read_clipboard_text()
+}
+
+#[command]
+pub(crate) async fn write_clipboard_text<R: Runtime>(
+    app: AppHandle<R>,
+    text: String,
+) -> Result<()> {
+    app.native_utils()
+        .write_clipboard_text(WriteClipboardTextArgs { text })
+}
+
+#[command]
+pub(crate) async fn set_keep_screen_on<R: Runtime>(
+    app: AppHandle<R>,
+    enabled: bool,
+) -> Result<()> {
+    app.native_utils()
+        .set_keep_screen_on(SetKeepScreenOnArgs { enabled })
+}

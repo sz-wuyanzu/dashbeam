@@ -200,3 +200,38 @@ export async function onShareReceived(
 		void listener.unregister()
 	}
 }
+
+export async function readClipboardText(): Promise<string | null> {
+	if (!IS_TAURI) return null
+	try {
+		const res = await invoke<{ text?: string | null }>(
+			'plugin:native-utils|read_clipboard_text'
+		)
+		return res?.text ?? null
+	} catch {
+		return null
+	}
+}
+
+export async function writeClipboardText(text: string): Promise<boolean> {
+	if (!IS_TAURI) return false
+	try {
+		await invoke<void>('plugin:native-utils|write_clipboard_text', {
+			text,
+		})
+		return true
+	} catch {
+		return false
+	}
+}
+
+export async function setKeepScreenOn(enabled: boolean): Promise<void> {
+	if (!IS_TAURI) return
+	try {
+		await invoke<void>('plugin:native-utils|set_keep_screen_on', {
+			enabled,
+		})
+	} catch {
+		// Best-effort on unsupported platforms.
+	}
+}

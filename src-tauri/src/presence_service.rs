@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use engine::{should_run_background_presence, NodeService};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager as _};
 use tauri_plugin_native_utils::NativeUtilsExt;
 
 use crate::state::AppStateMutex;
@@ -24,14 +24,22 @@ pub async fn refresh(app: &AppHandle, state: &AppStateMutex) {
         guard.node.clone()
     };
 
-    apply(app, wanted(node).await).await;
+    apply(app, wanted(app, node).await).await;
 }
 
 /// Whether presence is worth keeping alive right now.
 ///
 /// A node that failed to initialise has no connections and no publisher, so
-/// there is nothing for the service to protect.
-async fn wanted(node: Option<Arc<NodeService>>) -> bool {
+/// there is nothing for the service to protect unless an enabled IMAP mailbox
+/// watcher still needs background execution.
+async fn wanted(app: &AppHandle, node: Option<Arc<NodeService>>) -> bool {
+    if app
+        .try_state::<Arc<crate::mail_watcher::MailWatcherManager>>()
+        .is_some_and(|watcher| watcher.has_enabled_accounts())
+    {
+        return true;
+    }
+
     let Some(node) = node else {
         return false;
     };

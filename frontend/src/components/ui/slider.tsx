@@ -43,7 +43,7 @@ function Slider({
 				data-slot="slider-control"
 			>
 				<SliderPrimitive.Track
-					className="relative grow select-none before:absolute before:rounded-full before:bg-input data-[orientation=horizontal]:h-1 data-[orientation=vertical]:h-full data-[orientation=horizontal]:w-full data-[orientation=vertical]:w-1 data-[orientation=horizontal]:before:inset-x-0.5 data-[orientation=vertical]:before:inset-x-0 data-[orientation=horizontal]:before:inset-y-0 data-[orientation=vertical]:before:inset-y-0.5"
+					className="relative grow select-none before:absolute before:rounded-full before:bg-foreground/[0.12] dark:before:bg-white/[0.16] data-[orientation=horizontal]:h-1.5 data-[orientation=vertical]:h-full data-[orientation=horizontal]:w-full data-[orientation=vertical]:w-1.5 data-[orientation=horizontal]:before:inset-x-0.5 data-[orientation=vertical]:before:inset-x-0 data-[orientation=horizontal]:before:inset-y-0 data-[orientation=vertical]:before:inset-y-0.5"
 					data-slot="slider-track"
 				>
 					<SliderPrimitive.Indicator
@@ -52,7 +52,7 @@ function Slider({
 					/>
 					{Array.from({ length: _values.length }, (_, index) => (
 						<SliderPrimitive.Thumb
-							className="block size-5 shrink-0 select-none rounded-full border border-input bg-white not-dark:bg-clip-padding shadow-xs/5 outline-none transition-[box-shadow,scale] before:absolute before:inset-0 before:rounded-full before:shadow-[0_1px_--theme(--color-black/6%)] focus-visible:ring-[3px] focus-visible:ring-ring/24 has-focus-visible:ring-[3px] has-focus-visible:ring-ring/24 data-dragging:scale-120 data-dragging:ring-[3px] data-dragging:ring-ring/24 sm:size-4 dark:border-background dark:data-dragging:ring-ring/48 dark:focus-visible:ring-ring/48 [:focus-visible,[data-dragging]]:shadow-none"
+							className="block size-5 shrink-0 select-none rounded-full border border-black/[0.08] bg-white shadow-[0_1px_4px_rgba(0,0,0,0.22),0_0.5px_1px_rgba(0,0,0,0.12)] outline-none transition-[box-shadow,scale] focus-visible:ring-[3px] focus-visible:ring-primary/30 has-focus-visible:ring-[3px] has-focus-visible:ring-primary/30 data-dragging:scale-115 data-dragging:ring-[3px] data-dragging:ring-primary/30 sm:size-4.5 dark:border-white/15"
 							data-slot="slider-thumb"
 							key={String(index)}
 						/>

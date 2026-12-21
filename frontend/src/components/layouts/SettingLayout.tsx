@@ -29,8 +29,8 @@ export function SettingLayout() {
 						// sides are the screen edges: pad the content past the system bars.
 						// The footer below it already clears the bottom one.
 						className={cn(
-							'flex flex-col gap-4 pt-4 outline-none',
-							'pl-[calc(1rem+var(--safe-area-left))] pr-[calc(1rem+var(--safe-area-right))]',
+							'mx-auto flex w-full max-w-3xl flex-col gap-5 pt-5 outline-none',
+							'pl-[calc(1.25rem+var(--safe-area-left))] pr-[calc(1.25rem+var(--safe-area-right))]',
 							'pb-12'
 						)}
 						initial={{ opacity: 0 }}

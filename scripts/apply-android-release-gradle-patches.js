@@ -26,6 +26,69 @@ function gitApply(patchFile) {
 	return r.status === 0
 }
 
+function applyDependenciesInfoFallback(content) {
+	const marker = '    buildFeatures {\n        buildConfig = true\n    }'
+	if (!content.includes(marker)) {
+		return null
+	}
+	return content.replace(
+		marker,
+		`${marker}\n\n    dependenciesInfo {\n        includeInApk = false\n        includeInBundle = false\n    }`
+	)
+}
+
+function applySigningFallback(content) {
+	let updated = content
+	if (!updated.includes('import java.io.FileInputStream')) {
+		updated = updated.replace(
+			'import java.util.Properties\n',
+			'import java.util.Properties\nimport java.io.FileInputStream\n'
+		)
+	}
+
+	const signingBlock = `    signingConfigs {
+        create("release") {
+            val keystorePropertiesFile = rootProject.file("keystore.properties")
+            val keystoreProperties = Properties()
+            if (keystorePropertiesFile.exists()) {
+                keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+            }
+
+            fun requiredProp(name: String): String {
+                return keystoreProperties.getProperty(name)
+                    ?: throw GradleException(
+                        "Missing '$name' in \${keystorePropertiesFile.absolutePath}. " +
+                            "Expected keys: keyAlias, keyPassword, storeFile, storePassword"
+                    )
+            }
+
+            keyAlias = requiredProp("keyAlias")
+            keyPassword = requiredProp("keyPassword")
+            storeFile = file(requiredProp("storeFile"))
+            storePassword = requiredProp("storePassword")
+        }
+    }\n`
+
+	if (!updated.includes('    buildTypes {\n')) {
+		return null
+	}
+	updated = updated.replace(
+		'    buildTypes {\n',
+		`${signingBlock}    buildTypes {\n`
+	)
+
+	const releaseMarker = '        getByName("release") {\n'
+	if (!updated.includes(releaseMarker)) {
+		return null
+	}
+	updated = updated.replace(
+		releaseMarker,
+		`${releaseMarker}            signingConfig = signingConfigs.getByName("release")\n`
+	)
+
+	return updated
+}
+
 if (!fs.existsSync(buildGradle)) {
 	console.error('apply-android-release-gradle-patches: missing', buildGradle)
 	console.error('Run `npx tauri android build --apk` (or android init) first.')
@@ -36,14 +99,25 @@ let content = fs.readFileSync(buildGradle, 'utf8')
 
 if (!content.includes('dependenciesInfo')) {
 	const p = path.join(patchDir, '01-fdroid-gradle.patch')
-	if (!gitApply(p)) {
-		console.error(
-			'apply-android-release-gradle-patches: 01-fdroid-gradle.patch failed.',
-			'Regenerate against scripts/patches/android-app-build.gradle.kts.vanilla if Tauri updated the template.'
+	if (gitApply(p)) {
+		console.log(
+			'apply-android-release-gradle-patches: applied',
+			path.basename(p)
 		)
-		process.exit(1)
+	} else {
+		const patched = applyDependenciesInfoFallback(content)
+		if (!patched) {
+			console.error(
+				'apply-android-release-gradle-patches: failed to apply dependenciesInfo patch to',
+				buildGradle
+			)
+			process.exit(1)
+		}
+		fs.writeFileSync(buildGradle, patched)
+		console.log(
+			'apply-android-release-gradle-patches: applied dependenciesInfo via template fallback'
+		)
 	}
-	console.log('apply-android-release-gradle-patches: applied', path.basename(p))
 } else {
 	console.log(
 		'apply-android-release-gradle-patches: skip 01 (dependenciesInfo already present)'
@@ -57,13 +131,25 @@ const needsSigningPatch =
 
 if (needsSigningPatch) {
 	const p = path.join(patchDir, '02-signing-gradle.patch')
-	if (!gitApply(p)) {
-		console.error(
-			'apply-android-release-gradle-patches: 02-signing-gradle.patch failed.'
+	if (gitApply(p)) {
+		console.log(
+			'apply-android-release-gradle-patches: applied',
+			path.basename(p)
 		)
-		process.exit(1)
+	} else {
+		const patched = applySigningFallback(content)
+		if (!patched) {
+			console.error(
+				'apply-android-release-gradle-patches: failed to apply signingConfig patch to',
+				buildGradle
+			)
+			process.exit(1)
+		}
+		fs.writeFileSync(buildGradle, patched)
+		console.log(
+			'apply-android-release-gradle-patches: applied signingConfig via template fallback'
+		)
 	}
-	console.log('apply-android-release-gradle-patches: applied', path.basename(p))
 } else if (fs.existsSync(keystoreProps)) {
 	console.log(
 		'apply-android-release-gradle-patches: skip 02 (release signing already present)'

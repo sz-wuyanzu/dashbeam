@@ -49,19 +49,22 @@ export function AppFooter() {
 
 	return (
 		<div
-			className="w-full min-h-10 items-center flex bg-background/50 border-t border-border backdrop-blur-md"
+			className="w-full min-h-9 items-center flex bg-background/72 border-t border-border/70 backdrop-blur-xl"
 			style={{
-				paddingTop: '0.5rem',
-				paddingBottom: 'calc(0.5rem + var(--safe-area-bottom))',
+				paddingTop: '0.375rem',
+				paddingBottom: 'calc(0.375rem + var(--safe-area-bottom))',
 				paddingLeft: 'calc(1rem + var(--safe-area-left))',
 				paddingRight: 'calc(1rem + var(--safe-area-right))',
 			}}
 		>
-			<div className="space-x-2 flex-1 w-full flex items-center">
-				<span className="text-sm text-muted-foreground ml-1">
+			<div className="gap-1.5 flex-1 w-full flex items-center">
+				<span className="text-xs font-medium tabular-nums text-muted-foreground/85 ml-0.5">
 					{VERSION_DISPLAY}
 				</span>
-				<Separator className="hidden h-6 sm:block" orientation="vertical" />
+				<Separator
+					className="hidden h-4 sm:block opacity-60"
+					orientation="vertical"
+				/>
 
 				{CONTACTS.map((contact) => (
 					<a
@@ -73,27 +76,27 @@ export function AppFooter() {
 						aria-label={contact['aria-label']}
 						className={cn(
 							buttonVariants({
-								size: 'icon-sm',
-								variant: 'outline',
+								size: 'icon-xs',
+								variant: 'ghost',
 							}),
-							'hidden sm:inline-flex'
+							'hidden sm:inline-flex text-muted-foreground hover:text-foreground'
 						)}
 					>
 						{contact.icon}
 					</a>
 				))}
 			</div>
-			<div className="flex flex-1 items-center justify-end gap-2">
+			<div className="flex flex-1 items-center justify-end gap-1.5">
 				{!IS_TAURI && IS_PAIRING_CAPABLE ? (
 					isSharing ? (
 						<span
 							aria-disabled
 							className={cn(
 								buttonVariants({
-									variant: 'outline',
+									variant: 'ghost',
 									size: 'sm',
 								}),
-								'pointer-events-none opacity-64 text-xs sm:text-sm'
+								'pointer-events-none opacity-50 text-xs'
 							)}
 						>
 							<MonitorSmartphone />
@@ -104,10 +107,10 @@ export function AppFooter() {
 							to="/settings/devices"
 							className={cn(
 								buttonVariants({
-									variant: 'outline',
+									variant: 'ghost',
 									size: 'sm',
 								}),
-								'text-xs sm:text-sm'
+								'text-xs'
 							)}
 						>
 							<MonitorSmartphone />
@@ -124,10 +127,10 @@ export function AppFooter() {
 							aria-label={t('settings.title')}
 							className={cn(
 								buttonVariants({
-									size: 'icon-sm',
-									variant: 'outline',
+									size: 'icon-xs',
+									variant: 'ghost',
 								}),
-								'pointer-events-none opacity-64'
+								'pointer-events-none opacity-50'
 							)}
 						>
 							<SettingsIcon />
@@ -136,8 +139,8 @@ export function AppFooter() {
 						<Link
 							to="/settings"
 							className={buttonVariants({
-								size: 'icon-sm',
-								variant: 'outline',
+								size: 'icon-xs',
+								variant: 'ghost',
 							})}
 							aria-label={t('settings.title')}
 						>

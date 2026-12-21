@@ -92,3 +92,21 @@ pub struct ExportToMediaStoreResult {
     /// Human-readable destination, e.g. `Download/DashBeam`.
     pub display_path: String,
 }
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardTextResponse {
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteClipboardTextArgs {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetKeepScreenOnArgs {
+    pub enabled: bool,
+}

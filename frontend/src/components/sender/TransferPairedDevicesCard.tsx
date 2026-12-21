@@ -115,14 +115,14 @@ export function TransferPairedDevicesCard() {
 						<span>{t('common:sender.pairedDevices.loading')}</span>
 					</div>
 				) : sortedDevices.length === 0 ? (
-					<div className="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground space-y-1.5">
+					<div className="rounded-[14px] border border-dashed border-border/80 bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground space-y-1.5">
 						<p className="font-medium text-foreground">
 							{t('common:sender.sharingActive.devices.emptyTitle')}
 						</p>
 						<p>{t('common:sender.sharingActive.devices.emptyHint')}</p>
 						<Link
 							to="/settings/devices"
-							className="inline-block underline underline-offset-2 hover:text-foreground"
+							className="inline-block font-medium text-primary hover:underline underline-offset-2"
 						>
 							{t('common:sender.sharingActive.devices.manageInSettings')}
 						</Link>
@@ -157,15 +157,15 @@ export function TransferPairedDevicesCard() {
 							return (
 								<div
 									key={device.endpoint_id}
-									className="flex items-center justify-between gap-2.5 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs"
+									className="flex items-center justify-between gap-2.5 rounded-[14px] border border-border/70 bg-muted/25 px-3 py-2.5 text-xs transition-colors hover:bg-muted/45"
 								>
 									<div className="flex items-center gap-2.5 min-w-0">
-										<div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+										<div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-border/75 bg-card text-foreground/80 shadow-2xs">
 											<Icon className="h-4 w-4" />
 											<span
 												className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-card ${
 													active && device.online
-														? 'bg-emerald-500'
+														? 'bg-[#34c759] dark:bg-[#30d158]'
 														: 'bg-muted-foreground/40'
 												}`}
 											/>
@@ -176,17 +176,13 @@ export function TransferPairedDevicesCard() {
 													{device.display_name}
 												</span>
 												{trusted ? (
-													<Badge
-														variant="outline"
-														size="sm"
-														className="gap-1 text-emerald-600 dark:text-emerald-400"
-													>
+													<Badge variant="success" size="sm" className="gap-1">
 														<ShieldCheck className="h-3 w-3" />
 														{t('common:transfer.pairedPanel.trusted')}
 													</Badge>
 												) : null}
 											</div>
-											<p className="truncate text-muted-foreground">
+											<p className="truncate text-[11.5px] text-muted-foreground">
 												{deviceSubtitle(device)}
 											</p>
 										</div>
@@ -195,7 +191,9 @@ export function TransferPairedDevicesCard() {
 									<Button
 										type="button"
 										size="sm"
-										variant={isSent ? 'secondary' : 'outline'}
+										variant={
+											isSent ? 'secondary' : !disabled ? 'default' : 'outline'
+										}
 										disabled={disabled}
 										onClick={() => void sendToPairedDevice(device.endpoint_id)}
 										className="shrink-0"
@@ -218,7 +216,7 @@ export function TransferPairedDevicesCard() {
 				) : null}
 
 				{IS_NEARBY_CAPABLE ? (
-					<div className="pt-2 border-t border-border space-y-2">
+					<div className="pt-2.5 border-t border-border/70 space-y-2">
 						<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
 							<span className="inline-flex items-center gap-1.5 font-medium">
 								<Radio className="h-3.5 w-3.5" />
@@ -226,11 +224,11 @@ export function TransferPairedDevicesCard() {
 							</span>
 						</div>
 						{nearbyUnavailable ? (
-							<p className="rounded-md border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">
+							<p className="rounded-[14px] border border-dashed border-border/80 bg-muted/20 px-3 py-3 text-center text-xs text-muted-foreground">
 								{nearbyUnavailable}
 							</p>
 						) : nearbyDevices.length === 0 ? (
-							<p className="rounded-md border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">
+							<p className="rounded-[14px] border border-dashed border-border/80 bg-muted/20 px-3 py-3 text-center text-xs text-muted-foreground">
 								{t('common:sender.sharingActive.devices.nearbyEmpty')}
 							</p>
 						) : (
@@ -260,11 +258,11 @@ export function TransferPairedDevicesCard() {
 									return (
 										<div
 											key={device.endpointId}
-											className="flex items-center justify-between gap-2.5 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs"
+											className="flex items-center justify-between gap-2.5 rounded-[14px] border border-border/70 bg-muted/25 px-3 py-2.5 text-xs transition-colors hover:bg-muted/45"
 										>
 											<div className="flex items-center gap-2.5 min-w-0">
-												<div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-													<Icon className="h-3.5 w-3.5" />
+												<div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-border/75 bg-card text-foreground/80 shadow-2xs">
+													<Icon className="h-4 w-4" />
 												</div>
 												<div className="flex items-center gap-1.5 min-w-0">
 													<span className="truncate font-medium text-foreground">
@@ -282,7 +280,13 @@ export function TransferPairedDevicesCard() {
 											<Button
 												type="button"
 												size="sm"
-												variant={isSent ? 'secondary' : 'outline'}
+												variant={
+													isSent
+														? 'secondary'
+														: !disabled
+															? 'default'
+															: 'outline'
+												}
 												disabled={disabled}
 												onClick={() =>
 													void sendToNearbyDevice(device.endpointId)

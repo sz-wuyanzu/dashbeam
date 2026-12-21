@@ -5,7 +5,7 @@ use iroh::endpoint::Endpoint;
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use protocol::{apply_options, AddrInfoOptions, AppHandle};
 
-use crate::chat::ChatMessageRecord;
+use crate::chat::{ChatGroupMessageRecord, ChatGroupRecord, ChatMessageRecord};
 use crate::device_identity::PairedDeviceStore;
 
 pub fn build_control_connect_addr(
@@ -140,6 +140,46 @@ pub fn emit_chat_message_received(
         return;
     };
     let _ = handle.emit_event_with_payload("chat-message-received", &payload.to_string());
+}
+
+/// Emit `chat-group-updated` when a group is created, updated, synced, or left.
+pub fn emit_chat_group_updated(
+    app_handle: &AppHandle,
+    group: &ChatGroupRecord,
+    action: &str,
+    actor_name: &str,
+) {
+    let payload = serde_json::json!({
+        "group": group,
+        "action": action,
+        "actor_name": actor_name,
+    });
+
+    let Some(handle) = app_handle else {
+        return;
+    };
+    let _ = handle.emit_event_with_payload("chat-group-updated", &payload.to_string());
+}
+
+/// Emit `chat-group-message-received` when an inbound/outbound group message arrives or updates.
+pub fn emit_chat_group_message_received(
+    app_handle: &AppHandle,
+    message: &ChatGroupMessageRecord,
+    group_name: &str,
+    sender_name: &str,
+    is_update: bool,
+) {
+    let payload = serde_json::json!({
+        "message": message,
+        "group_name": group_name,
+        "sender_name": sender_name,
+        "is_update": is_update,
+    });
+
+    let Some(handle) = app_handle else {
+        return;
+    };
+    let _ = handle.emit_event_with_payload("chat-group-message-received", &payload.to_string());
 }
 
 pub fn set_presence(

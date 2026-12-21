@@ -1,4 +1,4 @@
-import { IS_DESKTOP } from '@/lib/platform'
+import { IS_MAIL_WATCHER_SUPPORTED } from '@/lib/platform'
 import { useTranslation } from '../../../i18n'
 import { useAppSettingStore } from '../../../store/app-setting'
 import {
@@ -36,7 +36,7 @@ export function Notifications() {
 					</div>
 					<Switch checked={enabled} onCheckedChange={setEnabled} />
 				</div>
-				{IS_DESKTOP ? (
+				{IS_MAIL_WATCHER_SUPPORTED ? (
 					<div className="flex items-center justify-between border-t border-border pt-4">
 						<div className="flex-1">
 							<FrameTitle>

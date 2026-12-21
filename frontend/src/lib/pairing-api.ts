@@ -47,6 +47,8 @@ export interface ChatInviteAttachment {
 	itemCount: number
 	totalBytes: number
 	thumbnailDataUrl?: string | null
+	groupId?: string | null
+	groupName?: string | null
 }
 
 export interface PairedInvitePayload {

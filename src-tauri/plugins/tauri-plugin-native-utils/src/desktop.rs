@@ -101,3 +101,21 @@ impl<R: Runtime> NativeUtils<R> {
         Err(crate::Error::UnsupportedPlafrormError)
     }
 }
+
+impl<R: Runtime> NativeUtils<R> {
+    pub fn read_clipboard_text(&self) -> crate::Result<ClipboardTextResponse> {
+        Err(crate::Error::UnsupportedPlafrormError)
+    }
+}
+
+impl<R: Runtime> NativeUtils<R> {
+    pub fn write_clipboard_text(&self, _: WriteClipboardTextArgs) -> crate::Result<()> {
+        Err(crate::Error::UnsupportedPlafrormError)
+    }
+}
+
+impl<R: Runtime> NativeUtils<R> {
+    pub fn set_keep_screen_on(&self, _: SetKeepScreenOnArgs) -> crate::Result<()> {
+        Ok(())
+    }
+}

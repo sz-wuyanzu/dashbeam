@@ -212,8 +212,33 @@ export function FloatBallPage() {
 		!dropHover &&
 		!expanded &&
 		!panelVisible &&
-		progress === null
-	const { invite, otp, chat, feedback } = snapshot
+		progress === null &&
+		!snapshot.kvm
+	const { invite, otp, chat, feedback, kvm } = snapshot
+	const kvmTitle = kvm
+		? t(
+				kvm.role === 'controlling'
+					? 'floatingBall.capsule.kvmControlling'
+					: 'floatingBall.capsule.kvmControlled',
+				{ device: kvm.peerName }
+			)
+		: ''
+	const kvmMeta = kvm
+		? [
+				t(
+					kvm.transport === 'relay'
+						? 'floatingBall.capsule.kvmRelay'
+						: 'floatingBall.capsule.kvmDirect'
+				),
+				kvm.latencyMs != null
+					? t('floatingBall.capsule.kvmMeta', {
+							ms: Math.round(kvm.latencyMs * 10) / 10,
+						})
+					: null,
+			]
+				.filter(Boolean)
+				.join(' · ')
+		: ''
 	const transferTitle = transfer
 		? t(
 				`floatingBall.capsule.${transfer.direction === 'send' ? 'sending' : 'receiving'}`
@@ -246,6 +271,7 @@ export function FloatBallPage() {
 				data-expanded={expanded}
 				data-sleep={asleep ? placement.dockSide : 'none'}
 				data-drop={dropHover}
+				data-kvm={kvm?.role ?? 'none'}
 				onPointerEnter={() => setHover(true)}
 			>
 				<button
@@ -255,7 +281,11 @@ export function FloatBallPage() {
 					aria-label={t('settings.general.floatingBall.title')}
 					aria-expanded={panelVisible}
 					title={
-						progress == null ? 'DashBeam' : `${transferTitle} · ${progress}%`
+						progress == null
+							? kvm
+								? kvmTitle
+								: 'DashBeam'
+							: `${transferTitle} · ${progress}%`
 					}
 				>
 					{progress !== null ? (
@@ -343,7 +373,12 @@ export function FloatBallPage() {
 								type="button"
 								className="fb-open-chat"
 								onClick={() =>
-									act({ type: 'navigate', route: '/chat', peer: chat.peer })
+									act({
+										type: 'navigate',
+										route: '/chat',
+										peer: chat.peer || undefined,
+										groupId: chat.groupId,
+									})
 								}
 							>
 								<div className="fb-copy">
@@ -388,6 +423,25 @@ export function FloatBallPage() {
 										{t('floatingBall.capsule.cancel')}
 									</button>
 								)}
+							</>
+						)}
+						{capsule === 'kvm' && kvm && (
+							<>
+								<div className="fb-copy">
+									<strong>{kvmTitle}</strong>
+									<small>{kvmMeta}</small>
+								</div>
+								<button
+									type="button"
+									className="fb-chip fb-danger"
+									onClick={() => act({ type: 'kvm-release' })}
+								>
+									{t(
+										kvm.role === 'controlling'
+											? 'floatingBall.capsule.kvmRelease'
+											: 'floatingBall.capsule.kvmDisconnect'
+									)}
+								</button>
 							</>
 						)}
 						{capsule === 'feedback' && feedback && (

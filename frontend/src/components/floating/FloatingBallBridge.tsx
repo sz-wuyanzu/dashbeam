@@ -15,6 +15,14 @@ import {
 	respondPairedInvite,
 } from '@/lib/pairing-api'
 import { randomUUID } from '@/lib/utils'
+import {
+	kvmGetState,
+	kvmReleaseControl,
+	onKvmSessionChanged,
+	onKvmStateChanged,
+} from '@/lib/kvm-api'
+import type { KvmActiveSessionStatus } from '@/lib/kvm-types'
+import { SHOW_KVM_SETTINGS } from '@/lib/platform'
 import { invoke } from '@/lib/platform-api'
 import { setFloatingNotificationReady } from '@/lib/floating-notification'
 import { useAppSettingStore } from '@/store/app-setting'
@@ -51,9 +59,55 @@ export function FloatingBallBridge() {
 	const otpOverlay = useOtpStore((s) => s.overlayItem)
 	const summaries = useChatStore((s) => s.summariesByPeer)
 	const messages = useChatStore((s) => s.messagesByPeer)
+	const groupsById = useChatStore((s) => s.groupsById)
 	const [feedback, setFeedback] = useState<Snapshot['feedback']>(null)
 	const feedbackTimer = useRef<number>()
 	const clients = useRef(new Set<Label>())
+	const [kvmSession, setKvmSession] = useState<KvmActiveSessionStatus | null>(
+		null
+	)
+	const [kvmSyncEnabled, setKvmSyncEnabled] = useState(true)
+	// Mirror the Cross-Screen KVM session so the ball/panel can show it and offer a one-click release.
+	useEffect(() => {
+		if (!SHOW_KVM_SETTINGS) return
+		let disposed = false
+		const stops: UnlistenFn[] = []
+		const keep = (stop: UnlistenFn) => {
+			if (disposed) stop()
+			else stops.push(stop)
+		}
+		void kvmGetState()
+			.then((s) => {
+				if (disposed) return
+				setKvmSession(s.session)
+				setKvmSyncEnabled(s.preferences.syncFloatingBall)
+			})
+			.catch(() => {})
+		void onKvmStateChanged((s) => {
+			setKvmSession(s.session)
+			setKvmSyncEnabled(s.preferences.syncFloatingBall)
+		})
+			.then(keep)
+			.catch(() => {})
+		void onKvmSessionChanged(setKvmSession)
+			.then(keep)
+			.catch(() => {})
+		return () => {
+			disposed = true
+			for (const stop of stops) stop()
+		}
+	}, [])
+	const kvm = useMemo<Snapshot['kvm']>(() => {
+		if (!kvmSyncEnabled || !kvmSession?.peerName) return null
+		if (kvmSession.phase !== 'controlling' && kvmSession.phase !== 'controlled')
+			return null
+		return {
+			role: kvmSession.phase,
+			peerName: kvmSession.peerName,
+			latencyMs: kvmSession.latencyMs,
+			transport: kvmSession.transport === 'relay' ? 'relay' : 'direct',
+		}
+	}, [kvmSession, kvmSyncEnabled])
 	const inviteId = useMemo(() => (invite ? randomUUID() : ''), [invite])
 	const devices = useMemo(
 		() =>
@@ -72,29 +126,73 @@ export function FloatingBallBridge() {
 	)
 	const chat = useMemo<Snapshot['chat']>(() => {
 		if (!notifications) return null
-		const unread = Object.values(summaries).filter((s) => s.unreadCount > 0)
-		const latest = unread.sort(
+		const unreadDirect = Object.values(summaries).filter(
+			(s) => s.unreadCount > 0
+		)
+		const unreadGroups = Object.values(groupsById).filter(
+			(g) => g.unreadCount > 0
+		)
+		const totalUnreadCount =
+			unreadDirect.reduce((n, s) => n + s.unreadCount, 0) +
+			unreadGroups.reduce((n, g) => n + g.unreadCount, 0)
+		if (totalUnreadCount <= 0) return null
+
+		const latestDirect = [...unreadDirect].sort(
 			(a, b) =>
 				(b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0)
 		)[0]
-		if (!latest) return null
-		const peer = latest.peerEndpointId
-		const last = latest.lastMessage
+		const latestGroup = [...unreadGroups].sort(
+			(a, b) =>
+				(b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0)
+		)[0]
+
+		const previewLabels = {
+			imageLabel: t('chat.attachmentImageTag'),
+			fileLabel: t('chat.attachmentFileTag'),
+			multiName: (name: string, count: number) =>
+				t('chat.attachmentMultiName', { name, count }),
+		}
+
+		const directTs = latestDirect?.lastMessage?.createdAt ?? 0
+		const groupTs = latestGroup?.lastMessage?.createdAt ?? 0
+
+		if (latestGroup && groupTs >= directTs) {
+			const last = latestGroup.lastMessage
+			const senderId = last?.senderEndpointId.toLowerCase() ?? ''
+			const senderName =
+				devices.find((d) => d.id.toLowerCase() === senderId)?.name ||
+				last?.senderName ||
+				senderId.slice(0, 8)
+			const rawPreview =
+				last?.direction === 'receive'
+					? `${senderName}: ${formatChatMessagePreview(last, previewLabels)}`
+					: t('overview.chatCard.unreadBadge', {
+							count: latestGroup.unreadCount,
+						})
+			return {
+				peer: '',
+				groupId: latestGroup.group.id,
+				sender: latestGroup.group.name,
+				count: totalUnreadCount,
+				preview: rawPreview.slice(0, 120),
+			}
+		}
+
+		if (!latestDirect) return null
+		const peer = latestDirect.peerEndpointId
+		const last = latestDirect.lastMessage
 		return {
 			peer,
 			sender: devices.find((d) => d.id === peer)?.name || peer.slice(0, 8),
-			count: unread.reduce((n, s) => n + s.unreadCount, 0),
+			count: totalUnreadCount,
 			preview:
 				last?.direction === 'receive'
-					? formatChatMessagePreview(last, {
-							imageLabel: t('chat.attachmentImageTag'),
-							fileLabel: t('chat.attachmentFileTag'),
-							multiName: (name, count) =>
-								t('chat.attachmentMultiName', { name, count }),
-						}).slice(0, 120)
-					: t('overview.chatCard.unreadBadge', { count: latest.unreadCount }),
+					? formatChatMessagePreview(last, previewLabels).slice(0, 120)
+					: t('overview.chatCard.unreadBadge', {
+							count: latestDirect.unreadCount,
+						}),
 		}
-	}, [devices, notifications, summaries, t])
+	}, [devices, groupsById, notifications, summaries, t])
 	const direction =
 		(receiver.isReceiving || receiver.isTransporting) && !receiver.isCompleted
 			? 'receive'
@@ -140,6 +238,7 @@ export function FloatingBallBridge() {
 					!!otp && otpOverlay?.id === otp.id && notifications && otpNotices,
 				chat,
 				feedback,
+				kvm,
 				transfer: direction
 					? {
 							direction,
@@ -207,6 +306,9 @@ export function FloatingBallBridge() {
 				if (a.direction === 'send') await sender.stopSharing()
 				else await receiver.resetForNewTransfer()
 				return announce(t('floatingBall.feedback.cancelled'))
+			case 'kvm-release':
+				await kvmReleaseControl()
+				return announce(t('floatingBall.feedback.kvmReleased'))
 			case 'open-location':
 				if (receiver.isCompleted && !receiver.isExportPending)
 					await receiver.handleOpenFolder()
@@ -216,8 +318,10 @@ export function FloatingBallBridge() {
 					return
 				await invoke('floating_ball_hide_panel')
 				await invoke('focus_main_window')
-				if (a.route === '/chat' && a.peer)
-					await useChatStore.getState().selectPeer(a.peer)
+				if (a.route === '/chat') {
+					if (a.groupId) await useChatStore.getState().selectGroup(a.groupId)
+					else if (a.peer) await useChatStore.getState().selectPeer(a.peer)
+				}
 				navigate(a.route)
 		}
 	}

@@ -1,0 +1,145 @@
+{
+	"logicalSizes": [
+		{
+			"widthPx": 3024,
+			"heightPx": 1964,
+			"scaleFactor": 2.0,
+			"expectedWidth": 1512,
+			"expectedHeight": 982
+		},
+		{
+			"widthPx": 3840,
+			"heightPx": 2160,
+			"scaleFactor": 1.5,
+			"expectedWidth": 2560,
+			"expectedHeight": 1440
+		},
+		{
+			"widthPx": 2560,
+			"heightPx": 1440,
+			"scaleFactor": 1.0,
+			"expectedWidth": 2560,
+			"expectedHeight": 1440
+		},
+		{
+			"widthPx": 100,
+			"heightPx": 100,
+			"scaleFactor": 1.0,
+			"expectedWidth": 320,
+			"expectedHeight": 240
+		}
+	],
+	"snapCases": [
+		{
+			"localW": 1512,
+			"localH": 982,
+			"remoteW": 1920,
+			"remoteH": 1080,
+			"candidateX": 1520,
+			"candidateY": -25,
+			"expectedEdge": "right",
+			"expectedOffset": -49,
+			"expectedDetent": "center"
+		},
+		{
+			"localW": 1512,
+			"localH": 982,
+			"remoteW": 1280,
+			"remoteH": 720,
+			"candidateX": -1300,
+			"candidateY": 12,
+			"expectedEdge": "left",
+			"expectedOffset": 0,
+			"expectedDetent": "start"
+		},
+		{
+			"localW": 1512,
+			"localH": 982,
+			"remoteW": 1280,
+			"remoteH": 720,
+			"candidateX": 100,
+			"candidateY": -760,
+			"expectedEdge": "top",
+			"expectedOffset": 116,
+			"expectedDetent": "center"
+		},
+		{
+			"localW": 1512,
+			"localH": 982,
+			"remoteW": 1280,
+			"remoteH": 720,
+			"candidateX": 230,
+			"candidateY": 1020,
+			"expectedEdge": "bottom",
+			"expectedOffset": 232,
+			"expectedDetent": "end"
+		}
+	],
+	"crossingCases": [
+		{
+			"localW": 1512,
+			"localH": 982,
+			"remoteW": 1920,
+			"remoteH": 1080,
+			"edge": "right",
+			"offset": -49,
+			"direction": "local-to-remote",
+			"cursorAxisPos": 20,
+			"deadZonePx": 48,
+			"expectedAllowed": false,
+			"expectedReason": "corner_dead_zone"
+		},
+		{
+			"localW": 1512,
+			"localH": 982,
+			"remoteW": 1920,
+			"remoteH": 1080,
+			"edge": "right",
+			"offset": -49,
+			"direction": "local-to-remote",
+			"cursorAxisPos": 960,
+			"deadZonePx": 48,
+			"expectedAllowed": false,
+			"expectedReason": "corner_dead_zone"
+		},
+		{
+			"localW": 1512,
+			"localH": 982,
+			"remoteW": 1920,
+			"remoteH": 1080,
+			"edge": "right",
+			"offset": -49,
+			"direction": "local-to-remote",
+			"cursorAxisPos": 491,
+			"deadZonePx": 48,
+			"expectedAllowed": true,
+			"expectedReason": "ok"
+		},
+		{
+			"localW": 1512,
+			"localH": 982,
+			"remoteW": 1280,
+			"remoteH": 720,
+			"edge": "right",
+			"offset": 262,
+			"direction": "local-to-remote",
+			"cursorAxisPos": 150,
+			"deadZonePx": 48,
+			"expectedAllowed": false,
+			"expectedReason": "outside_seam"
+		},
+		{
+			"localW": 1512,
+			"localH": 982,
+			"remoteW": 1280,
+			"remoteH": 720,
+			"edge": "right",
+			"offset": 262,
+			"direction": "remote-to-local",
+			"cursorAxisPos": 600,
+			"deadZonePx": 48,
+			"expectedAllowed": true,
+			"expectedReason": "ok"
+		}
+	]
+}

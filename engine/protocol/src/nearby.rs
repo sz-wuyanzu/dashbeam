@@ -192,5 +192,36 @@ mod tests {
             message_id: "1".to_string(),
             received_at: 1,
         }));
+        assert!(!unpaired_message_allowed(&ControlMessage::GroupSync {
+            action: crate::control::GroupSyncAction::Upsert,
+            group: crate::control::ChatGroupWire {
+                id: "g-1".to_string(),
+                name: "Team".to_string(),
+                created_by: "aa".repeat(32),
+                created_at: 1,
+                updated_at: 1,
+                version: 1,
+                members: Vec::new(),
+            },
+            sender_name: "Alice".to_string(),
+        }));
+        assert!(!unpaired_message_allowed(&ControlMessage::GroupSyncAck {
+            group_id: "g-1".to_string(),
+            version: 1,
+            received_at: 1,
+        }));
+        assert!(!unpaired_message_allowed(&ControlMessage::GroupTextMessage {
+            group_id: "g-1".to_string(),
+            message_id: "m-1".to_string(),
+            text: "hi".to_string(),
+            sent_at: 1,
+            sender_name: "Alice".to_string(),
+            group_name: "Team".to_string(),
+        }));
+        assert!(!unpaired_message_allowed(&ControlMessage::GroupTextAck {
+            group_id: "g-1".to_string(),
+            message_id: "m-1".to_string(),
+            received_at: 1,
+        }));
     }
 }

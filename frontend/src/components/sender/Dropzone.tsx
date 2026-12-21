@@ -145,8 +145,10 @@ export function Dropzone({
 		if (isDragActive) {
 			return {
 				...baseStyles,
-				borderColor: 'var(--info)',
-				backgroundColor: 'color-mix(in srgb, var(--info) 10%, transparent)',
+				borderColor: 'var(--primary)',
+				backgroundColor: 'color-mix(in srgb, var(--primary) 8%, transparent)',
+				boxShadow:
+					'0 0 0 4px color-mix(in srgb, var(--primary) 14%, transparent)',
 			}
 		}
 
@@ -260,7 +262,7 @@ export function Dropzone({
 				layout
 				transition={{ duration: 0.3, ease: 'easeInOut' }}
 				style={getDropzoneStyles()}
-				className="relative border-2 border-dashed rounded-lg text-center cursor-pointer transition-all duration-200 bg-accent text-accent-foreground h-fit min-h-64 border-border overflow-hidden"
+				className="relative border-[1.5px] border-dashed rounded-[16px] text-center cursor-pointer transition-all duration-200 bg-muted/30 dark:bg-white/[0.025] text-foreground h-fit min-h-64 border-border/85 hover:border-primary/45 hover:bg-primary/[0.025] overflow-hidden"
 				role={!hasSelection ? 'button' : undefined}
 				tabIndex={!hasSelection && !isLoading ? 0 : undefined}
 				aria-label={!hasSelection ? t('common:sender.orBrowse') : undefined}
@@ -353,18 +355,18 @@ export function Dropzone({
 				>
 					{!hasSelection && (
 						<div className="flex h-full min-h-52 w-full flex-col items-center justify-center space-y-4">
-							<div className="flex justify-center items-center h-16">
-								<Upload
-									className="h-12 w-12 text-foreground/60 data-active:text-accent-foreground transition-transform"
-									data-active={isDragActive ? 'true' : 'false'}
-								/>
+							<div
+								className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/[0.09] text-primary ring-1 ring-primary/15 shadow-2xs transition-transform duration-200 data-[active=true]:scale-105 data-[active=true]:bg-primary/[0.15]"
+								data-active={isDragActive ? 'true' : 'false'}
+							>
+								<Upload className="h-7 w-7 stroke-[1.75]" />
 							</div>
 
-							<div>
-								<p className=" hidden sm:block text-lg font-medium mb-2 text-accent-foreground">
+							<div className="space-y-1">
+								<p className="hidden sm:block font-heading text-[17px] font-semibold tracking-[-0.015em] text-foreground">
 									{getStatusText()}
 								</p>
-								<div className="text-sm truncate text-muted-foreground">
+								<div className="text-[13px] truncate text-muted-foreground">
 									{getSubText()}
 								</div>
 							</div>

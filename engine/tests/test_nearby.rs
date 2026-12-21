@@ -31,6 +31,25 @@ async fn open_stranger_control_connection(from: &TestNode, to: &TestNode) -> Con
     panic!("could not open an unpaired control connection to a discoverable peer: {last}");
 }
 
+/// Probes `to`'s identity and inserts it into `from`'s Nearby cache. Retried
+/// because the initial 5s probe can time out while relay/discovery settles.
+async fn inject_identified_nearby_device(from: &TestNode, to: &TestNode) {
+    let mut last = String::new();
+    for _ in 0..5 {
+        match from
+            .inject_identified_nearby_device_for_tests(&to.endpoint_id())
+            .await
+        {
+            Ok(()) => return,
+            Err(err) => {
+                last = format!("{err:#}");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+    panic!("identity probe should succeed: {last}");
+}
+
 /// `node`'s stored pairing status for `endpoint_id`, if it has a record.
 fn paired_status(node: &TestNode, endpoint_id: &str) -> Option<PairingStatus> {
     node.list_paired()
@@ -742,10 +761,7 @@ async fn the_initiator_stores_the_peer_name_when_the_probe_lands_late() {
     .await;
 
     // Probe lands before bob gets round to accepting.
-    alice
-        .inject_identified_nearby_device_for_tests(&bob.endpoint_id())
-        .await
-        .expect("identity probe should succeed");
+    inject_identified_nearby_device(&alice, &bob).await;
 
     bob.accept_nearby_invite(&alice.endpoint_id())
         .await
@@ -779,10 +795,7 @@ async fn a_declined_nearby_pair_request_names_the_peer_that_declined() {
     let bob = common::spawn_node("bob").await;
     bob.set_discoverability(Discoverability::Everyone).await;
 
-    alice
-        .inject_identified_nearby_device_for_tests(&bob.endpoint_id())
-        .await
-        .expect("identity probe should succeed");
+    inject_identified_nearby_device(&alice, &bob).await;
 
     assert!(alice
         .request_nearby_pair(&bob.endpoint_id())

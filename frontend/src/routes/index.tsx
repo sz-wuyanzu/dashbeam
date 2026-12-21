@@ -1,4 +1,6 @@
+import { History } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
 	Tabs,
 	TabsContent,
@@ -79,11 +81,20 @@ export function IndexPage() {
 	}
 
 	return (
-		<div className="mx-auto w-full max-w-5xl flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+		<div className="mx-auto w-full max-w-5xl flex-1 overflow-y-auto pb-6 pt-[calc(1.25rem+var(--safe-area-top))] pl-[calc(1rem+var(--safe-area-left))] pr-[calc(1rem+var(--safe-area-right))] sm:pl-[calc(1.5rem+var(--safe-area-left))] sm:pr-[calc(1.5rem+var(--safe-area-right))] space-y-4">
+			<div className="flex items-center justify-end">
+				<Link
+					to="/history"
+					className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 py-1.5 text-xs font-medium text-muted-foreground shadow-2xs hover:text-foreground hover:border-border hover:bg-card transition-all"
+				>
+					<History className="h-3.5 w-3.5" />
+					<span>{t('common:nav.history')}</span>
+				</Link>
+			</div>
 			<div
 				className={
 					IS_PAIRING_CAPABLE
-						? 'grid grid-cols-1 lg:grid-cols-5 gap-4 items-start'
+						? 'grid grid-cols-1 lg:grid-cols-5 gap-5 items-start'
 						: 'max-w-2xl mx-auto w-full'
 				}
 			>

@@ -4,7 +4,7 @@ import type * as React from 'react'
 import { cn } from '@/lib/utils'
 
 const alertVariants = cva(
-	'relative grid w-full items-start gap-x-2 gap-y-0.5 rounded-xl border px-3.5 py-3 text-card-foreground text-sm has-[>svg]:has-data-[slot=alert-action]:grid-cols-[calc(var(--spacing)*4)_1fr_auto] has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr] has-data-[slot=alert-action]:grid-cols-[1fr_auto] has-[>svg]:gap-x-2 [&>svg]:h-lh [&>svg]:w-4',
+	'relative grid w-full items-start gap-x-2.5 gap-y-0.5 rounded-[14px] border px-4 py-3 text-card-foreground text-sm has-[>svg]:has-data-[slot=alert-action]:grid-cols-[calc(var(--spacing)*4)_1fr_auto] has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr] has-data-[slot=alert-action]:grid-cols-[1fr_auto] has-[>svg]:gap-x-2.5 [&>svg]:h-lh [&>svg]:w-4',
 	{
 		defaultVariants: {
 			variant: 'default',
@@ -12,12 +12,14 @@ const alertVariants = cva(
 		variants: {
 			variant: {
 				default:
-					'bg-transparent dark:bg-input/32 [&>svg]:text-muted-foreground',
+					'border-border/80 bg-card/80 dark:bg-white/[0.04] [&>svg]:text-muted-foreground',
 				error:
-					'border-destructive/32 bg-destructive/4 [&>svg]:text-destructive',
-				info: 'border-info/32 bg-info/4 [&>svg]:text-info',
-				success: 'border-success/32 bg-success/4 [&>svg]:text-success',
-				warning: 'border-warning/32 bg-warning/4 [&>svg]:text-warning',
+					'border-destructive/25 bg-destructive/[0.07] dark:bg-destructive/[0.12] [&>svg]:text-destructive',
+				info: 'border-info/25 bg-info/[0.07] dark:bg-info/[0.12] [&>svg]:text-info',
+				success:
+					'border-success/25 bg-success/[0.07] dark:bg-success/[0.12] [&>svg]:text-success',
+				warning:
+					'border-warning/25 bg-warning/[0.08] dark:bg-warning/[0.12] [&>svg]:text-warning',
 			},
 		},
 	}

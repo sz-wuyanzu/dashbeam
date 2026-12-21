@@ -8,6 +8,7 @@ import {
 	Send,
 	Trash2,
 	Upload,
+	Users,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -40,11 +41,18 @@ import {
 	shouldSendOnKeyDown,
 	validateChatDraft,
 } from '@/lib/chat'
+import type { ChatGroupMessageRecord, ChatMessageRecord } from '@/lib/chat-api'
 import { formatOtpCountdown, formatOtpReceivedTime } from '@/lib/otp'
 import { isPairedDeviceActive } from '@/lib/pairing-api'
-import { IS_DESKTOP, IS_TAURI } from '@/lib/platform'
+import {
+	IS_ANDROID,
+	IS_IOS,
+	IS_MAIL_WATCHER_SUPPORTED,
+	IS_TAURI,
+} from '@/lib/platform'
 import { openDialog } from '@/lib/platform-api'
 import { copyTextToClipboard } from '@/lib/utils'
+import { selectSendDocument } from '@/plugins/nativeUtils'
 import { useChatStore } from '@/store/chat-store'
 import { useOtpStore } from '@/store/otp-store'
 import { usePairingDataStore } from '@/store/pairing-data-store'
@@ -54,11 +62,11 @@ function statusDotClass(state?: string) {
 	switch (state) {
 		case 'listening':
 		case 'polling':
-			return 'bg-emerald-500'
+			return 'bg-[#34c759] dark:bg-[#30d158]'
 		case 'connecting':
-			return 'bg-amber-500 animate-pulse'
+			return 'bg-[#ff9500] dark:bg-[#ff9f0a] animate-pulse'
 		case 'error':
-			return 'bg-destructive'
+			return 'bg-[#ff3b30] dark:bg-[#ff453a]'
 		default:
 			return 'bg-muted-foreground/40'
 	}
@@ -96,9 +104,12 @@ export function OverviewPage() {
 
 	const pairedDevices = usePairingDataStore((s) => s.devices)
 	const summariesByPeer = useChatStore((s) => s.summariesByPeer)
+	const groupsById = useChatStore((s) => s.groupsById)
 	const totalUnread = useChatStore((s) => s.totalUnread)
 	const selectChatPeer = useChatStore((s) => s.selectPeer)
+	const selectChatGroup = useChatStore((s) => s.selectGroup)
 	const sendChat = useChatStore((s) => s.sendMessage)
+	const sendGroupChat = useChatStore((s) => s.sendGroupMessage)
 
 	const activeDevices = useMemo(
 		() => pairedDevices.filter(isPairedDeviceActive),
@@ -113,36 +124,92 @@ export function OverviewPage() {
 			[...activeDevices].sort((a, b) => Number(b.online) - Number(a.online)),
 		[activeDevices]
 	)
-	const recentChats = useMemo(
+	const activeGroups = useMemo(
 		() =>
-			Object.values(summariesByPeer)
-				.filter((s) => Boolean(s.lastMessage))
+			Object.values(groupsById)
+				.filter((g) => !g.group.left)
 				.sort(
 					(a, b) =>
-						(b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0)
-				)
-				.slice(0, 3),
-		[summariesByPeer]
+						Math.max(b.lastMessage?.createdAt ?? 0, b.group.updatedAt) -
+						Math.max(a.lastMessage?.createdAt ?? 0, a.group.updatedAt)
+				),
+		[groupsById]
+	)
+	const activeGroupById = useMemo(
+		() => new Map(activeGroups.map((g) => [g.group.id, g])),
+		[activeGroups]
 	)
 
+	type RecentOverviewItem =
+		| {
+				kind: 'direct'
+				targetKey: string
+				peerEndpointId: string
+				unreadCount: number
+				lastMessage: ChatMessageRecord
+		  }
+		| {
+				kind: 'group'
+				targetKey: string
+				groupId: string
+				groupName: string
+				memberCount: number
+				left: boolean
+				unreadCount: number
+				lastMessage: ChatGroupMessageRecord
+		  }
+
+	const recentChats = useMemo<RecentOverviewItem[]>(() => {
+		const directItems: RecentOverviewItem[] = Object.values(summariesByPeer)
+			.filter((s): s is typeof s & { lastMessage: ChatMessageRecord } =>
+				Boolean(s.lastMessage)
+			)
+			.map((s) => ({
+				kind: 'direct',
+				targetKey: `direct:${s.peerEndpointId}`,
+				peerEndpointId: s.peerEndpointId,
+				unreadCount: s.unreadCount,
+				lastMessage: s.lastMessage,
+			}))
+		const groupItems: RecentOverviewItem[] = Object.values(groupsById)
+			.filter((g): g is typeof g & { lastMessage: ChatGroupMessageRecord } =>
+				Boolean(g.lastMessage)
+			)
+			.map((g) => ({
+				kind: 'group',
+				targetKey: `group:${g.group.id}`,
+				groupId: g.group.id,
+				groupName: g.group.name,
+				memberCount: g.group.members.length,
+				left: g.group.left,
+				unreadCount: g.unreadCount,
+				lastMessage: g.lastMessage,
+			}))
+		return [...directItems, ...groupItems]
+			.sort((a, b) => b.lastMessage.createdAt - a.lastMessage.createdAt)
+			.slice(0, 3)
+	}, [groupsById, summariesByPeer])
+
 	useEffect(() => {
-		if (sortedActiveDevices.length === 0) {
+		const validTargets = new Set<string>([
+			...sortedActiveDevices.map(
+				(d) => `direct:${d.endpoint_id.toLowerCase()}`
+			),
+			...activeGroups.map((g) => `group:${g.group.id}`),
+		])
+		if (validTargets.size === 0) {
 			if (quickChatTarget !== '') setQuickChatTarget('')
 			return
 		}
-		const stillValid = sortedActiveDevices.some(
-			(d) => d.endpoint_id.toLowerCase() === quickChatTarget
-		)
-		if (!stillValid) {
+		if (!validTargets.has(quickChatTarget)) {
 			const preferred =
-				recentChats.find((c) =>
-					sortedActiveDevices.some(
-						(d) => d.endpoint_id.toLowerCase() === c.peerEndpointId
-					)
-				)?.peerEndpointId ?? sortedActiveDevices[0].endpoint_id.toLowerCase()
+				recentChats.find((c) => validTargets.has(c.targetKey))?.targetKey ??
+				(sortedActiveDevices[0]
+					? `direct:${sortedActiveDevices[0].endpoint_id.toLowerCase()}`
+					: `group:${activeGroups[0].group.id}`)
 			setQuickChatTarget(preferred)
 		}
-	}, [quickChatTarget, recentChats, sortedActiveDevices])
+	}, [activeGroups, quickChatTarget, recentChats, sortedActiveDevices])
 
 	const handleCopyChat = async (id: string, text: string) => {
 		try {
@@ -165,7 +232,14 @@ export function OverviewPage() {
 		setIsSendingQuickChat(true)
 		setQuickChatText('')
 		try {
-			const record = await sendChat(quickChatTarget, text)
+			const record = quickChatTarget.startsWith('group:')
+				? await sendGroupChat(quickChatTarget.slice('group:'.length), text)
+				: await sendChat(
+						quickChatTarget.startsWith('direct:')
+							? quickChatTarget.slice('direct:'.length)
+							: quickChatTarget,
+						text
+					)
 			if (record.status === 'failed') {
 				toastManager.add({
 					title: t('common:chat.sendFailedTitle'),
@@ -211,6 +285,27 @@ export function OverviewPage() {
 	}
 
 	const handleQuickPickFiles = async () => {
+		if (IS_ANDROID || IS_IOS) {
+			await selectSendDocument(
+				() => {},
+				() => {},
+				(paths) => {
+					if (paths.length === 0) return
+					void handleFilesSelect(paths, 'file').then(() => {
+						requestTab('send')
+						navigate('/transfer')
+					})
+				},
+				(message) => {
+					toastManager.add({
+						title: t('common:errors.fileDialogFailed'),
+						description: message,
+						type: 'error',
+					})
+				}
+			)
+			return
+		}
 		const selected = await openDialog({ multiple: true })
 		if (!selected) return
 		const paths = Array.isArray(selected) ? selected : [selected]
@@ -229,13 +324,13 @@ export function OverviewPage() {
 	const activeRecv = isReceiving || isRecvTransporting
 
 	return (
-		<div className="mx-auto w-full max-w-5xl flex-1 overflow-y-auto px-4 py-5 sm:px-6 space-y-5">
+		<div className="mx-auto w-full max-w-5xl flex-1 overflow-y-auto pb-6 pt-[calc(1.25rem+var(--safe-area-top))] pl-[calc(1rem+var(--safe-area-left))] pr-[calc(1rem+var(--safe-area-right))] sm:pl-[calc(1.5rem+var(--safe-area-left))] sm:pr-[calc(1.5rem+var(--safe-area-right))] space-y-5">
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<div>
-					<h1 className="text-lg font-semibold tracking-tight">
+					<h1 className="font-heading text-[22px] font-semibold tracking-[-0.02em] text-foreground">
 						{t('common:overview.title')}
 					</h1>
-					<p className="text-xs text-muted-foreground">
+					<p className="text-[13px] text-muted-foreground">
 						{t('common:overview.subtitle')}
 					</p>
 				</div>
@@ -253,17 +348,20 @@ export function OverviewPage() {
 			</div>
 
 			<div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
-				{IS_DESKTOP ? (
+				{IS_MAIL_WATCHER_SUPPORTED ? (
 					<Frame className="flex flex-col">
 						<FrameHeader className="flex-row items-center justify-between gap-2">
-							<div className="flex items-center gap-2 min-w-0">
-								<span
-									className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-										runningCount > 0
-											? 'bg-emerald-500'
-											: 'bg-muted-foreground/40'
-									}`}
-								/>
+							<div className="flex items-center gap-2.5 min-w-0">
+								<div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-primary/[0.12] text-primary dark:bg-primary/[0.2] dark:text-[#409cff]">
+									<Mail className="h-4 w-4" />
+									<span
+										className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-background ${
+											runningCount > 0
+												? 'bg-[#34c759] dark:bg-[#30d158]'
+												: 'bg-muted-foreground/40'
+										}`}
+									/>
+								</div>
 								<div className="min-w-0">
 									<FrameTitle>{t('common:overview.otpCard.title')}</FrameTitle>
 									<FrameDescription>
@@ -278,7 +376,7 @@ export function OverviewPage() {
 							</div>
 							<Link
 								to="/otp"
-								className="text-xs text-primary hover:underline shrink-0"
+								className="text-xs font-medium text-primary hover:underline shrink-0"
 							>
 								{t('common:overview.otpCard.manageLink')}
 							</Link>
@@ -292,7 +390,7 @@ export function OverviewPage() {
 											<Link
 												key={acc.id}
 												to="/otp"
-												className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs hover:border-primary transition-colors"
+												className="inline-flex items-center gap-1.5 rounded-full border border-border/75 bg-muted/40 px-2.5 py-0.5 text-[11.5px] font-medium hover:border-primary/50 hover:bg-muted/65 transition-colors"
 												title={st?.lastError ?? acc.username}
 											>
 												<span
@@ -314,7 +412,7 @@ export function OverviewPage() {
 									<button
 										type="button"
 										onClick={clearOtps}
-										className="hover:text-foreground cursor-pointer"
+										className="text-primary/90 hover:text-primary font-medium cursor-pointer transition-colors"
 									>
 										{t('common:overview.otpCard.clearAll')}
 									</button>
@@ -322,8 +420,10 @@ export function OverviewPage() {
 							</div>
 
 							{items.length === 0 ? (
-								<div className="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground gap-2">
-									<Mail className="h-5 w-5 opacity-60" />
+								<div className="flex flex-1 flex-col items-center justify-center rounded-[14px] border border-dashed border-border/80 bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground gap-2.5">
+									<div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/[0.08] text-primary/70">
+										<Mail className="h-4.5 w-4.5" />
+									</div>
 									<span>{t('common:overview.otpCard.empty')}</span>
 									{accounts.length === 0 ? (
 										<Button
@@ -341,14 +441,14 @@ export function OverviewPage() {
 									{items.map((item) => (
 										<div
 											key={item.id}
-											className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2"
+											className="flex items-center justify-between gap-2.5 rounded-[14px] border border-border/70 bg-muted/30 px-3.5 py-2.5 transition-colors hover:bg-muted/45"
 										>
-											<div className="min-w-0 space-y-0.5">
+											<div className="min-w-0 space-y-1">
 												<div className="flex items-center gap-2">
-													<span className="truncate text-xs font-medium">
+													<span className="truncate text-xs font-medium text-foreground">
 														{item.service}
 													</span>
-													<span className="font-mono text-sm font-bold tracking-wider text-foreground">
+													<span className="rounded-[8px] bg-primary/[0.11] px-2 py-0.5 font-mono text-[14px] font-semibold tracking-[0.12em] tabular-nums text-primary dark:bg-primary/[0.2] dark:text-[#409cff]">
 														{item.code}
 													</span>
 												</div>
@@ -367,20 +467,20 @@ export function OverviewPage() {
 														mailbox: item.accountLabel,
 													})}{' '}
 													·{' '}
-													<span className="font-mono">
+													<span className="font-mono tabular-nums">
 														{t('common:otp.receivedAtLabel', {
 															time: formatOtpReceivedTime(item.receivedAt),
 														})}
 													</span>{' '}
 													·{' '}
-													<span className="font-mono">
+													<span className="font-mono tabular-nums">
 														{t('common:otp.expiresInLabel', {
 															countdown: formatOtpCountdown(item.expiresAt),
 														})}
 													</span>
 												</div>
 											</div>
-											<div className="flex items-center gap-1.5 shrink-0">
+											<div className="flex items-center gap-1 shrink-0">
 												<Button
 													type="button"
 													size="sm"
@@ -400,7 +500,7 @@ export function OverviewPage() {
 												</Button>
 												<Button
 													type="button"
-													size="sm"
+													size="icon-sm"
 													variant="ghost"
 													onClick={() => removeOtp(item.id)}
 													aria-label={t('common:close')}
@@ -418,22 +518,37 @@ export function OverviewPage() {
 
 				<Frame className="flex flex-col">
 					<FrameHeader className="flex-row items-center justify-between gap-2">
-						<div>
-							<FrameTitle>{t('common:overview.transferCard.title')}</FrameTitle>
-							<FrameDescription>
-								{t('common:overview.transferCard.subtitle')}
-							</FrameDescription>
+						<div className="flex items-center gap-2.5 min-w-0">
+							<div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[#5856d6]/12 text-[#5856d6] dark:bg-[#5e5ce6]/22 dark:text-[#7d7aff]">
+								<Upload className="h-4 w-4" />
+							</div>
+							<div className="min-w-0">
+								<FrameTitle>
+									{t('common:overview.transferCard.title')}
+								</FrameTitle>
+								<FrameDescription>
+									{t('common:overview.transferCard.subtitle')}
+								</FrameDescription>
+							</div>
 						</div>
-						<Link
-							to="/transfer"
-							className="text-xs text-primary hover:underline shrink-0"
-						>
-							{t('common:overview.transferCard.openLink')}
-						</Link>
+						<div className="flex items-center gap-3 shrink-0">
+							<Link
+								to="/history"
+								className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+							>
+								{t('common:nav.history')}
+							</Link>
+							<Link
+								to="/transfer"
+								className="text-xs font-medium text-primary hover:underline"
+							>
+								{t('common:overview.transferCard.openLink')}
+							</Link>
+						</div>
 					</FrameHeader>
 					<FramePanel className="flex-1 flex flex-col justify-between gap-3">
 						{activeSend || activeRecv ? (
-							<div className="rounded-xl border border-border bg-muted/35 p-4 space-y-2.5 flex-1 flex flex-col justify-center">
+							<div className="rounded-[14px] border border-border/70 bg-muted/30 p-4 space-y-2.5 flex-1 flex flex-col justify-center">
 								<div className="flex items-center justify-between text-xs">
 									<span className="font-medium truncate">
 										{activeSend
@@ -441,7 +556,7 @@ export function OverviewPage() {
 												t('common:overview.transferCard.sharingActive')
 											: t('common:overview.transferCard.receivingActive')}
 									</span>
-									<span className="font-mono text-muted-foreground">
+									<span className="font-mono tabular-nums font-medium text-primary">
 										{Math.round(
 											(activeSend
 												? transferProgress?.percentage
@@ -469,10 +584,12 @@ export function OverviewPage() {
 								</div>
 							</div>
 						) : (
-							<div className="flex-1 rounded-xl border border-dashed border-border bg-muted/20 p-5 flex flex-col items-center justify-center text-center gap-3">
-								<Upload className="h-6 w-6 text-muted-foreground" />
+							<div className="flex-1 rounded-[14px] border border-dashed border-border/80 bg-muted/20 p-5 flex flex-col items-center justify-center text-center gap-3">
+								<div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/[0.1] text-primary ring-1 ring-primary/15">
+									<Upload className="h-5 w-5" />
+								</div>
 								<div className="space-y-1">
-									<p className="text-xs font-medium">
+									<p className="text-[13px] font-medium text-foreground">
 										{t('common:overview.transferCard.idleTitle')}
 									</p>
 									<p className="text-xs text-muted-foreground">
@@ -506,13 +623,15 @@ export function OverviewPage() {
 			{IS_TAURI ? (
 				<Frame className="flex flex-col">
 					<FrameHeader className="flex-row items-center justify-between gap-2">
-						<div className="flex items-center gap-2 min-w-0">
-							<MessageSquare className="h-4 w-4 text-muted-foreground shrink-0" />
+						<div className="flex items-center gap-2.5 min-w-0">
+							<div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[#34c759]/14 text-[#248a3d] dark:bg-[#30d158]/20 dark:text-[#30d158]">
+								<MessageSquare className="h-4 w-4" />
+							</div>
 							<div className="min-w-0">
 								<div className="flex items-center gap-2">
 									<FrameTitle>{t('common:overview.chatCard.title')}</FrameTitle>
 									{totalUnread > 0 ? (
-										<Badge className="text-[11px] px-1.5 py-0">
+										<Badge className="bg-[#ff3b30] dark:bg-[#ff453a] text-white text-[11px] px-1.5 py-0">
 											{t('common:overview.chatCard.unreadBadge', {
 												count: totalUnread,
 											})}
@@ -526,68 +645,96 @@ export function OverviewPage() {
 						</div>
 						<Link
 							to="/chat"
-							className="text-xs text-primary hover:underline shrink-0"
+							className="text-xs font-medium text-primary hover:underline shrink-0"
 						>
 							{t('common:overview.chatCard.openLink')}
 						</Link>
 					</FrameHeader>
 					<FramePanel className="space-y-3">
 						{recentChats.length === 0 ? (
-							<div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-5 text-center text-xs text-muted-foreground">
+							<div className="rounded-[14px] border border-dashed border-border/80 bg-muted/20 px-4 py-5 text-center text-xs text-muted-foreground">
 								{t('common:overview.chatCard.empty')}
 							</div>
 						) : (
 							<div className="space-y-2">
-								{recentChats.map((summary) => {
-									const last = summary.lastMessage
-									if (!last) return null
-									const peer = deviceById.get(summary.peerEndpointId)
-									const peerName =
-										peer?.display_name ?? summary.peerEndpointId.slice(0, 8)
+								{recentChats.map((item) => {
+									const last = item.lastMessage
 									const isCopied = copiedChatId === last.id
+									const previewText = formatChatMessagePreview(last, {
+										imageLabel: t('common:chat.attachmentImageTag'),
+										fileLabel: t('common:chat.attachmentFileTag'),
+										multiName: (name, count) =>
+											t('common:chat.attachmentMultiName', {
+												name,
+												count,
+											}),
+									})
+									const isGroup = item.kind === 'group'
+									const peer = !isGroup
+										? deviceById.get(item.peerEndpointId)
+										: undefined
+									const displayTitle = isGroup
+										? item.groupName
+										: (peer?.display_name ?? item.peerEndpointId.slice(0, 8))
+									const groupSender =
+										isGroup && 'senderEndpointId' in last
+											? (deviceById.get(last.senderEndpointId.toLowerCase())
+													?.display_name ?? last.senderName)
+											: ''
 									return (
 										<div
-											key={summary.peerEndpointId}
-											className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2"
+											key={item.targetKey}
+											className="flex items-center justify-between gap-2.5 rounded-[14px] border border-border/70 bg-muted/30 px-3.5 py-2.5 transition-colors hover:bg-muted/45"
 										>
 											<button
 												type="button"
 												onClick={() => {
-													void selectChatPeer(summary.peerEndpointId)
+													if (isGroup) {
+														void selectChatGroup(item.groupId)
+													} else {
+														void selectChatPeer(item.peerEndpointId)
+													}
 													navigate('/chat')
 												}}
 												className="min-w-0 flex-1 text-left cursor-pointer group"
 											>
 												<div className="flex items-center gap-2">
-													<span
-														className={`h-2 w-2 rounded-full shrink-0 ${
-															peer?.online
-																? 'bg-emerald-500'
-																: 'bg-muted-foreground/40'
-														}`}
-													/>
-													<span className="truncate text-xs font-medium group-hover:text-primary transition-colors">
-														{peerName}
+													{isGroup ? (
+														<Users className="h-3.5 w-3.5 shrink-0 text-primary" />
+													) : (
+														<span
+															className={`h-2 w-2 rounded-full shrink-0 ${
+																peer?.online
+																	? 'bg-[#34c759] dark:bg-[#30d158]'
+																	: 'bg-muted-foreground/40'
+															}`}
+														/>
+													)}
+													<span className="truncate text-[13px] font-medium group-hover:text-primary transition-colors">
+														{displayTitle}
 													</span>
-													{summary.unreadCount > 0 ? (
-														<span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground">
-															{summary.unreadCount}
+													{isGroup ? (
+														<span className="shrink-0 rounded-full bg-foreground/[0.06] dark:bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+															{t('common:chat.groupMemberCountShort', {
+																count: item.memberCount,
+															})}
 														</span>
 													) : null}
-													<span className="font-mono text-[11px] text-muted-foreground">
+													{item.unreadCount > 0 ? (
+														<span className="rounded-full bg-[#ff3b30] dark:bg-[#ff453a] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white tabular-nums">
+															{item.unreadCount}
+														</span>
+													) : null}
+													<span className="font-mono text-[11px] tabular-nums text-muted-foreground">
 														{formatChatTimestamp(last.createdAt)}
 													</span>
 												</div>
 												<p className="mt-0.5 truncate text-xs text-muted-foreground">
-													{formatChatMessagePreview(last, {
-														imageLabel: t('common:chat.attachmentImageTag'),
-														fileLabel: t('common:chat.attachmentFileTag'),
-														multiName: (name, count) =>
-															t('common:chat.attachmentMultiName', {
-																name,
-																count,
-															}),
-													})}
+													{isGroup &&
+													last.direction === 'receive' &&
+													groupSender
+														? `${groupSender}: ${previewText}`
+														: previewText}
 												</p>
 											</button>
 											{last.kind !== 'image' && last.kind !== 'file' ? (
@@ -619,29 +766,47 @@ export function OverviewPage() {
 							</div>
 						)}
 
-						{sortedActiveDevices.length > 0 ? (
-							<div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1 border-t border-border">
+						{sortedActiveDevices.length > 0 || activeGroups.length > 0 ? (
+							<div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-2.5 border-t border-border/75">
 								<Select
 									value={quickChatTarget}
 									onValueChange={(value) => {
 										if (value) setQuickChatTarget(value)
 									}}
 								>
-									<SelectTrigger className="w-full sm:w-44 shrink-0 text-xs">
+									<SelectTrigger className="w-full sm:w-48 shrink-0 text-xs">
 										<SelectValue>
-											{deviceById.get(quickChatTarget)?.display_name ??
-												t('common:overview.chatCard.selectDevice')}
+											{quickChatTarget.startsWith('group:')
+												? `${t('common:chat.groupBadgePrefix')} ${
+														activeGroupById.get(
+															quickChatTarget.slice('group:'.length)
+														)?.group.name ?? ''
+													}`
+												: (deviceById.get(
+														quickChatTarget.startsWith('direct:')
+															? quickChatTarget.slice('direct:'.length)
+															: quickChatTarget
+													)?.display_name ??
+													t('common:overview.chatCard.selectDevice'))}
 										</SelectValue>
 									</SelectTrigger>
 									<SelectPopup>
 										{sortedActiveDevices.map((d) => (
 											<SelectItem
-												key={d.endpoint_id}
-												value={d.endpoint_id.toLowerCase()}
+												key={`direct:${d.endpoint_id}`}
+												value={`direct:${d.endpoint_id.toLowerCase()}`}
 											>
 												{d.online
 													? d.display_name
 													: `${d.display_name} (${t('common:chat.offline')})`}
+											</SelectItem>
+										))}
+										{activeGroups.map((g) => (
+											<SelectItem
+												key={`group:${g.group.id}`}
+												value={`group:${g.group.id}`}
+											>
+												{`${t('common:chat.groupBadgePrefix')} ${g.group.name} (${g.group.members.length})`}
 											</SelectItem>
 										))}
 									</SelectPopup>
@@ -659,7 +824,9 @@ export function OverviewPage() {
 									}}
 									disabled={isSendingQuickChat}
 									placeholder={
-										deviceById.get(quickChatTarget)?.online === false
+										quickChatTarget.startsWith('direct:') &&
+										deviceById.get(quickChatTarget.slice('direct:'.length))
+											?.online === false
 											? t('common:chat.placeholderOffline')
 											: t('common:overview.chatCard.quickInputPlaceholder')
 									}

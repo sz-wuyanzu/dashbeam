@@ -256,10 +256,10 @@ export function HistoryPage() {
 				{/* Arrow and title are one target, matching the settings header. */}
 				<Link
 					to="/"
-					className="pointer-events-auto flex min-w-0 items-center gap-2 rounded-md px-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					className="pointer-events-auto flex min-w-0 items-center gap-2 rounded-[10px] px-2 py-1 transition-colors hover:bg-foreground/[0.05] dark:hover:bg-white/[0.07] outline-none focus-visible:ring-2 focus-visible:ring-ring"
 				>
 					<BackArrowIcon size={18} className="text-muted-foreground" />
-					<h1 className="truncate font-medium text-lg">
+					<h1 className="truncate font-heading font-semibold text-[20px] tracking-[-0.018em]">
 						{t('common:history.title')}
 					</h1>
 				</Link>

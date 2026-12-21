@@ -462,13 +462,13 @@ export function OtpPage() {
 	}
 
 	return (
-		<div className="mx-auto w-full max-w-5xl flex-1 overflow-y-auto px-4 py-5 sm:px-6 space-y-4">
+		<div className="mx-auto w-full max-w-5xl flex-1 overflow-y-auto pb-5 pt-[calc(1.25rem+var(--safe-area-top))] pl-[calc(1rem+var(--safe-area-left))] pr-[calc(1rem+var(--safe-area-right))] sm:pl-[calc(1.5rem+var(--safe-area-left))] sm:pr-[calc(1.5rem+var(--safe-area-right))] space-y-4">
 			<div className="flex flex-wrap items-center justify-between gap-3">
-				<div>
-					<h1 className="text-lg font-semibold tracking-tight">
+				<div className="space-y-0.5">
+					<h1 className="font-heading text-[22px] font-semibold tracking-[-0.02em] leading-tight">
 						{t('common:otp.page.title')}
 					</h1>
-					<p className="text-xs text-muted-foreground">
+					<p className="text-[13px] text-muted-foreground">
 						{t('common:otp.page.subtitle')}
 					</p>
 				</div>
@@ -489,14 +489,14 @@ export function OtpPage() {
 
 			{testBanner ? (
 				<div
-					className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+					className={`flex items-center gap-2 rounded-[14px] border px-3.5 py-2.5 text-xs ${
 						testBanner.ok
-							? 'border-emerald-500/40 bg-emerald-500/10 text-foreground'
-							: 'border-destructive/40 bg-destructive/10 text-foreground'
+							? 'border-[#34c759]/35 bg-[#34c759]/10 dark:border-[#30d158]/35 dark:bg-[#30d158]/12 text-foreground'
+							: 'border-destructive/35 bg-destructive/10 text-foreground'
 					}`}
 				>
 					{testBanner.ok ? (
-						<CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+						<CheckCircle2 className="h-4 w-4 text-[#34c759] dark:text-[#30d158] shrink-0" />
 					) : (
 						<XCircle className="h-4 w-4 text-destructive shrink-0" />
 					)}
@@ -817,7 +817,7 @@ export function OtpPage() {
 				</FrameHeader>
 				<FramePanel className="space-y-2.5">
 					{accounts.length === 0 ? (
-						<div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-6 text-xs text-muted-foreground gap-1.5">
+						<div className="flex flex-col items-center justify-center rounded-[14px] border border-dashed border-border/80 bg-muted/20 py-7 text-xs text-muted-foreground gap-1.5">
 							<Mail className="h-5 w-5 opacity-60" />
 							<span>{t('common:otp.accounts.empty')}</span>
 						</div>
@@ -827,18 +827,18 @@ export function OtpPage() {
 							return (
 								<div
 									key={acc.id}
-									className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs"
+									className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-border/70 bg-muted/25 px-3.5 py-3 text-xs transition-colors hover:bg-muted/45"
 								>
 									<div className="min-w-0 space-y-0.5">
 										<div className="flex items-center gap-2">
 											<span
 												className={`h-2 w-2 rounded-full shrink-0 ${
 													st?.state === 'listening' || st?.state === 'polling'
-														? 'bg-emerald-500'
+														? 'bg-[#34c759] dark:bg-[#30d158]'
 														: st?.state === 'connecting'
-															? 'bg-amber-500 animate-pulse'
+															? 'bg-[#ff9500] dark:bg-[#ff9f0a] animate-pulse'
 															: st?.state === 'error'
-																? 'bg-destructive'
+																? 'bg-[#ff3b30] dark:bg-[#ff453a]'
 																: 'bg-muted-foreground/40'
 												}`}
 											/>
@@ -847,7 +847,7 @@ export function OtpPage() {
 												{acc.username}
 											</span>
 											{acc.hasPassword ? (
-												<span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+												<span className="inline-flex items-center gap-1 text-[#248a3d] dark:text-[#30d158]">
 													<ShieldCheck className="h-3 w-3" />
 													{t('common:otp.accounts.keychainSaved')}
 												</span>
@@ -928,7 +928,7 @@ export function OtpPage() {
 					</Button>
 				</FrameHeader>
 				<FramePanel className="space-y-4 text-xs">
-					<div className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-3 py-2">
+					<div className="flex items-center justify-between rounded-[12px] border border-border/70 bg-muted/25 px-3.5 py-2.5">
 						<span>{t('common:otp.rules.builtinFallback')}</span>
 						<Switch
 							checked={rulesDraft.enableBuiltinFallback}
@@ -948,7 +948,7 @@ export function OtpPage() {
 								{rulesDraft.senderAllowlist.map((item) => (
 									<span
 										key={item}
-										className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/50 px-2 py-0.5"
+										className="inline-flex items-center gap-1 rounded-full border border-border/75 bg-muted/45 px-2.5 py-0.5"
 									>
 										{item}
 										<button

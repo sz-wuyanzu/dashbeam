@@ -1,20 +1,28 @@
 //! Persistent per-peer quick-chat history and incoming text handler for native
 //! desktop and mobile builds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::Context;
 use iroh::endpoint::SendStream;
-use protocol::{write_message, AppHandle, ControlMessage, CHAT_MAX_TEXT_BYTES};
+use protocol::{
+    write_message, AppHandle, ChatGroupMemberWire, ChatGroupWire, ControlMessage, GroupSyncAction,
+    CHAT_GROUP_MAX_MEMBERS, CHAT_GROUP_MAX_NAME_BYTES, CHAT_MAX_TEXT_BYTES,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::device_identity::PairedDeviceStore;
-use crate::pairing_util::emit_chat_message_received;
+use crate::pairing_util::{
+    emit_chat_group_message_received, emit_chat_group_updated, emit_chat_message_received,
+};
 
 /// Maximum persisted messages retained per paired peer (oldest dropped first).
 pub const MAX_MESSAGES_PER_PEER: usize = 200;
+
+/// Maximum persisted messages retained per group chat (oldest dropped first).
+pub const MAX_MESSAGES_PER_GROUP: usize = 200;
 
 pub const CHAT_FILE: &str = "chat-messages.json";
 
@@ -89,16 +97,132 @@ pub struct ChatConversationSummary {
     pub total_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatGroupMember {
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub device_type: String,
+}
+
+impl From<&ChatGroupMember> for ChatGroupMemberWire {
+    fn from(member: &ChatGroupMember) -> Self {
+        Self {
+            endpoint_id: member.endpoint_id.clone(),
+            display_name: member.display_name.clone(),
+            device_type: member.device_type.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatGroupRecord {
+    pub id: String,
+    pub name: String,
+    pub created_by: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub version: u64,
+    #[serde(default)]
+    pub members: Vec<ChatGroupMember>,
+    #[serde(default)]
+    pub left: bool,
+}
+
+impl ChatGroupRecord {
+    pub fn to_wire(&self) -> ChatGroupWire {
+        ChatGroupWire {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            created_by: self.created_by.clone(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            version: self.version,
+            members: self.members.iter().map(ChatGroupMemberWire::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GroupMemberDeliveryStatus {
+    Queued,
+    Sending,
+    Delivered,
+    Failed,
+    Unpaired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupMemberDelivery {
+    pub endpoint_id: String,
+    pub status: GroupMemberDeliveryStatus,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatGroupMessageRecord {
+    pub id: String,
+    pub group_id: String,
+    pub sender_endpoint_id: String,
+    #[serde(default)]
+    pub sender_name: String,
+    pub direction: ChatDirection,
+    pub text: String,
+    pub created_at: u64,
+    pub status: ChatDeliveryStatus,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub unread: bool,
+    #[serde(default)]
+    pub kind: ChatMessageKind,
+    #[serde(default)]
+    pub attachment: Option<ChatAttachment>,
+    #[serde(default)]
+    pub deliveries: Vec<GroupMemberDelivery>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatGroupSummary {
+    pub group: ChatGroupRecord,
+    pub last_message: Option<ChatGroupMessageRecord>,
+    pub unread_count: usize,
+    pub total_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingGroupSync {
+    pub group_id: String,
+    pub action: GroupSyncAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_snapshot: Option<ChatGroupWire>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ChatDocument {
     #[serde(default = "default_version")]
     version: u32,
     #[serde(default)]
     conversations: HashMap<String, Vec<ChatMessageRecord>>,
+    #[serde(default)]
+    groups: HashMap<String, ChatGroupRecord>,
+    #[serde(default)]
+    group_conversations: HashMap<String, Vec<ChatGroupMessageRecord>>,
+    #[serde(default)]
+    pending_group_syncs: HashMap<String, Vec<PendingGroupSync>>,
 }
 
 const fn default_version() -> u32 {
-    1
+    2
 }
 
 impl Default for ChatDocument {
@@ -106,6 +230,9 @@ impl Default for ChatDocument {
         Self {
             version: default_version(),
             conversations: HashMap::new(),
+            groups: HashMap::new(),
+            group_conversations: HashMap::new(),
+            pending_group_syncs: HashMap::new(),
         }
     }
 }
@@ -120,7 +247,84 @@ pub fn validate_chat_text(text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Mutex-serialized JSON store keeping per-device chat conversations on disk.
+fn clamp_utf8(value: &str, max_bytes: usize) -> String {
+    let mut s = value.trim().to_string();
+    if s.len() > max_bytes {
+        let mut end = max_bytes;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s
+}
+
+/// Normalizes and validates a group name for creation or rename.
+pub fn validate_group_name(name: &str) -> anyhow::Result<String> {
+    let trimmed = clamp_utf8(name, CHAT_GROUP_MAX_NAME_BYTES);
+    anyhow::ensure!(!trimmed.is_empty(), "Group name cannot be empty");
+    Ok(trimmed)
+}
+
+fn sanitize_group_members(members: Vec<ChatGroupMember>) -> Vec<ChatGroupMember> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for m in members {
+        let id = m.endpoint_id.trim().to_lowercase();
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        out.push(ChatGroupMember {
+            endpoint_id: id,
+            display_name: clamp_utf8(&m.display_name, 128),
+            device_type: clamp_utf8(&m.device_type, 32),
+        });
+        if out.len() >= CHAT_GROUP_MAX_MEMBERS {
+            break;
+        }
+    }
+    out
+}
+
+/// Computes aggregate delivery status across individual group member states.
+pub fn aggregate_group_status(
+    deliveries: &[GroupMemberDelivery],
+) -> (ChatDeliveryStatus, Option<String>) {
+    if deliveries.is_empty() {
+        return (ChatDeliveryStatus::Delivered, None);
+    }
+    if deliveries
+        .iter()
+        .any(|d| d.status == GroupMemberDeliveryStatus::Sending)
+    {
+        return (ChatDeliveryStatus::Sending, None);
+    }
+    if deliveries
+        .iter()
+        .any(|d| d.status == GroupMemberDeliveryStatus::Queued)
+    {
+        return (ChatDeliveryStatus::Queued, None);
+    }
+    let has_delivered = deliveries
+        .iter()
+        .any(|d| d.status == GroupMemberDeliveryStatus::Delivered);
+    if let Some(failed) = deliveries
+        .iter()
+        .find(|d| d.status == GroupMemberDeliveryStatus::Failed)
+    {
+        return (ChatDeliveryStatus::Failed, failed.error.clone());
+    }
+    if has_delivered {
+        return (ChatDeliveryStatus::Delivered, None);
+    }
+    // All recipients are `Unpaired`.
+    (
+        ChatDeliveryStatus::Failed,
+        Some("No paired recipients available".to_string()),
+    )
+}
+
+/// Mutex-serialized JSON store keeping per-device and group chat histories on disk.
 pub struct ChatStore {
     path: PathBuf,
     lock: Mutex<()>,
@@ -135,8 +339,16 @@ fn pending_send(row: &ChatMessageRecord) -> bool {
         )
 }
 
-fn trim_history(list: &mut Vec<ChatMessageRecord>) {
-    let mut overflow = list.len().saturating_sub(MAX_MESSAGES_PER_PEER);
+fn pending_group_send(row: &ChatGroupMessageRecord) -> bool {
+    row.direction == ChatDirection::Send
+        && matches!(
+            row.status,
+            ChatDeliveryStatus::Queued | ChatDeliveryStatus::Sending
+        )
+}
+
+fn trim_history_with<T>(list: &mut Vec<T>, max_items: usize, is_pending: impl Fn(&T) -> bool) {
+    let mut overflow = list.len().saturating_sub(max_items);
     if overflow == 0 {
         return;
     }
@@ -144,13 +356,21 @@ fn trim_history(list: &mut Vec<ChatMessageRecord>) {
     let last = list.len() - 1;
     let mut i = 0;
     list.retain(|row| {
-        let evict = overflow > 0 && i != last && !pending_send(row);
+        let evict = overflow > 0 && i != last && !is_pending(row);
         i += 1;
         if evict {
             overflow -= 1;
         }
         !evict
     });
+}
+
+fn trim_history(list: &mut Vec<ChatMessageRecord>) {
+    trim_history_with(list, MAX_MESSAGES_PER_PEER, pending_send);
+}
+
+fn trim_group_history(list: &mut Vec<ChatGroupMessageRecord>) {
+    trim_history_with(list, MAX_MESSAGES_PER_GROUP, pending_group_send);
 }
 
 fn append_with_history_limit(
@@ -164,6 +384,20 @@ fn append_with_history_limit(
     );
     list.push(record);
     trim_history(list);
+    Ok(())
+}
+
+fn append_group_with_history_limit(
+    list: &mut Vec<ChatGroupMessageRecord>,
+    record: ChatGroupMessageRecord,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !pending_group_send(&record)
+            || list.iter().filter(|r| pending_group_send(r)).count() < MAX_MESSAGES_PER_GROUP,
+        "Outbox full: wait for pending messages to finish or remove one before sending"
+    );
+    list.push(record);
+    trim_group_history(list);
     Ok(())
 }
 
@@ -207,8 +441,10 @@ impl ChatStore {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let mut to_write = doc.clone();
+        to_write.version = default_version();
         let tmp_path = self.path.with_extension("tmp");
-        let serialized = serde_json::to_string_pretty(doc)?;
+        let serialized = serde_json::to_string_pretty(&to_write)?;
         std::fs::write(&tmp_path, serialized)
             .with_context(|| format!("write temp chat history at {}", tmp_path.display()))?;
         std::fs::rename(&tmp_path, &self.path)
@@ -226,6 +462,29 @@ impl ChatStore {
                 if msg.status == ChatDeliveryStatus::Sending {
                     msg.status = ChatDeliveryStatus::Failed;
                     msg.error = Some("Interrupted before delivery".to_string());
+                    updated += 1;
+                }
+            }
+        }
+        for messages in doc.group_conversations.values_mut() {
+            for msg in messages.iter_mut() {
+                let mut touched = false;
+                for delivery in msg.deliveries.iter_mut() {
+                    if delivery.status == GroupMemberDeliveryStatus::Sending {
+                        delivery.status = GroupMemberDeliveryStatus::Failed;
+                        delivery.error = Some("Interrupted before delivery".to_string());
+                        touched = true;
+                    }
+                }
+                if msg.status == ChatDeliveryStatus::Sending || touched {
+                    if msg.deliveries.is_empty() {
+                        msg.status = ChatDeliveryStatus::Failed;
+                        msg.error = Some("Interrupted before delivery".to_string());
+                    } else {
+                        let (status, error) = aggregate_group_status(&msg.deliveries);
+                        msg.status = status;
+                        msg.error = error;
+                    }
                     updated += 1;
                 }
             }
@@ -575,6 +834,947 @@ impl ChatStore {
         }
         Ok(removed)
     }
+
+    fn enqueue_pending_group_sync_unlocked(
+        doc: &mut ChatDocument,
+        peer_endpoint_id: &str,
+        item: PendingGroupSync,
+    ) {
+        let key = Self::normalize_peer(peer_endpoint_id);
+        if key.is_empty() {
+            return;
+        }
+        let list = doc.pending_group_syncs.entry(key).or_default();
+        list.retain(|existing| existing.group_id != item.group_id);
+        list.push(item);
+    }
+
+    /// Lists all persisted group chat records sorted by most recently updated.
+    pub fn list_groups(&self) -> anyhow::Result<Vec<ChatGroupRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        let mut groups: Vec<ChatGroupRecord> = doc.groups.into_values().collect();
+        groups.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(groups)
+    }
+
+    /// Returns per-group summary metadata (group info, last message, and unread count).
+    pub fn list_group_summaries(&self) -> anyhow::Result<Vec<ChatGroupSummary>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        let mut out: Vec<ChatGroupSummary> = doc
+            .groups
+            .into_iter()
+            .map(|(group_id, group)| {
+                let msgs = doc
+                    .group_conversations
+                    .get(&group_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let unread_count = msgs
+                    .iter()
+                    .filter(|m| m.direction == ChatDirection::Receive && m.unread)
+                    .count();
+                let total_count = msgs.len();
+                let last_message = msgs.into_iter().last();
+                ChatGroupSummary {
+                    group,
+                    last_message,
+                    unread_count,
+                    total_count,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            let ta = a
+                .last_message
+                .as_ref()
+                .map(|m| m.created_at)
+                .unwrap_or(a.group.updated_at);
+            let tb = b
+                .last_message
+                .as_ref()
+                .map(|m| m.created_at)
+                .unwrap_or(b.group.updated_at);
+            tb.cmp(&ta)
+        });
+        Ok(out)
+    }
+
+    /// Returns a single group record by ID, if present.
+    pub fn get_group(&self, group_id: &str) -> anyhow::Result<Option<ChatGroupRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        Ok(doc.groups.get(group_id.trim()).cloned())
+    }
+
+    /// Creates a new group locally and enqueues `Upsert` syncs for all other members.
+    pub fn create_group(
+        &self,
+        name: &str,
+        self_member: ChatGroupMember,
+        other_members: Vec<ChatGroupMember>,
+    ) -> anyhow::Result<ChatGroupRecord> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let normalized_name = validate_group_name(name)?;
+        let self_id = Self::normalize_peer(&self_member.endpoint_id);
+        anyhow::ensure!(!self_id.is_empty(), "Missing local endpoint id");
+
+        let mut raw_members = Vec::with_capacity(other_members.len() + 1);
+        raw_members.push(self_member);
+        raw_members.extend(other_members);
+        let members = sanitize_group_members(raw_members);
+        anyhow::ensure!(
+            members.len() >= 2,
+            "Select at least one paired device to create a group"
+        );
+
+        let now = protocol::identity::unix_now_ms();
+        let group = ChatGroupRecord {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            name: normalized_name,
+            created_by: self_id.clone(),
+            created_at: now,
+            updated_at: now,
+            version: 1,
+            members,
+            left: false,
+        };
+
+        for member in &group.members {
+            if member.endpoint_id != self_id {
+                Self::enqueue_pending_group_sync_unlocked(
+                    &mut doc,
+                    &member.endpoint_id,
+                    PendingGroupSync {
+                        group_id: group.id.clone(),
+                        action: GroupSyncAction::Upsert,
+                        group_snapshot: None,
+                    },
+                );
+            }
+        }
+        doc.groups.insert(group.id.clone(), group.clone());
+        self.write_unlocked(&doc)?;
+        Ok(group)
+    }
+
+    /// Renames an active group and queues `Upsert` syncs for all other members.
+    pub fn rename_group(
+        &self,
+        group_id: &str,
+        self_endpoint_id: &str,
+        new_name: &str,
+    ) -> anyhow::Result<ChatGroupRecord> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let normalized_name = validate_group_name(new_name)?;
+        let self_id = Self::normalize_peer(self_endpoint_id);
+        let group = doc
+            .groups
+            .get_mut(group_id.trim())
+            .context("Group not found")?;
+        anyhow::ensure!(!group.left, "You have left this group");
+        anyhow::ensure!(
+            group.members.iter().any(|m| m.endpoint_id == self_id),
+            "Only group members can rename the group"
+        );
+        if group.name == normalized_name {
+            return Ok(group.clone());
+        }
+        group.name = normalized_name;
+        group.version = group.version.saturating_add(1);
+        group.updated_at = protocol::identity::unix_now_ms();
+        let updated = group.clone();
+
+        for member in &updated.members {
+            if member.endpoint_id != self_id {
+                Self::enqueue_pending_group_sync_unlocked(
+                    &mut doc,
+                    &member.endpoint_id,
+                    PendingGroupSync {
+                        group_id: updated.id.clone(),
+                        action: GroupSyncAction::Upsert,
+                        group_snapshot: None,
+                    },
+                );
+            }
+        }
+        self.write_unlocked(&doc)?;
+        Ok(updated)
+    }
+
+    /// Adds new members to an active group and queues `Upsert` syncs for all peers.
+    pub fn add_group_members(
+        &self,
+        group_id: &str,
+        self_endpoint_id: &str,
+        new_members: Vec<ChatGroupMember>,
+    ) -> anyhow::Result<(ChatGroupRecord, Vec<String>)> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let self_id = Self::normalize_peer(self_endpoint_id);
+        let group = doc
+            .groups
+            .get_mut(group_id.trim())
+            .context("Group not found")?;
+        anyhow::ensure!(!group.left, "You have left this group");
+        anyhow::ensure!(
+            group.members.iter().any(|m| m.endpoint_id == self_id),
+            "Only group members can add participants"
+        );
+
+        let existing_ids: HashSet<String> =
+            group.members.iter().map(|m| m.endpoint_id.clone()).collect();
+        let mut combined = group.members.clone();
+        combined.extend(new_members);
+        let sanitized = sanitize_group_members(combined);
+
+        let added_ids: Vec<String> = sanitized
+            .iter()
+            .filter(|m| !existing_ids.contains(&m.endpoint_id))
+            .map(|m| m.endpoint_id.clone())
+            .collect();
+        if added_ids.is_empty() {
+            return Ok((group.clone(), Vec::new()));
+        }
+
+        group.members = sanitized;
+        group.version = group.version.saturating_add(1);
+        group.updated_at = protocol::identity::unix_now_ms();
+        let updated = group.clone();
+
+        for member in &updated.members {
+            if member.endpoint_id != self_id {
+                Self::enqueue_pending_group_sync_unlocked(
+                    &mut doc,
+                    &member.endpoint_id,
+                    PendingGroupSync {
+                        group_id: updated.id.clone(),
+                        action: GroupSyncAction::Upsert,
+                        group_snapshot: None,
+                    },
+                );
+            }
+        }
+        self.write_unlocked(&doc)?;
+        Ok((updated, added_ids))
+    }
+
+    /// Marks the local device as having left `group_id` and queues `Leave` syncs
+    /// for all other group members so they remove this device from their roster.
+    pub fn leave_group(
+        &self,
+        group_id: &str,
+        self_endpoint_id: &str,
+    ) -> anyhow::Result<(ChatGroupRecord, Vec<String>)> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let self_id = Self::normalize_peer(self_endpoint_id);
+        let group = doc
+            .groups
+            .get_mut(group_id.trim())
+            .context("Group not found")?;
+
+        if group.left {
+            return Ok((group.clone(), Vec::new()));
+        }
+
+        let target_peers: Vec<String> = group
+            .members
+            .iter()
+            .filter(|m| m.endpoint_id != self_id)
+            .map(|m| m.endpoint_id.clone())
+            .collect();
+
+        group.members.retain(|m| m.endpoint_id != self_id);
+        group.left = true;
+        group.version = group.version.saturating_add(1);
+        group.updated_at = protocol::identity::unix_now_ms();
+        let updated = group.clone();
+        let snapshot = updated.to_wire();
+
+        for peer_id in &target_peers {
+            Self::enqueue_pending_group_sync_unlocked(
+                &mut doc,
+                peer_id,
+                PendingGroupSync {
+                    group_id: updated.id.clone(),
+                    action: GroupSyncAction::Leave,
+                    group_snapshot: Some(snapshot.clone()),
+                },
+            );
+        }
+        self.write_unlocked(&doc)?;
+        Ok((updated, target_peers))
+    }
+
+    /// Deletes a group and its local message history. If the local device has not
+    /// left the group yet, queues `Leave` syncs with a wire snapshot so peers still
+    /// receive the departure notification.
+    pub fn delete_group(
+        &self,
+        group_id: &str,
+        self_endpoint_id: &str,
+    ) -> anyhow::Result<(bool, Option<(ChatGroupRecord, Vec<String>)>)> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let gid = group_id.trim().to_string();
+        let self_id = Self::normalize_peer(self_endpoint_id);
+
+        let mut leave_notice = None;
+        if let Some(mut existing) = doc.groups.remove(&gid) {
+            if !existing.left {
+                let target_peers: Vec<String> = existing
+                    .members
+                    .iter()
+                    .filter(|m| m.endpoint_id != self_id)
+                    .map(|m| m.endpoint_id.clone())
+                    .collect();
+                existing.members.retain(|m| m.endpoint_id != self_id);
+                existing.left = true;
+                existing.version = existing.version.saturating_add(1);
+                existing.updated_at = protocol::identity::unix_now_ms();
+                let snapshot = existing.to_wire();
+                for peer_id in &target_peers {
+                    Self::enqueue_pending_group_sync_unlocked(
+                        &mut doc,
+                        peer_id,
+                        PendingGroupSync {
+                            group_id: gid.clone(),
+                            action: GroupSyncAction::Leave,
+                            group_snapshot: Some(snapshot.clone()),
+                        },
+                    );
+                }
+                if !target_peers.is_empty() {
+                    leave_notice = Some((existing, target_peers));
+                }
+            }
+            doc.group_conversations.remove(&gid);
+            self.write_unlocked(&doc)?;
+            return Ok((true, leave_notice));
+        }
+
+        let removed_msgs = doc.group_conversations.remove(&gid).is_some();
+        if removed_msgs {
+            self.write_unlocked(&doc)?;
+        }
+        Ok((removed_msgs, None))
+    }
+
+    /// Applies an authenticated inbound `GroupSync` from `remote_endpoint_id`.
+    /// Returns `Ok(Some((record, changed)))` when authorized (even if stale/idempotent),
+    /// or `Ok(None)` when rejected by membership/validation rules.
+    pub fn apply_incoming_group_sync(
+        &self,
+        self_endpoint_id: &str,
+        remote_endpoint_id: &str,
+        action: GroupSyncAction,
+        wire: ChatGroupWire,
+    ) -> anyhow::Result<Option<(ChatGroupRecord, bool)>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let self_id = Self::normalize_peer(self_endpoint_id);
+        let remote_id = Self::normalize_peer(remote_endpoint_id);
+        let gid = wire.id.trim().to_string();
+        if gid.is_empty() || self_id.is_empty() || remote_id.is_empty() {
+            return Ok(None);
+        }
+        let Ok(clean_name) = validate_group_name(&wire.name) else {
+            return Ok(None);
+        };
+        let sanitized_members = sanitize_group_members(
+            wire.members
+                .into_iter()
+                .map(|m| ChatGroupMember {
+                    endpoint_id: m.endpoint_id,
+                    display_name: m.display_name,
+                    device_type: m.device_type,
+                })
+                .collect(),
+        );
+
+        match action {
+            GroupSyncAction::Upsert => {
+                if let Some(existing) = doc.groups.get(&gid).cloned() {
+                    let remote_known = existing.members.iter().any(|m| m.endpoint_id == remote_id);
+                    if !remote_known {
+                        return Ok(None);
+                    }
+                    let incoming_key = (wire.version, wire.updated_at);
+                    let existing_key = (existing.version, existing.updated_at);
+                    if incoming_key <= existing_key {
+                        return Ok(Some((existing, false)));
+                    }
+                    let contains_self = sanitized_members.iter().any(|m| m.endpoint_id == self_id);
+                    if existing.left && !contains_self {
+                        return Ok(Some((existing, false)));
+                    }
+                    let updated = ChatGroupRecord {
+                        id: gid.clone(),
+                        name: clean_name,
+                        created_by: if existing.created_by.is_empty() {
+                            Self::normalize_peer(&wire.created_by)
+                        } else {
+                            existing.created_by
+                        },
+                        created_at: existing.created_at.min(wire.created_at.max(1)),
+                        updated_at: wire.updated_at.max(existing.updated_at),
+                        version: wire.version,
+                        members: sanitized_members,
+                        left: !contains_self,
+                    };
+                    doc.groups.insert(gid, updated.clone());
+                    self.write_unlocked(&doc)?;
+                    Ok(Some((updated, true)))
+                } else {
+                    let contains_self = sanitized_members.iter().any(|m| m.endpoint_id == self_id);
+                    let contains_remote =
+                        sanitized_members.iter().any(|m| m.endpoint_id == remote_id);
+                    if !contains_self || !contains_remote {
+                        return Ok(None);
+                    }
+                    let now = protocol::identity::unix_now_ms();
+                    let created = ChatGroupRecord {
+                        id: gid.clone(),
+                        name: clean_name,
+                        created_by: {
+                            let cb = Self::normalize_peer(&wire.created_by);
+                            if cb.is_empty() {
+                                remote_id
+                            } else {
+                                cb
+                            }
+                        },
+                        created_at: if wire.created_at == 0 {
+                            now
+                        } else {
+                            wire.created_at
+                        },
+                        updated_at: if wire.updated_at == 0 {
+                            now
+                        } else {
+                            wire.updated_at
+                        },
+                        version: wire.version.max(1),
+                        members: sanitized_members,
+                        left: false,
+                    };
+                    doc.groups.insert(gid, created.clone());
+                    self.write_unlocked(&doc)?;
+                    Ok(Some((created, true)))
+                }
+            }
+            GroupSyncAction::Leave => {
+                let Some(mut existing) = doc.groups.get(&gid).cloned() else {
+                    return Ok(None);
+                };
+                if !existing.members.iter().any(|m| m.endpoint_id == remote_id) {
+                    return Ok(Some((existing, false)));
+                }
+                existing.members.retain(|m| m.endpoint_id != remote_id);
+                existing.version = existing.version.max(wire.version);
+                existing.updated_at = existing
+                    .updated_at
+                    .max(wire.updated_at)
+                    .max(protocol::identity::unix_now_ms());
+                doc.groups.insert(gid, existing.clone());
+                self.write_unlocked(&doc)?;
+                Ok(Some((existing, true)))
+            }
+        }
+    }
+
+    /// Ensures a placeholder (`version = 0`) group exists if an authorized group
+    /// message/attachment races ahead of `GroupSync`. Returns `Ok(None)` if the
+    /// local user left the group or if an authoritative group (`version > 0`) rejects
+    /// `remote_member`.
+    pub fn ensure_placeholder_group(
+        &self,
+        group_id: &str,
+        group_name: Option<&str>,
+        self_member: ChatGroupMember,
+        remote_member: ChatGroupMember,
+    ) -> anyhow::Result<Option<ChatGroupRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let gid = group_id.trim().to_string();
+        if gid.is_empty() {
+            return Ok(None);
+        }
+        let remote_id = Self::normalize_peer(&remote_member.endpoint_id);
+        let self_id = Self::normalize_peer(&self_member.endpoint_id);
+        if let Some(existing) = doc.groups.get_mut(&gid) {
+            if existing.left {
+                return Ok(None);
+            }
+            let remote_known = existing.members.iter().any(|m| m.endpoint_id == remote_id);
+            if existing.version > 0 && !remote_known {
+                return Ok(None);
+            }
+            let mut updated = false;
+            if existing.version == 0 && !remote_known {
+                let mut combined = existing.members.clone();
+                combined.push(remote_member);
+                existing.members = sanitize_group_members(combined);
+                updated = true;
+            }
+            let result = existing.clone();
+            if updated {
+                self.write_unlocked(&doc)?;
+            }
+            return Ok(Some(result));
+        }
+
+        let now = protocol::identity::unix_now_ms();
+        let fallback_name = group_name
+            .and_then(|n| validate_group_name(n).ok())
+            .unwrap_or_else(|| "Group Chat".to_string());
+        let members = sanitize_group_members(vec![self_member, remote_member]);
+        if !members.iter().any(|m| m.endpoint_id == self_id) || members.len() < 2 {
+            return Ok(None);
+        }
+        let placeholder = ChatGroupRecord {
+            id: gid.clone(),
+            name: fallback_name,
+            created_by: remote_id,
+            created_at: now,
+            updated_at: now,
+            version: 0,
+            members,
+            left: false,
+        };
+        doc.groups.insert(gid, placeholder.clone());
+        self.write_unlocked(&doc)?;
+        Ok(Some(placeholder))
+    }
+
+    /// Lists all pending `GroupSync` entries waiting to be sent to `peer_endpoint_id`.
+    pub fn list_pending_group_syncs_for_peer(
+        &self,
+        peer_endpoint_id: &str,
+    ) -> anyhow::Result<Vec<PendingGroupSync>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        let key = Self::normalize_peer(peer_endpoint_id);
+        Ok(doc
+            .pending_group_syncs
+            .get(&key)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Returns a specific pending `GroupSync` for `(peer, group_id)` if queued.
+    pub fn pending_group_sync_for_peer(
+        &self,
+        peer_endpoint_id: &str,
+        group_id: &str,
+    ) -> anyhow::Result<Option<PendingGroupSync>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        let key = Self::normalize_peer(peer_endpoint_id);
+        Ok(doc
+            .pending_group_syncs
+            .get(&key)
+            .and_then(|items| items.iter().find(|item| item.group_id == group_id).cloned()))
+    }
+
+    /// Clears a pending `GroupSync` entry once acknowledged at `acked_version`.
+    pub fn clear_pending_group_sync(
+        &self,
+        peer_endpoint_id: &str,
+        group_id: &str,
+        acked_version: u64,
+    ) -> anyhow::Result<bool> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let key = Self::normalize_peer(peer_endpoint_id);
+        let Some(list) = doc.pending_group_syncs.get_mut(&key) else {
+            return Ok(false);
+        };
+        let current_group_version = doc.groups.get(group_id).map(|g| g.version);
+        let before = list.len();
+        list.retain(|item| {
+            if item.group_id != group_id {
+                return true;
+            }
+            let target_version = match item.action {
+                GroupSyncAction::Leave => item
+                    .group_snapshot
+                    .as_ref()
+                    .map(|s| s.version)
+                    .or(current_group_version)
+                    .unwrap_or(0),
+                GroupSyncAction::Upsert => current_group_version.unwrap_or(0),
+            };
+            acked_version < target_version
+        });
+        let changed = list.len() != before;
+        if list.is_empty() {
+            doc.pending_group_syncs.remove(&key);
+        }
+        if changed {
+            self.write_unlocked(&doc)?;
+        }
+        Ok(changed)
+    }
+
+    /// Lists persisted messages for a group in chronological order.
+    pub fn list_group_messages(&self, group_id: &str) -> anyhow::Result<Vec<ChatGroupMessageRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        Ok(doc
+            .group_conversations
+            .get(group_id.trim())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Appends a message to a group conversation, deduplicating `(direction, sender, id)`.
+    pub fn append_group_message(
+        &self,
+        mut record: ChatGroupMessageRecord,
+    ) -> anyhow::Result<(ChatGroupMessageRecord, bool)> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        record.group_id = record.group_id.trim().to_string();
+        record.sender_endpoint_id = Self::normalize_peer(&record.sender_endpoint_id);
+
+        let list = doc
+            .group_conversations
+            .entry(record.group_id.clone())
+            .or_default();
+        if let Some(existing) = list.iter().find(|m| {
+            m.id == record.id
+                && m.direction == record.direction
+                && m.sender_endpoint_id == record.sender_endpoint_id
+        }) {
+            return Ok((existing.clone(), false));
+        }
+
+        append_group_with_history_limit(list, record.clone())?;
+        self.write_unlocked(&doc)?;
+        Ok((record, true))
+    }
+
+    /// Upserts a group message keyed by `(direction, sender_endpoint_id, id)`.
+    pub fn upsert_group_message(
+        &self,
+        mut record: ChatGroupMessageRecord,
+    ) -> anyhow::Result<(ChatGroupMessageRecord, bool)> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        record.group_id = record.group_id.trim().to_string();
+        record.sender_endpoint_id = Self::normalize_peer(&record.sender_endpoint_id);
+
+        let list = doc
+            .group_conversations
+            .entry(record.group_id.clone())
+            .or_default();
+        if let Some(existing) = list.iter_mut().find(|m| {
+            m.id == record.id
+                && m.direction == record.direction
+                && m.sender_endpoint_id == record.sender_endpoint_id
+        }) {
+            existing.text = record.text;
+            existing.status = record.status;
+            existing.error = record.error;
+            existing.kind = record.kind;
+            existing.attachment = record.attachment;
+            existing.deliveries = record.deliveries;
+            existing.unread = existing.unread && record.unread;
+            let updated = existing.clone();
+            self.write_unlocked(&doc)?;
+            return Ok((updated, false));
+        }
+
+        append_group_with_history_limit(list, record.clone())?;
+        self.write_unlocked(&doc)?;
+        Ok((record, true))
+    }
+
+    /// Creates or retries an outgoing group text message. When `retry_message_id`
+    /// matches an existing outgoing message, members already marked `Delivered`
+    /// keep their `Delivered` status so retries never duplicate-deliver.
+    pub fn prepare_group_send(
+        &self,
+        group_id: &str,
+        self_endpoint_id: &str,
+        self_display_name: &str,
+        text: &str,
+        retry_message_id: Option<&str>,
+        deliveries: Vec<GroupMemberDelivery>,
+    ) -> anyhow::Result<ChatGroupMessageRecord> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let gid = group_id.trim().to_string();
+        let self_id = Self::normalize_peer(self_endpoint_id);
+        let now = protocol::identity::unix_now_ms();
+
+        let list = doc.group_conversations.entry(gid.clone()).or_default();
+        if let Some(id) = retry_message_id {
+            if let Some(target) = list
+                .iter_mut()
+                .find(|m| m.id == id && m.direction == ChatDirection::Send)
+            {
+                let already_delivered: HashSet<String> = target
+                    .deliveries
+                    .iter()
+                    .filter(|d| d.status == GroupMemberDeliveryStatus::Delivered)
+                    .map(|d| d.endpoint_id.clone())
+                    .collect();
+                let merged_deliveries: Vec<GroupMemberDelivery> = deliveries
+                    .into_iter()
+                    .map(|mut d| {
+                        d.endpoint_id = Self::normalize_peer(&d.endpoint_id);
+                        if already_delivered.contains(&d.endpoint_id) {
+                            d.status = GroupMemberDeliveryStatus::Delivered;
+                            d.error = None;
+                        }
+                        d
+                    })
+                    .collect();
+                let (status, error) = aggregate_group_status(&merged_deliveries);
+                target.text = text.to_string();
+                target.deliveries = merged_deliveries;
+                target.status = status;
+                target.error = error;
+                target.created_at = now;
+                let updated = target.clone();
+                self.write_unlocked(&doc)?;
+                return Ok(updated);
+            }
+        }
+
+        let normalized_deliveries: Vec<GroupMemberDelivery> = deliveries
+            .into_iter()
+            .map(|mut d| {
+                d.endpoint_id = Self::normalize_peer(&d.endpoint_id);
+                d
+            })
+            .collect();
+        let (status, error) = aggregate_group_status(&normalized_deliveries);
+        let created = ChatGroupMessageRecord {
+            id: retry_message_id
+                .map(str::to_string)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
+            group_id: gid,
+            sender_endpoint_id: self_id,
+            sender_name: clamp_utf8(self_display_name, 128),
+            direction: ChatDirection::Send,
+            text: text.to_string(),
+            created_at: now,
+            status,
+            error,
+            unread: false,
+            kind: ChatMessageKind::Text,
+            attachment: None,
+            deliveries: normalized_deliveries,
+        };
+        append_group_with_history_limit(list, created.clone())?;
+        self.write_unlocked(&doc)?;
+        Ok(created)
+    }
+
+    /// Updates a single recipient's delivery state within an outgoing group message
+    /// and recalculates the aggregate message status.
+    pub fn update_group_member_status(
+        &self,
+        group_id: &str,
+        message_id: &str,
+        member_endpoint_id: &str,
+        status: GroupMemberDeliveryStatus,
+        error: Option<String>,
+        expected: Option<GroupMemberDeliveryStatus>,
+    ) -> anyhow::Result<Option<ChatGroupMessageRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let gid = group_id.trim();
+        let member_id = Self::normalize_peer(member_endpoint_id);
+        let Some(list) = doc.group_conversations.get_mut(gid) else {
+            return Ok(None);
+        };
+        let Some(target) = list
+            .iter_mut()
+            .find(|m| m.id == message_id && m.direction == ChatDirection::Send)
+        else {
+            return Ok(None);
+        };
+        let Some(entry) = target
+            .deliveries
+            .iter_mut()
+            .find(|d| d.endpoint_id == member_id)
+        else {
+            return Ok(None);
+        };
+        if expected.is_some_and(|exp| exp != entry.status) {
+            return Ok(None);
+        }
+        entry.status = status;
+        entry.error = error;
+        let (agg_status, agg_err) = aggregate_group_status(&target.deliveries);
+        target.status = agg_status;
+        target.error = agg_err;
+        let updated = target.clone();
+        trim_group_history(list);
+        self.write_unlocked(&doc)?;
+        Ok(Some(updated))
+    }
+
+    /// Updates aggregate `status`/`error` on a group message (primarily for attachments),
+    /// transitioning any remaining `Sending` per-member deliveries to match terminal failure
+    /// or delivery when requested.
+    pub fn update_group_message_status_if(
+        &self,
+        group_id: &str,
+        message_id: &str,
+        direction: ChatDirection,
+        status: ChatDeliveryStatus,
+        error: Option<String>,
+        expected: Option<ChatDeliveryStatus>,
+    ) -> anyhow::Result<Option<ChatGroupMessageRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let gid = group_id.trim();
+        let Some(list) = doc.group_conversations.get_mut(gid) else {
+            return Ok(None);
+        };
+        let Some(target) = list
+            .iter_mut()
+            .find(|m| m.id == message_id && m.direction == direction)
+        else {
+            return Ok(None);
+        };
+        if expected.is_some_and(|exp| exp != target.status) {
+            return Ok(None);
+        }
+        if direction == ChatDirection::Send && !target.deliveries.is_empty() {
+            match status {
+                ChatDeliveryStatus::Failed => {
+                    for d in &mut target.deliveries {
+                        if d.status == GroupMemberDeliveryStatus::Sending
+                            || d.status == GroupMemberDeliveryStatus::Queued
+                        {
+                            d.status = GroupMemberDeliveryStatus::Failed;
+                            d.error = error.clone();
+                        }
+                    }
+                }
+                ChatDeliveryStatus::Delivered => {
+                    for d in &mut target.deliveries {
+                        if d.status == GroupMemberDeliveryStatus::Sending {
+                            d.status = GroupMemberDeliveryStatus::Delivered;
+                            d.error = None;
+                        }
+                    }
+                }
+                ChatDeliveryStatus::Sending | ChatDeliveryStatus::Queued => {}
+            }
+            let (agg_status, agg_err) = aggregate_group_status(&target.deliveries);
+            target.status = agg_status;
+            target.error = agg_err.or(error);
+        } else {
+            target.status = status;
+            target.error = error;
+        }
+        let updated = target.clone();
+        trim_group_history(list);
+        self.write_unlocked(&doc)?;
+        Ok(Some(updated))
+    }
+
+    /// Lists queued outgoing group text messages for a specific peer in FIFO order.
+    pub fn list_queued_group_for_peer(
+        &self,
+        peer_endpoint_id: &str,
+    ) -> anyhow::Result<Vec<(String, ChatGroupMessageRecord)>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        let key = Self::normalize_peer(peer_endpoint_id);
+        let mut out = Vec::new();
+        for (group_id, msgs) in &doc.group_conversations {
+            let Some(group) = doc.groups.get(group_id) else {
+                continue;
+            };
+            if group.left {
+                continue;
+            }
+            for msg in msgs {
+                if msg.direction == ChatDirection::Send
+                    && msg.kind == ChatMessageKind::Text
+                    && msg.deliveries.iter().any(|d| {
+                        d.endpoint_id == key && d.status == GroupMemberDeliveryStatus::Queued
+                    })
+                {
+                    out.push((group_id.clone(), msg.clone()));
+                }
+            }
+        }
+        out.sort_by_key(|(_, m)| m.created_at);
+        Ok(out)
+    }
+
+    /// Marks all incoming unread messages in `group_id` as read.
+    pub fn mark_group_read(&self, group_id: &str) -> anyhow::Result<usize> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let Some(list) = doc.group_conversations.get_mut(group_id.trim()) else {
+            return Ok(0);
+        };
+        let mut marked = 0usize;
+        for msg in list.iter_mut() {
+            if msg.direction == ChatDirection::Receive && msg.unread {
+                msg.unread = false;
+                marked += 1;
+            }
+        }
+        if marked > 0 {
+            self.write_unlocked(&doc)?;
+        }
+        Ok(marked)
+    }
+
+    /// Deletes a single message from a group conversation.
+    pub fn delete_group_message(
+        &self,
+        group_id: &str,
+        message_id: &str,
+        direction: Option<ChatDirection>,
+    ) -> anyhow::Result<bool> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let gid = group_id.trim().to_string();
+        let Some(list) = doc.group_conversations.get_mut(&gid) else {
+            return Ok(false);
+        };
+        let before = list.len();
+        list.retain(|m| m.id != message_id || direction.is_some_and(|dir| m.direction != dir));
+        let removed = list.len() != before;
+        if list.is_empty() {
+            doc.group_conversations.remove(&gid);
+        }
+        if removed {
+            self.write_unlocked(&doc)?;
+        }
+        Ok(removed)
+    }
+
+    /// Clears all persisted messages for a group without deleting the group itself.
+    pub fn clear_group_conversation(&self, group_id: &str) -> anyhow::Result<usize> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let mut doc = self.load_unlocked()?;
+        let removed = doc
+            .group_conversations
+            .remove(group_id.trim())
+            .map(|v| v.len())
+            .unwrap_or(0);
+        if removed > 0 {
+            self.write_unlocked(&doc)?;
+        }
+        Ok(removed)
+    }
 }
 
 /// Shared handler for inbound `ControlMessage::TextMessage` arriving over either
@@ -631,6 +1831,151 @@ pub(crate) async fn handle_incoming_text_message(
     }
 
     let ack = ControlMessage::TextAck {
+        message_id: id,
+        received_at: protocol::identity::unix_now_ms(),
+    };
+    if write_message(&mut send, &ack).await.is_ok() {
+        let _ = send.finish();
+    }
+}
+
+/// Shared handler for inbound `ControlMessage::GroupSync` arriving over `CONTROL_ALPN`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_incoming_group_sync(
+    app_handle: &AppHandle,
+    paired_store: &PairedDeviceStore,
+    chat_store: &ChatStore,
+    self_endpoint_id: &str,
+    remote_endpoint_id: &str,
+    action: GroupSyncAction,
+    group: ChatGroupWire,
+    sender_name: String,
+    mut send: SendStream,
+) {
+    let group_id = group.id.clone();
+    let version = group.version;
+    let Ok(Some((saved, changed))) =
+        chat_store.apply_incoming_group_sync(self_endpoint_id, remote_endpoint_id, action, group)
+    else {
+        return;
+    };
+
+    if changed {
+        let actor_name = paired_store
+            .get(remote_endpoint_id)
+            .ok()
+            .flatten()
+            .map(|d| d.display_name)
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| sender_name.trim().to_string());
+        let action_label = match action {
+            GroupSyncAction::Upsert => "upsert",
+            GroupSyncAction::Leave => "leave",
+        };
+        emit_chat_group_updated(app_handle, &saved, action_label, &actor_name);
+    }
+
+    let ack = ControlMessage::GroupSyncAck {
+        group_id,
+        version: saved.version.max(version),
+        received_at: protocol::identity::unix_now_ms(),
+    };
+    if write_message(&mut send, &ack).await.is_ok() {
+        let _ = send.finish();
+    }
+}
+
+/// Shared handler for inbound `ControlMessage::GroupTextMessage` arriving over `CONTROL_ALPN`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_incoming_group_text_message(
+    app_handle: &AppHandle,
+    paired_store: &PairedDeviceStore,
+    chat_store: &ChatStore,
+    self_endpoint_id: &str,
+    self_display_name: &str,
+    self_device_type: &str,
+    remote_endpoint_id: &str,
+    group_id: String,
+    message_id: String,
+    text: String,
+    _sent_at: u64,
+    sender_name: String,
+    group_name: String,
+    mut send: SendStream,
+) {
+    if validate_chat_text(&text).is_err() || group_id.trim().is_empty() {
+        return;
+    }
+
+    let resolved_peer = paired_store.get(remote_endpoint_id).ok().flatten();
+    let resolved_name = resolved_peer
+        .as_ref()
+        .map(|d| d.display_name.clone())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| sender_name.trim().to_string());
+    let resolved_device_type = resolved_peer
+        .map(|d| d.device_type)
+        .unwrap_or_default();
+
+    let Ok(Some(group)) = chat_store.ensure_placeholder_group(
+        &group_id,
+        Some(&group_name),
+        ChatGroupMember {
+            endpoint_id: self_endpoint_id.to_lowercase(),
+            display_name: self_display_name.to_string(),
+            device_type: self_device_type.to_string(),
+        },
+        ChatGroupMember {
+            endpoint_id: remote_endpoint_id.to_lowercase(),
+            display_name: resolved_name.clone(),
+            device_type: resolved_device_type,
+        },
+    ) else {
+        return;
+    };
+
+    if group.version == 0 {
+        emit_chat_group_updated(app_handle, &group, "upsert", &resolved_name);
+    }
+
+    let id = if message_id.trim().is_empty() {
+        uuid::Uuid::new_v4().simple().to_string()
+    } else {
+        message_id
+    };
+
+    let record = ChatGroupMessageRecord {
+        id: id.clone(),
+        group_id: group.id.clone(),
+        sender_endpoint_id: remote_endpoint_id.to_lowercase(),
+        sender_name: resolved_name.clone(),
+        direction: ChatDirection::Receive,
+        text,
+        created_at: protocol::identity::unix_now_ms(),
+        status: ChatDeliveryStatus::Delivered,
+        error: None,
+        unread: true,
+        kind: ChatMessageKind::Text,
+        attachment: None,
+        deliveries: Vec::new(),
+    };
+
+    let Ok((saved, inserted)) = chat_store.append_group_message(record) else {
+        return;
+    };
+
+    if inserted {
+        emit_chat_group_message_received(
+            app_handle,
+            &saved,
+            &group.name,
+            &resolved_name,
+            false,
+        );
+    }
+
+    let ack = ControlMessage::GroupTextAck {
+        group_id: group.id,
         message_id: id,
         received_at: protocol::identity::unix_now_ms(),
     };
@@ -917,5 +2262,255 @@ mod tests {
         let store = ChatStore::new(dir.path());
         assert!(store.list_summaries().unwrap().is_empty());
         assert!(dir.path().join(CORRUPT_CHAT_FILE).exists());
+    }
+
+    fn member(id: &str, name: &str) -> ChatGroupMember {
+        ChatGroupMember {
+            endpoint_id: id.to_string(),
+            display_name: name.to_string(),
+            device_type: "laptop".to_string(),
+        }
+    }
+
+    #[test]
+    fn migrates_v1_chat_file_cleanly() {
+        let dir = tempdir().unwrap();
+        let peer = "aa".repeat(32);
+        let v1_json = serde_json::json!({
+            "version": 1,
+            "conversations": {
+                peer.clone(): [
+                    {
+                        "id": "legacy-1",
+                        "peerEndpointId": peer.clone(),
+                        "direction": "receive",
+                        "text": "from v1",
+                        "createdAt": 12345,
+                        "status": "delivered",
+                        "unread": true
+                    }
+                ]
+            }
+        });
+        std::fs::write(
+            dir.path().join(CHAT_FILE),
+            serde_json::to_string_pretty(&v1_json).unwrap(),
+        )
+        .unwrap();
+
+        let store = ChatStore::new(dir.path());
+        let msgs = store.list_messages(&peer).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].text, "from v1");
+        assert!(store.list_groups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn group_lifecycle_sync_queue_and_authorization() {
+        let dir = tempdir().unwrap();
+        let store = ChatStore::new(dir.path());
+        let alice = "aa".repeat(32);
+        let bob = "bb".repeat(32);
+        let carol = "cc".repeat(32);
+        let mallory = "dd".repeat(32);
+
+        let group = store
+            .create_group(
+                "  Design Mesh  ",
+                member(&alice, "Alice"),
+                vec![member(&bob, "Bob"), member(&bob, "Bob Dup")],
+            )
+            .unwrap();
+        assert_eq!(group.name, "Design Mesh");
+        assert_eq!(group.members.len(), 2);
+        assert_eq!(group.version, 1);
+
+        // Pending Upsert sync queued for Bob.
+        let bob_syncs = store.list_pending_group_syncs_for_peer(&bob).unwrap();
+        assert_eq!(bob_syncs.len(), 1);
+        assert_eq!(bob_syncs[0].action, GroupSyncAction::Upsert);
+
+        // Rename bumps version and updates pending sync.
+        let renamed = store.rename_group(&group.id, &alice, "Eng Mesh").unwrap();
+        assert_eq!(renamed.name, "Eng Mesh");
+        assert_eq!(renamed.version, 2);
+
+        // Add Carol.
+        let (with_carol, added) = store
+            .add_group_members(&group.id, &alice, vec![member(&carol, "Carol")])
+            .unwrap();
+        assert_eq!(added, vec![carol.clone()]);
+        assert_eq!(with_carol.members.len(), 3);
+        assert_eq!(with_carol.version, 3);
+
+        // Old ACK version 2 does not clear version 3 pending sync; version 3 does.
+        assert!(!store.clear_pending_group_sync(&bob, &group.id, 2).unwrap());
+        assert!(store.clear_pending_group_sync(&bob, &group.id, 3).unwrap());
+        assert!(store
+            .list_pending_group_syncs_for_peer(&bob)
+            .unwrap()
+            .is_empty());
+
+        // Non-member Mallory cannot mutate existing group via GroupSync.
+        let mut forged = with_carol.to_wire();
+        forged.version = 99;
+        forged.name = "Hacked".to_string();
+        assert!(store
+            .apply_incoming_group_sync(&alice, &mallory, GroupSyncAction::Upsert, forged)
+            .unwrap()
+            .is_none());
+        assert_eq!(store.get_group(&group.id).unwrap().unwrap().name, "Eng Mesh");
+
+        // Stale sync from Bob is ignored cleanly (changed == false).
+        let mut stale = with_carol.to_wire();
+        stale.version = 2;
+        let (_, changed) = store
+            .apply_incoming_group_sync(&alice, &bob, GroupSyncAction::Upsert, stale)
+            .unwrap()
+            .unwrap();
+        assert!(!changed);
+
+        // Carol leaving removes only Carol.
+        let mut carol_leave = with_carol.to_wire();
+        carol_leave.version = 4;
+        let (after_carol_left, changed) = store
+            .apply_incoming_group_sync(&alice, &carol, GroupSyncAction::Leave, carol_leave)
+            .unwrap()
+            .unwrap();
+        assert!(changed);
+        assert_eq!(after_carol_left.members.len(), 2);
+        assert!(after_carol_left
+            .members
+            .iter()
+            .all(|m| m.endpoint_id != carol));
+
+        // Alice deletes group without having left yet -> queues Leave snapshot for Bob.
+        let (deleted, leave_notice) = store.delete_group(&group.id, &alice).unwrap();
+        assert!(deleted);
+        let (_, notify_peers) = leave_notice.unwrap();
+        assert_eq!(notify_peers, vec![bob.clone()]);
+        let pending_leave = store.list_pending_group_syncs_for_peer(&bob).unwrap();
+        assert_eq!(pending_leave.len(), 1);
+        assert_eq!(pending_leave[0].action, GroupSyncAction::Leave);
+        assert!(pending_leave[0].group_snapshot.is_some());
+    }
+
+    #[test]
+    fn group_messages_retry_preserves_delivered_and_reconciles_sending() {
+        let dir = tempdir().unwrap();
+        let store = ChatStore::new(dir.path());
+        let alice = "aa".repeat(32);
+        let bob = "bb".repeat(32);
+        let carol = "cc".repeat(32);
+        let dave = "dd".repeat(32);
+
+        let group = store
+            .create_group(
+                "Ops",
+                member(&alice, "Alice"),
+                vec![
+                    member(&bob, "Bob"),
+                    member(&carol, "Carol"),
+                    member(&dave, "Dave"),
+                ],
+            )
+            .unwrap();
+
+        let created = store
+            .prepare_group_send(
+                &group.id,
+                &alice,
+                "Alice",
+                "deploying",
+                None,
+                vec![
+                    GroupMemberDelivery {
+                        endpoint_id: bob.clone(),
+                        status: GroupMemberDeliveryStatus::Sending,
+                        error: None,
+                    },
+                    GroupMemberDelivery {
+                        endpoint_id: carol.clone(),
+                        status: GroupMemberDeliveryStatus::Queued,
+                        error: None,
+                    },
+                    GroupMemberDelivery {
+                        endpoint_id: dave.clone(),
+                        status: GroupMemberDeliveryStatus::Unpaired,
+                        error: Some("Not paired".to_string()),
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(created.status, ChatDeliveryStatus::Sending);
+
+        // Bob delivers.
+        let after_bob = store
+            .update_group_member_status(
+                &group.id,
+                &created.id,
+                &bob,
+                GroupMemberDeliveryStatus::Delivered,
+                None,
+                Some(GroupMemberDeliveryStatus::Sending),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_bob.status, ChatDeliveryStatus::Queued);
+
+        // Carol is queued in outbox for flush.
+        let carol_queued = store.list_queued_group_for_peer(&carol).unwrap();
+        assert_eq!(carol_queued.len(), 1);
+        assert_eq!(carol_queued[0].0, group.id);
+        assert_eq!(carol_queued[0].1.id, created.id);
+
+        // Simulate Carol marked Sending then crash -> reconcile turns Sending into Failed.
+        store
+            .update_group_member_status(
+                &group.id,
+                &created.id,
+                &carol,
+                GroupMemberDeliveryStatus::Sending,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(store.reconcile_interrupted().unwrap(), 1);
+        let msgs = store.list_group_messages(&group.id).unwrap();
+        assert_eq!(msgs[0].status, ChatDeliveryStatus::Failed);
+
+        // Retry keeps Bob as Delivered!
+        let retried = store
+            .prepare_group_send(
+                &group.id,
+                &alice,
+                "Alice",
+                "deploying",
+                Some(&created.id),
+                vec![
+                    GroupMemberDelivery {
+                        endpoint_id: bob.clone(),
+                        status: GroupMemberDeliveryStatus::Queued,
+                        error: None,
+                    },
+                    GroupMemberDelivery {
+                        endpoint_id: carol.clone(),
+                        status: GroupMemberDeliveryStatus::Sending,
+                        error: None,
+                    },
+                    GroupMemberDelivery {
+                        endpoint_id: dave.clone(),
+                        status: GroupMemberDeliveryStatus::Unpaired,
+                        error: Some("Not paired".to_string()),
+                    },
+                ],
+            )
+            .unwrap();
+        let bob_delivery = retried
+            .deliveries
+            .iter()
+            .find(|d| d.endpoint_id == bob)
+            .unwrap();
+        assert_eq!(bob_delivery.status, GroupMemberDeliveryStatus::Delivered);
     }
 }

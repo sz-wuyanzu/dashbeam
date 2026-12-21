@@ -50,6 +50,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::stop_presence_service,
             commands::write_text_to_uri,
             commands::fetch_update_manifest,
+            commands::read_clipboard_text,
+            commands::write_clipboard_text,
+            commands::set_keep_screen_on,
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

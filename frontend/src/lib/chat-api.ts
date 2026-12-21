@@ -41,6 +41,72 @@ export interface ChatReceivedEventPayload {
 	is_update?: boolean
 }
 
+export interface ChatGroupMember {
+	endpointId: string
+	displayName: string
+	deviceType: string
+}
+
+export interface ChatGroupRecord {
+	id: string
+	name: string
+	createdBy: string
+	createdAt: number
+	updatedAt: number
+	version: number
+	members: ChatGroupMember[]
+	left: boolean
+}
+
+export type GroupMemberDeliveryStatus =
+	| 'queued'
+	| 'sending'
+	| 'delivered'
+	| 'failed'
+	| 'unpaired'
+
+export interface GroupMemberDelivery {
+	endpointId: string
+	status: GroupMemberDeliveryStatus
+	error?: string | null
+}
+
+export interface ChatGroupMessageRecord {
+	id: string
+	groupId: string
+	senderEndpointId: string
+	senderName: string
+	direction: ChatDirection
+	text: string
+	createdAt: number
+	status: ChatDeliveryStatus
+	error?: string | null
+	unread: boolean
+	kind?: ChatMessageKind
+	attachment?: ChatAttachment | null
+	deliveries: GroupMemberDelivery[]
+}
+
+export interface ChatGroupSummary {
+	group: ChatGroupRecord
+	lastMessage?: ChatGroupMessageRecord | null
+	unreadCount: number
+	totalCount: number
+}
+
+export interface ChatGroupUpdatedEventPayload {
+	group: ChatGroupRecord
+	action: string
+	actor_name?: string
+}
+
+export interface ChatGroupReceivedEventPayload {
+	message: ChatGroupMessageRecord
+	group_name?: string
+	sender_name?: string
+	is_update?: boolean
+}
+
 export async function listChatSummaries(): Promise<ChatConversationSummary[]> {
 	if (!IS_PAIRING_CAPABLE) return []
 	return invoke<ChatConversationSummary[]>('chat_list_summaries')
@@ -149,4 +215,171 @@ export async function stageClipboardImage(
 		bytes: Array.from(bytes),
 		mimeType: mimeType ?? null,
 	})
+}
+
+export async function listChatGroups(): Promise<ChatGroupSummary[]> {
+	if (!IS_PAIRING_CAPABLE) return []
+	return invoke<ChatGroupSummary[]>('chat_list_groups')
+}
+
+export async function createChatGroup(
+	name: string,
+	memberEndpointIds: string[]
+): Promise<ChatGroupRecord> {
+	if (!IS_PAIRING_CAPABLE) {
+		throw new Error('Group chat requires native desktop or mobile app')
+	}
+	return invoke<ChatGroupRecord>('chat_create_group', {
+		name,
+		memberEndpointIds,
+	})
+}
+
+export async function renameChatGroup(
+	groupId: string,
+	name: string
+): Promise<ChatGroupRecord> {
+	if (!IS_PAIRING_CAPABLE) {
+		throw new Error('Group chat requires native desktop or mobile app')
+	}
+	return invoke<ChatGroupRecord>('chat_rename_group', {
+		groupId,
+		name,
+	})
+}
+
+export async function addChatGroupMembers(
+	groupId: string,
+	memberEndpointIds: string[]
+): Promise<ChatGroupRecord> {
+	if (!IS_PAIRING_CAPABLE) {
+		throw new Error('Group chat requires native desktop or mobile app')
+	}
+	return invoke<ChatGroupRecord>('chat_add_group_members', {
+		groupId,
+		memberEndpointIds,
+	})
+}
+
+export async function leaveChatGroup(
+	groupId: string
+): Promise<ChatGroupRecord> {
+	if (!IS_PAIRING_CAPABLE) {
+		throw new Error('Group chat requires native desktop or mobile app')
+	}
+	return invoke<ChatGroupRecord>('chat_leave_group', { groupId })
+}
+
+export async function deleteChatGroup(groupId: string): Promise<boolean> {
+	if (!IS_PAIRING_CAPABLE) return false
+	return invoke<boolean>('chat_delete_group', { groupId })
+}
+
+export async function listGroupMessages(
+	groupId: string
+): Promise<ChatGroupMessageRecord[]> {
+	if (!IS_PAIRING_CAPABLE) return []
+	return invoke<ChatGroupMessageRecord[]>('chat_list_group_messages', {
+		groupId,
+	})
+}
+
+export async function sendGroupMessage(
+	groupId: string,
+	text: string,
+	retryMessageId?: string
+): Promise<ChatGroupMessageRecord> {
+	if (!IS_PAIRING_CAPABLE) {
+		throw new Error('Group chat requires native desktop or mobile app')
+	}
+	return invoke<ChatGroupMessageRecord>('chat_send_group_message', {
+		groupId,
+		text,
+		retryMessageId: retryMessageId ?? null,
+	})
+}
+
+export async function markGroupRead(groupId: string): Promise<number> {
+	if (!IS_PAIRING_CAPABLE) return 0
+	return invoke<number>('chat_mark_group_read', { groupId })
+}
+
+export async function deleteGroupMessage(
+	groupId: string,
+	messageId: string,
+	direction?: ChatDirection
+): Promise<boolean> {
+	if (!IS_PAIRING_CAPABLE) return false
+	return invoke<boolean>('chat_delete_group_message', {
+		groupId,
+		messageId,
+		direction: direction ?? null,
+	})
+}
+
+export async function clearGroupConversation(groupId: string): Promise<number> {
+	if (!IS_PAIRING_CAPABLE) return 0
+	return invoke<number>('chat_clear_group_conversation', { groupId })
+}
+
+export async function recordGroupAttachmentMessage(
+	groupId: string,
+	paths: string[],
+	deliveries?: GroupMemberDelivery[] | null
+): Promise<ChatGroupMessageRecord> {
+	if (!IS_PAIRING_CAPABLE) {
+		throw new Error('Group chat requires native desktop or mobile app')
+	}
+	return invoke<ChatGroupMessageRecord>(
+		'chat_record_group_attachment_message',
+		{
+			groupId,
+			paths,
+			deliveries: deliveries ?? null,
+		}
+	)
+}
+
+export async function updateGroupMessageStatus(
+	groupId: string,
+	messageId: string,
+	status: ChatDeliveryStatus,
+	error?: string | null,
+	direction?: ChatDirection,
+	expectedStatus?: ChatDeliveryStatus
+): Promise<ChatGroupMessageRecord | null> {
+	if (!IS_PAIRING_CAPABLE) return null
+	return invoke<ChatGroupMessageRecord | null>(
+		'chat_update_group_message_status',
+		{
+			groupId,
+			messageId,
+			status,
+			error: error ?? null,
+			direction: direction ?? null,
+			expectedStatus: expectedStatus ?? null,
+		}
+	)
+}
+
+export async function updateGroupMemberStatus(
+	groupId: string,
+	messageId: string,
+	memberEndpointId: string,
+	status: GroupMemberDeliveryStatus,
+	error?: string | null,
+	expectedStatus?: GroupMemberDeliveryStatus
+): Promise<ChatGroupMessageRecord | null> {
+	if (!IS_PAIRING_CAPABLE) return null
+	return invoke<ChatGroupMessageRecord | null>(
+		'chat_update_group_member_status',
+		{
+			groupId,
+			messageId,
+			memberEndpointId,
+			status,
+			error: error ?? null,
+			expectedStatus: expectedStatus ?? null,
+		}
+	)
 }

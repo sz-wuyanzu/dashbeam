@@ -13,7 +13,7 @@ import {
 	formatOtpReceivedTime,
 	type OtpItem,
 } from '@/lib/otp'
-import { IS_DESKTOP } from '@/lib/platform'
+import { IS_MAIL_WATCHER_SUPPORTED, IS_MOBILE } from '@/lib/platform'
 import { listen, type UnlistenFn } from '@/lib/platform-api'
 import { sendSystemNotification } from '@/lib/systemNotification'
 import { copyTextToClipboard } from '@/lib/utils'
@@ -22,7 +22,7 @@ import { useOtpStore } from '@/store/otp-store'
 import { Button } from '../ui/button'
 
 /**
- * Desktop-only global OTP listener + floating notification card.
+ * Global OTP listener + floating notification card (desktop & Android).
  * Keeps mailbox status hydrated and prunes expired 10-minute OTPs across routes.
  */
 export function OtpGlobalSync() {
@@ -35,7 +35,7 @@ export function OtpGlobalSync() {
 	const [, setTick] = useState(0)
 
 	useEffect(() => {
-		if (!IS_DESKTOP) return
+		if (!IS_MAIL_WATCHER_SUPPORTED) return
 
 		let disposed = false
 		let unlistenOtp: UnlistenFn | undefined
@@ -107,7 +107,7 @@ export function OtpGlobalSync() {
 	}, [t])
 
 	useEffect(() => {
-		if (!IS_DESKTOP) return
+		if (!IS_MAIL_WATCHER_SUPPORTED) return
 		if (itemsCount === 0 && !overlayItem) return
 
 		const timer = window.setInterval(() => {
@@ -118,7 +118,7 @@ export function OtpGlobalSync() {
 		return () => window.clearInterval(timer)
 	}, [itemsCount, overlayItem, pruneExpired])
 
-	if (!IS_DESKTOP || !overlayItem) {
+	if (!IS_MAIL_WATCHER_SUPPORTED || !overlayItem) {
 		return null
 	}
 
@@ -133,7 +133,10 @@ export function OtpGlobalSync() {
 	}
 
 	return (
-		<div className="fixed top-12 right-4 z-50 w-80 rounded-xl border border-primary/50 bg-card/95 p-3.5 shadow-xl backdrop-blur-md">
+		<div
+			className="fixed top-3 right-3 left-3 sm:left-auto sm:top-12 sm:right-4 z-50 sm:w-80 rounded-xl border border-primary/50 bg-card/95 p-3.5 shadow-xl backdrop-blur-md"
+			style={IS_MOBILE ? { marginTop: 'var(--safe-area-top)' } : undefined}
+		>
 			<div className="flex items-start justify-between gap-2">
 				<div className="flex items-center gap-2 min-w-0">
 					<span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">

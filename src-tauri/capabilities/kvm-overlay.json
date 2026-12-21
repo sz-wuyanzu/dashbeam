@@ -1,0 +1,8 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "kvm-overlay",
+	"description": "Click-through edge glow overlay window for Cross-Screen KVM.",
+	"platforms": ["windows", "macOS"],
+	"windows": ["kvm-edge-glow"],
+	"permissions": ["core:event:default"]
+}

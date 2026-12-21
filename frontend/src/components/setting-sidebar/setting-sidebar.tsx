@@ -67,12 +67,17 @@ function SettingSidebarTitle({
 			<div
 				{...props}
 				className={cn(
-					'group/sheader flex items-center gap-2 px-1.5',
+					'group/sheader flex items-center gap-2 px-2 py-1',
 					className
 				)}
 			>
-				<BackArrowIcon size={18} className="text-muted-foreground" />
-				<h3 className="text-lg font-medium">{t('settings.title')}</h3>
+				<BackArrowIcon
+					size={17}
+					className="text-muted-foreground transition-colors group-hover/sheader:text-foreground"
+				/>
+				<h3 className="font-heading text-[16px] font-semibold tracking-[-0.015em]">
+					{t('settings.title')}
+				</h3>
 			</div>
 		</Link>
 	)
@@ -97,10 +102,10 @@ function SettingSidebarCore() {
 				value={activeValue}
 				click={false}
 				transition={SETTINGS_NAV_TRANSITION}
-				className="pointer-events-none absolute inset-0 z-0 rounded-lg bg-sidebar-accent"
+				className="pointer-events-none absolute inset-0 z-0 rounded-[10px] bg-primary/[0.13] dark:bg-primary/[0.22]"
 			>
 				{/* Mobile taps need roomier rows than the dense desktop list. */}
-				<SidebarMenu className={cn(isMobile && 'gap-2')}>
+				<SidebarMenu className={cn(isMobile ? 'gap-1.5' : 'gap-0.5')}>
 					{items.map((item) => (
 						<SidebarMenuItem key={item.label}>
 							<HighlightItem
@@ -129,7 +134,7 @@ function SettingSidebarCore() {
 											isActive={isActive}
 											disabled={item.disable}
 											className={cn(
-												'data-[active=true]:bg-transparent',
+												'rounded-[10px] data-[active=true]:bg-transparent data-[active=true]:text-primary dark:data-[active=true]:text-[#409cff] data-[active=true]:font-medium hover:bg-foreground/[0.05] dark:hover:bg-white/[0.07]',
 												isMobile && 'h-11 gap-3 px-3'
 											)}
 										>

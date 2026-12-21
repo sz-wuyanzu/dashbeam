@@ -5,11 +5,7 @@ import { cn } from '@/lib/utils'
 function Frame({ className, ...props }: React.ComponentProps<'div'>) {
 	return (
 		<div
-			className={cn(
-				'relative flex flex-col rounded-2xl bg-muted/72 p-1',
-				'*:[[data-slot=frame-panel]+[data-slot=frame-panel]]:mt-1',
-				className
-			)}
+			className={cn('relative flex flex-col gap-2', className)}
 			data-slot="frame"
 			{...props}
 		/>
@@ -20,7 +16,7 @@ function FramePanel({ className, ...props }: React.ComponentProps<'div'>) {
 	return (
 		<div
 			className={cn(
-				'relative rounded-xl border bg-background bg-clip-padding p-4 sm:p-6 shadow-xs/5 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-xl)-1px)] before:shadow-[0_1px_--theme(--color-black/6%)] dark:before:shadow-[0_-1px_--theme(--color-white/6%)]',
+				'relative rounded-[18px] border border-border/80 bg-card bg-clip-padding p-4 sm:p-5 apple-card',
 				className
 			)}
 			data-slot="frame-panel"
@@ -32,7 +28,7 @@ function FramePanel({ className, ...props }: React.ComponentProps<'div'>) {
 function FrameHeader({ className, ...props }: React.ComponentProps<'header'>) {
 	return (
 		<header
-			className={cn('flex flex-col px-5 pt-5 pb-3.5 sm:py-4', className)}
+			className={cn('flex flex-col gap-0.5 px-1.5 pt-1 pb-0.5', className)}
 			data-slot="frame-panel-header"
 			{...props}
 		/>
@@ -42,7 +38,10 @@ function FrameHeader({ className, ...props }: React.ComponentProps<'header'>) {
 function FrameTitle({ className, ...props }: React.ComponentProps<'div'>) {
 	return (
 		<div
-			className={cn('font-semibold text-sm', className)}
+			className={cn(
+				'font-heading font-semibold text-[15px] tracking-[-0.015em] text-foreground',
+				className
+			)}
 			data-slot="frame-panel-title"
 			{...props}
 		/>
@@ -55,7 +54,7 @@ function FrameDescription({
 }: React.ComponentProps<'div'>) {
 	return (
 		<div
-			className={cn('text-muted-foreground text-sm', className)}
+			className={cn('text-muted-foreground text-xs leading-relaxed', className)}
 			data-slot="frame-panel-description"
 			{...props}
 		/>
@@ -65,7 +64,7 @@ function FrameDescription({
 function FrameFooter({ className, ...props }: React.ComponentProps<'footer'>) {
 	return (
 		<footer
-			className={cn('flex flex-col gap-1 px-5 py-4', className)}
+			className={cn('flex flex-col gap-1 px-1.5 pt-1 pb-0.5', className)}
 			data-slot="frame-panel-footer"
 			{...props}
 		/>

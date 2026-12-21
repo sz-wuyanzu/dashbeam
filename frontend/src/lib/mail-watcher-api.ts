@@ -1,4 +1,4 @@
-import { IS_DESKTOP } from './platform'
+import { IS_MAIL_WATCHER_SUPPORTED } from './platform'
 import { invoke } from './platform-api'
 
 export type MailProxyType = 'none' | 'http' | 'socks5'
@@ -77,7 +77,7 @@ export interface SandboxTestResult {
 }
 
 export async function listMailAccounts(): Promise<MailAccountView[]> {
-	if (!IS_DESKTOP) return []
+	if (!IS_MAIL_WATCHER_SUPPORTED) return []
 	return invoke<MailAccountView[]>('mail_watcher_list_accounts')
 }
 
@@ -105,7 +105,7 @@ export async function testMailAccount(
 }
 
 export async function getMailRules(): Promise<OtpFilterRules> {
-	if (!IS_DESKTOP) {
+	if (!IS_MAIL_WATCHER_SUPPORTED) {
 		return {
 			senderAllowlist: [],
 			customRegexes: [],
@@ -134,6 +134,6 @@ export async function testMailSandbox(
 }
 
 export async function listMailStatuses(): Promise<MailAccountStatus[]> {
-	if (!IS_DESKTOP) return []
+	if (!IS_MAIL_WATCHER_SUPPORTED) return []
 	return invoke<MailAccountStatus[]>('mail_watcher_list_statuses')
 }

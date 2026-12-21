@@ -2,18 +2,29 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
 	applyIncomingChatUpdate,
+	applyIncomingGroupChatUpdate,
+	buildGroupSummaryFromMessages,
+	CHAT_MAX_MESSAGES_PER_PEER,
 	CHAT_MAX_TEXT_BYTES,
+	computeAllChatTotalUnread,
 	computeChatTotalUnread,
 	filterChatMessageList,
+	filterGroupMessageList,
 	formatChatAttachmentLabel,
 	formatChatMessagePreview,
 	formatChatTimestamp,
+	getGroupDeliveryCounts,
 	getUtf8ByteLength,
 	shouldSendOnKeyDown,
 	splitTextSegments,
+	upsertGroupMessageList,
 	validateChatDraft,
 } from './chat.js'
-import type { ChatMessageRecord } from './chat-api.js'
+import type {
+	ChatGroupMessageRecord,
+	ChatGroupRecord,
+	ChatMessageRecord,
+} from './chat-api.js'
 
 describe('chat helpers', () => {
 	it('validates empty and oversized UTF-8 drafts accurately', () => {
@@ -291,5 +302,203 @@ describe('chat helpers', () => {
 		assert.equal(res.messages[0].status, 'delivered')
 		assert.equal(res.summary.unreadCount, 0)
 		assert.equal(res.summary.totalCount, 1)
+	})
+})
+
+describe('group chat helpers', () => {
+	const sampleGroup: ChatGroupRecord = {
+		id: 'grp-1',
+		name: 'Release Team',
+		createdBy: 'self-ep',
+		createdAt: 1000,
+		updatedAt: 1000,
+		version: 1,
+		members: [
+			{ endpointId: 'self-ep', displayName: 'MacBook', deviceType: 'desktop' },
+			{ endpointId: 'peer-a', displayName: 'Phone', deviceType: 'mobile' },
+			{ endpointId: 'peer-b', displayName: 'Windows', deviceType: 'desktop' },
+		],
+		left: false,
+	}
+
+	it('tallies per-member group delivery counts accurately', () => {
+		assert.deepEqual(
+			getGroupDeliveryCounts([
+				{ endpointId: 'a', status: 'delivered' },
+				{ endpointId: 'b', status: 'delivered' },
+				{ endpointId: 'c', status: 'queued' },
+				{ endpointId: 'd', status: 'sending' },
+				{ endpointId: 'e', status: 'failed', error: 'timeout' },
+				{ endpointId: 'f', status: 'unpaired', error: 'not paired' },
+			]),
+			{
+				total: 6,
+				delivered: 2,
+				queued: 1,
+				sending: 1,
+				failed: 1,
+				unpaired: 1,
+			}
+		)
+	})
+
+	it('updates incoming group attachments without double-counting or clobbering newer lastMessage', () => {
+		const initialAtt: ChatGroupMessageRecord = {
+			id: 'gatt-1',
+			groupId: 'grp-1',
+			senderEndpointId: 'peer-a',
+			senderName: 'Phone',
+			direction: 'receive',
+			text: '[Image] screen.png',
+			createdAt: 100,
+			status: 'sending',
+			unread: true,
+			kind: 'image',
+			attachment: {
+				name: 'screen.png',
+				itemCount: 1,
+				totalBytes: 4096,
+				paths: [],
+				thumbnailDataUrl: 'data:image/jpeg;base64,xyz',
+			},
+			deliveries: [],
+		}
+		const first = applyIncomingGroupChatUpdate({
+			groupId: 'grp-1',
+			fallbackGroupName: 'Release Team',
+			rawMessage: initialAtt,
+			existingMessages: [],
+			isGroupLoaded: false,
+			markReadImmediately: false,
+			isUpdate: false,
+		})
+		assert.equal(first.summary.unreadCount, 1)
+		assert.equal(first.summary.totalCount, 1)
+		assert.equal(first.summary.group.name, 'Release Team')
+
+		const newerText: ChatGroupMessageRecord = {
+			id: 'gtxt-2',
+			groupId: 'grp-1',
+			senderEndpointId: 'peer-b',
+			senderName: 'Windows',
+			direction: 'receive',
+			text: 'build green',
+			createdAt: 200,
+			status: 'delivered',
+			unread: true,
+			kind: 'text',
+			deliveries: [],
+		}
+		const second = applyIncomingGroupChatUpdate({
+			groupId: 'grp-1',
+			rawMessage: newerText,
+			existingMessages: first.messages,
+			prevSummary: first.summary,
+			isGroupLoaded: false,
+			markReadImmediately: false,
+			isUpdate: false,
+		})
+		assert.equal(second.summary.unreadCount, 2)
+		assert.equal(second.summary.totalCount, 2)
+		assert.equal(second.summary.lastMessage?.id, 'gtxt-2')
+
+		// Attachment finishes downloading (`isUpdate: true`)
+		const third = applyIncomingGroupChatUpdate({
+			groupId: 'grp-1',
+			rawMessage: {
+				...initialAtt,
+				status: 'delivered',
+				attachment: {
+					...initialAtt.attachment!,
+					paths: ['/tmp/screen.png'],
+				},
+			},
+			existingMessages: second.messages,
+			prevSummary: second.summary,
+			isGroupLoaded: false,
+			markReadImmediately: false,
+			isUpdate: true,
+		})
+		assert.equal(third.summary.unreadCount, 2)
+		assert.equal(third.summary.totalCount, 2)
+		assert.equal(third.summary.lastMessage?.id, 'gtxt-2')
+		assert.equal(
+			third.messages.find((m) => m.id === 'gatt-1')?.attachment?.paths[0],
+			'/tmp/screen.png'
+		)
+
+		assert.equal(
+			computeAllChatTotalUnread(
+				{
+					'peer-a': {
+						peerEndpointId: 'peer-a',
+						lastMessage: null,
+						unreadCount: 3,
+						totalCount: 3,
+					},
+				},
+				{ 'grp-1': third.summary }
+			),
+			5
+		)
+	})
+
+	it('preserves pending outgoing group messages on cap overflow and scopes deletions by direction', () => {
+		const pendingMsg: ChatGroupMessageRecord = {
+			id: 'pending-1',
+			groupId: 'grp-1',
+			senderEndpointId: 'self-ep',
+			senderName: 'MacBook',
+			direction: 'send',
+			text: 'queued offline',
+			createdAt: 1,
+			status: 'queued',
+			unread: false,
+			kind: 'text',
+			deliveries: [{ endpointId: 'peer-a', status: 'queued' }],
+		}
+		let list: ChatGroupMessageRecord[] = [pendingMsg]
+		for (let i = 0; i < CHAT_MAX_MESSAGES_PER_PEER + 5; i++) {
+			list = upsertGroupMessageList(list, {
+				id: `msg-${i}`,
+				groupId: 'grp-1',
+				senderEndpointId: 'peer-a',
+				senderName: 'Phone',
+				direction: 'receive',
+				text: `hello ${i}`,
+				createdAt: 10 + i,
+				status: 'delivered',
+				unread: true,
+				kind: 'text',
+				deliveries: [],
+			})
+		}
+		assert.equal(list.length, CHAT_MAX_MESSAGES_PER_PEER)
+		assert.ok(list.some((m) => m.id === 'pending-1'))
+
+		// Direction-scoped filter
+		const collidingOut: ChatGroupMessageRecord = {
+			...pendingMsg,
+			id: 'dup-id',
+			direction: 'send',
+		}
+		const collidingIn: ChatGroupMessageRecord = {
+			...pendingMsg,
+			id: 'dup-id',
+			direction: 'receive',
+			senderEndpointId: 'peer-a',
+		}
+		const filtered = filterGroupMessageList(
+			[collidingOut, collidingIn],
+			'dup-id',
+			'send'
+		)
+		assert.equal(filtered.length, 1)
+		assert.equal(filtered[0].direction, 'receive')
+
+		const summary = buildGroupSummaryFromMessages(sampleGroup, filtered)
+		assert.equal(summary.totalCount, 1)
+		assert.equal(summary.unreadCount, 0)
+		assert.equal(summary.lastMessage?.id, 'dup-id')
 	})
 })

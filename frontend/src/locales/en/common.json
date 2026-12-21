@@ -309,7 +309,9 @@
 					"description": "Add 'Send with DashBeam' to the Windows Explorer right-click menu"
 				},
 				"trayShowFloatingBall": "Show floating ball",
-				"trayHideFloatingBall": "Hide floating ball"
+				"trayHideFloatingBall": "Hide floating ball",
+				"trayKvmControlling": "KVM: Controlling {{name}} — Click to release",
+				"trayKvmControlled": "KVM: Controlled by {{name}} — Click to release"
 			},
 			"broadcast": {
 				"title": "Broadcast",
@@ -329,7 +331,7 @@
 				"title": "Notifications",
 				"label": "Show system notifications",
 				"description": "Get notified about pair requests, incoming files, and completed downloads when DashBeam isn't in front of you",
-				"otpLabel": "Desktop OTP notifications",
+				"otpLabel": "OTP system notifications",
 				"otpDescription": "Show a system notification when a verification code is extracted from a watched mailbox"
 			},
 			"debugMode": {
@@ -547,6 +549,369 @@
 				"warningFakeIp": "Fake-IP DNS (198.18.0.0/15) detected for {{hosts}}. If transfers fail under TUN mode, add *.relay.n0.iroh.link and dns.iroh.link to Fake-IP bypass / direct rules, or switch to HTTP proxy mode.",
 				"warningRelayUnreachable": "Could not reach the configured relay server. Check your proxy URL, VPN rules, or relay settings."
 			}
+		},
+		"hosts": {
+			"title": "Hosts",
+			"description": "Manage local hostname mappings inside the DashBeam block without touching system defaults. Saving automatically flushes the DNS cache.",
+			"state": {
+				"enabled": "enabled",
+				"disabled": "disabled"
+			},
+			"actions": {
+				"openLocation": "Open file location",
+				"backups": "Backups & restore",
+				"addEntry": "Add entry",
+				"quickLocal": "Quick: point to localhost",
+				"verify": "Verify resolution",
+				"retry": "Retry",
+				"close": "Close",
+				"done": "Done"
+			},
+			"unsupported": {
+				"title": "Not supported on this platform yet",
+				"description": "Local hosts management is currently available on macOS and Windows desktop builds."
+			},
+			"banners": {
+				"pendingImportTitle": "Found {{count}} existing custom entry(s) in your hosts file",
+				"pendingImportDescription": "Detected outside DashBeam: {{hosts}}. Importing moves them into the DashBeam block (with an automatic backup) so you can toggle, edit, and group them here without leaving duplicates.",
+				"saveBeforeImportHint": "Save or revert your unsaved edits below before importing.",
+				"importAction": "Import into DashBeam",
+				"externalModifiedTitle": "Hosts file changed outside DashBeam",
+				"externalModifiedDescription": "Another program or editor updated the DashBeam block in your hosts file. Choose whether to keep your current list or switch to the entries on disk.",
+				"keepCurrent": "Keep current list",
+				"useFileContent": "Use file contents"
+			},
+			"entries": {
+				"title": "Managed entries",
+				"lastApplied": "Last applied: {{time}}",
+				"neverApplied": "Not applied by DashBeam yet"
+			},
+			"filters": {
+				"searchPlaceholder": "Search IP, hostname, group, or note…",
+				"allGroups": "All groups",
+				"clear": "Clear filters"
+			},
+			"table": {
+				"enabled": "On",
+				"ip": "IP address",
+				"host": "Hostname",
+				"group": "Group",
+				"note": "Note",
+				"groupPlaceholder": "Group",
+				"notePlaceholder": "Optional note",
+				"imported": "Imported",
+				"importedHint": "Imported from your existing hosts file",
+				"delete": "Delete",
+				"emptyList": "No hosts entries yet. Click \"Add entry\" or \"Quick: point to localhost\" to get started.",
+				"noMatches": "No entries match your current search or group filter."
+			},
+			"preview": {
+				"title": "Block preview",
+				"description": "Exact contents DashBeam will write inside its managed markers in your hosts file.",
+				"readonly": "Read-only",
+				"outsideUntouchedComment": "# ... system defaults and lines outside the block stay untouched ...",
+				"emptyBlockComment": "# (empty block — no entries)",
+				"footerHelp": "Only lines between the markers are written. A full backup is saved automatically before every change."
+			},
+			"footer": {
+				"invalidCount": "{{count}} validation issue(s) to fix before saving",
+				"unsavedCount": "{{count}} unsaved change(s)",
+				"outOfSync": "Local list differs from hosts file — click Save to re-apply",
+				"allApplied": "All changes applied",
+				"revert": "Revert changes",
+				"flushDns": "Flush DNS cache only",
+				"saveAndApply": "Save & apply"
+			},
+			"addDialog": {
+				"title": "Add hosts entries",
+				"description": "Enter an IP address and one or more hostnames (one per line or separated by spaces).",
+				"quickLocalDescription": "Point one or more local development hostnames to 127.0.0.1.",
+				"hostsLabel": "Hostnames",
+				"groupLabel": "Group (optional)",
+				"groupPlaceholder": "e.g. Local dev, Staging",
+				"confirm": "Add to list",
+				"emptyHosts": "Enter at least one hostname.",
+				"duplicateInBatch": "Duplicate hostname in input: {{host}}"
+			},
+			"deleteDialog": {
+				"title": "Delete entry?",
+				"description": "Remove {{host}} from the list? The change takes effect after you click \"Save & apply\".",
+				"confirm": "Delete"
+			},
+			"backupsDialog": {
+				"title": "Backups & restore",
+				"description": "DashBeam automatically snapshots your full hosts file before each write (keeps up to 20 backups).",
+				"empty": "No backups saved yet. A backup will be created automatically before your first save or import.",
+				"latest": "Latest",
+				"entryCount": "{{count}} managed entry(s)",
+				"restore": "Restore",
+				"confirmTitle": "Restore this backup?",
+				"confirmDescription": "Restore the hosts file snapshot from {{time}}? DashBeam will back up the current file first, request administrator permission, and flush the DNS cache.",
+				"confirmAction": "Restore backup"
+			},
+			"verifyDialog": {
+				"title": "Verify system DNS resolution",
+				"description": "Checks how your operating system currently resolves each enabled hostname.",
+				"unsavedHint": "You have unsaved edits. Verification checks the currently active system hosts file, not unsaved changes.",
+				"checking": "Resolving hostnames…",
+				"empty": "No enabled entries to verify.",
+				"unresolved": "Could not resolve",
+				"expected": "Expected: {{ip}}",
+				"rerun": "Re-verify"
+			},
+			"validation": {
+				"invalidAddress": "Enter a valid IPv4 or IPv6 address (e.g. 127.0.0.1 or ::1).",
+				"invalidHostname": "Enter a valid hostname (letters, digits, hyphens, and dots).",
+				"invalidHostnameWithValue": "Invalid hostname: {{host}}",
+				"reservedHostname": "System hostname \"{{host}}\" is protected and cannot be added here.",
+				"reservedHostnameInline": "System hostname is protected and cannot be modified here.",
+				"duplicateInList": "Hostname \"{{host}}\" already exists in the list ({{state}}).",
+				"duplicateInline": "Duplicate hostname (already in list, {{state}}).",
+				"duplicateSimple": "Duplicate hostname in list: {{host}}",
+				"definedOutside": "Already defined outside the DashBeam block in your hosts file.",
+				"definedOutsideWithValue": "Hostname \"{{host}}\" is already defined outside the DashBeam block."
+			},
+			"errors": {
+				"loadFailed": "Failed to load hosts file",
+				"cancelled": "Administrator prompt cancelled. No changes were written.",
+				"needsElevation": "Administrator permission is required to update the hosts file.",
+				"unsupported": "Hosts management is only supported on macOS and Windows.",
+				"generic": "Operation failed. Please try again."
+			},
+			"toasts": {
+				"added": "Added {{count}} entry(s) to draft",
+				"deleted": "Removed {{host}} from draft",
+				"reverted": "Reverted unsaved changes",
+				"fixErrorsFirst": "Fix {{count}} validation issue(s) before saving",
+				"savedTitle": "Hosts saved & DNS cache flushed",
+				"savedDescription": "Your changes are now active.",
+				"saveFailed": "Failed to save hosts",
+				"importedTitle": "Existing entries imported",
+				"importedDescription": "Entries moved into the DashBeam block with a backup created.",
+				"importFailed": "Failed to import existing entries",
+				"acceptedFile": "Loaded entries from the hosts file",
+				"keptLocalList": "Kept your current list. Save to overwrite the hosts file block.",
+				"restoredTitle": "Backup restored",
+				"restoredDescription": "Restored snapshot from {{time}} and flushed DNS cache.",
+				"restoreFailed": "Failed to restore backup",
+				"dnsFlushed": "System DNS cache flushed",
+				"dnsFlushFailed": "Failed to flush DNS cache",
+				"openLocationFailed": "Failed to open hosts file location",
+				"verifyFailed": "Resolution check failed"
+			}
+		},
+		"kvm": {
+			"title": "Cross-Screen KVM",
+			"description": "Share one keyboard, mouse, and plain-text clipboard seamlessly across paired macOS and Windows desktops over end-to-end encrypted Iroh QUIC.",
+			"unsupported": {
+				"title": "Not supported on this platform",
+				"description": "Cross-Screen KVM is currently supported on macOS and Windows desktop builds only."
+			},
+			"demoBanner": {
+				"title": "Interactive visual demo (simulated devices)",
+				"description": "Preview magnetic display arrangement, 48px corner dead-zones, subtle edge glow ripples, Floating Ball synergy, and the controlled-side authorization flow before wiring native OS input hooks.",
+				"previewAuth": "Preview auth dialog",
+				"previewGlow": "Preview edge glow"
+			},
+			"status": {
+				"on": "On",
+				"off": "Off",
+				"disabled": "Disabled",
+				"ready": "Ready",
+				"controlling": "Controlling {{device}}",
+				"controlled": "Controlled by {{device}}"
+			},
+			"role": {
+				"label": "Device role (fixed one-way topology for rock-solid predictability)",
+				"controllerTitle": "Controller (Share this keyboard & mouse)",
+				"controllerBadge": "Sends input",
+				"controllerDescription": "Glide your cursor across screen edges to control nearby paired and authorized computers.",
+				"controlledTitle": "Controlled (Accept remote input)",
+				"controlledBadge": "Receives input",
+				"controlledDescription": "Accept pointer, keyboard, and plain-text clipboard only from trusted controllers, with zero reverse-triggering."
+			},
+			"permissions": {
+				"grantedTitle": "Accessibility & Input Monitoring ready",
+				"grantedDescription": "Low-latency input capture and injection are available.",
+				"missingTitle": "macOS Accessibility permission required",
+				"missingDescription": "Enable DashBeam in System Settings → Privacy & Security → Accessibility to activate KVM.",
+				"simulateMissing": "Preview missing state",
+				"openSystemSettings": "Open System Settings (Simulate grant)",
+				"requestAccess": "Request access",
+				"openAccessibility": "Open Accessibility",
+				"openInputMonitoring": "Open Input Monitoring",
+				"recheck": "Re-check",
+				"restartHint": "After granting access, fully quit and reopen DashBeam so macOS applies it.",
+				"macosDetail": "Accessibility: {{accessibility}} · Input Monitoring: {{inputMonitoring}}",
+				"windowsUipiNote": "Windows cannot inject input into windows running as administrator unless DashBeam is also elevated.",
+				"statusGranted": "Granted",
+				"statusMissing": "Not granted"
+			},
+			"edges": {
+				"left": "Left",
+				"right": "Right",
+				"top": "Top",
+				"bottom": "Bottom"
+			},
+			"transport": {
+				"directWithLatency": "LAN Direct · {{ms}} ms",
+				"relayWithLatency": "Relay · {{ms}} ms",
+				"relayBlocked": "Relay blocked",
+				"offline": "Offline",
+				"directShort": "LAN Direct",
+				"relayShort": "Via Relay",
+				"directOnlyBadge": "LAN direct only"
+			},
+			"canvas": {
+				"title": "Display Arrangement & Live Crossing Test",
+				"description": "Displays are drawn to real proportions. Drag cards to magnetically snap around this device and fine-tune edge alignment, or switch to Live Crossing to feel the edge behavior.",
+				"modeArrange": "Arrange",
+				"modePlayground": "Live Crossing",
+				"resetLayout": "Reset layout",
+				"arrangeHint": "Drag remote displays around this screen; magnetic guides snap top, center, and bottom edges",
+				"playgroundHint": "Glide the cursor across glowing seams, test 48px corner dead-zones, and watch residual cursor parking",
+				"concealedOn": "Simulate password item: ON",
+				"concealedOff": "Simulate password item",
+				"quickSwitchAction": "Quick switch",
+				"returnLocalAction": "Return local",
+				"deadZoneToggle": "{{px}}px corners",
+				"localBadge": "This Device · Controller",
+				"activeCursorBadge": "Active control",
+				"cursorParked": "Cursor parked bottom-right",
+				"cursorStayed": "Cursor stayed in place",
+				"alignTop": "Align top",
+				"alignBottom": "Align bottom",
+				"alignLeft": "Align left",
+				"alignRight": "Align right",
+				"alignCenter": "Align center",
+				"offsetPx": "Offset {{px}}px",
+				"blockedDeadZone": "Blocked by {{px}}px corner dead-zone (protects close buttons & hot corners)",
+				"blockedRelay": "This device is currently on a relay path and blocked by LAN-only policy",
+				"blockedOffline": "Target device is offline or disabled",
+				"clipboardSynced": "Plain-text clipboard synced · 42 B",
+				"clipboardConcealedSkipped": "Password manager concealed item detected — sync skipped",
+				"edgeLabel": "Snapped to {{edge}} edge",
+				"cycleNetwork": "Simulate network",
+				"noPairedRemotes": "No paired devices are available as KVM screens yet. Pair a macOS or Windows computer first.",
+				"switchToScreen": "Switch to this screen"
+			},
+			"feedback": {
+				"title": "Visual Feedback & Floating Ball Synergy",
+				"description": "A restrained 300ms soft edge glow ripples across the boundary while the Floating Ball and tray icon mirror active control.",
+				"modeGlow": "Subtle edge glow",
+				"modeSilent": "Silent mode",
+				"ballPreviewTitle": "Floating Ball & Status Capsule Preview",
+				"ballSyncPaused": "Sync paused",
+				"ballPreviewHint": "Matches DashBeam's desktop Floating Ball so you can spot active control at a glance and release with one click.",
+				"stateIdle": "Idle",
+				"stateControlling": "Controlling",
+				"stateControlled": "Controlled",
+				"capsuleControlling": "Controlling {{device}}",
+				"capsuleControlled": "Controlled by {{device}}",
+				"capsuleMetaWithLatency": "LAN Direct · {{ms}} ms · Ctrl+Alt+Shift+Esc",
+				"capsuleMetaEscape": "Press Ctrl+Alt+Shift+Esc to release",
+				"capsuleDisconnect": "Disconnect",
+				"capsuleReturn": "Return",
+				"edgeGlowLabel": "300ms subtle edge glow ripple",
+				"edgeGlowDescription": "Click-through luminous pulse along the crossing edge without obstructing content.",
+				"syncBallLabel": "Sync Floating Ball & tray icon",
+				"syncBallDescription": "Show active controlling or controlled status on the Floating Ball capsule and tray.",
+				"silentPreviewHint": "Silent mode is active. Enable edge glow above to preview the 4-way ripple.",
+				"triggerHint": "Preview the real 300ms soft ripple along this window's edges:"
+			},
+			"crossing": {
+				"title": "Edge Crossing Feel, Residual Cursor & Hotkeys",
+				"description": "Balanced for smooth transitions without accidental triggers, backed by an always-on panic escape shortcut.",
+				"dwellLabel": "Edge dwell delay",
+				"dwellDescription": "Wait briefly at the shared border before crossing. 0 ms crosses immediately; 60 ms balances speed and safety.",
+				"dwellInstant": "0 ms · Instant",
+				"dwellMin": "Instant",
+				"dwellRecommended": "Recommended",
+				"dwellMax": "Steady",
+				"deadZoneLabel": "48px corner dead-zone",
+				"deadZoneDescription": "Keeps all 4 corners safe for window close buttons, menu bars, and hot corners.",
+				"residualLabel": "Remote cursor after returning",
+				"residualDescription": "Re-entering still lands cleanly at your exact crossing height.",
+				"residualPark": "Park bottom-right (Recommended)",
+				"residualStay": "Stay in place",
+				"quickSwitchLabel": "Quick-switch screen",
+				"quickSwitchDescription": "Cycle focus between this device and online remote screens from the keyboard.",
+				"panicLabel": "Panic escape / Release immediately",
+				"panicDescription": "Highest-priority failsafe that always returns control locally (try pressing it right here)."
+			},
+			"input": {
+				"title": "Cross-OS Keys, Scroll Feel & Clipboard",
+				"description": "Keep muscle memory consistent between macOS and Windows.",
+				"swapCmdCtrlLabel": "Auto-swap Cmd ↔ Ctrl across OS",
+				"swapCmdCtrlDescription": "Maps ⌘C / ⌘V on macOS to Ctrl+C / Ctrl+V on Windows (and vice versa).",
+				"invertScrollLabel": "Invert remote scroll direction",
+				"invertScrollDescription": "Matches your controller's scroll feel by default; enable only if you want reversed direction.",
+				"scrollSpeedLabel": "Remote scroll speed multiplier",
+				"scrollSpeedDescription": "Tune scroll sensitivity between Mac trackpads and Windows wheels (0.5× – 3.0×)."
+			},
+			"clipboard": {
+				"title": "Plain-Text Clipboard Sync",
+				"controlledDescription": "Choose whether trusted controllers can sync plain-text clipboard entries when entering this screen.",
+				"label": "Sync plain-text clipboard on screen switch",
+				"description": "Plain text only (up to {{kb}} KB per sync) with hash deduplication to prevent loops.",
+				"privacyNote": "Privacy guard: automatically skips password manager concealed/transient items (macOS ConcealedType & Windows ExcludeClipboardContent)."
+			},
+			"controlled": {
+				"statusTitle": "Controlled Status & First-Time Authorization",
+				"statusDescription": "This device accepts remote input. First-time controllers trigger a confirmation dialog with optional permanent trust.",
+				"simulateDirectRequest": "Simulate direct request",
+				"simulateRelayRequest": "Simulate relay request",
+				"activeBy": "Currently controlled by {{device}}",
+				"activeMeta": "Encrypted session active · {{ms}} ms · Press Ctrl+Alt+Shift+Esc anytime to disconnect",
+				"disconnectNow": "Disconnect now",
+				"waitingTitle": "Waiting for a trusted controller",
+				"waitingDescription": "Trusted devices below connect silently; new paired devices will prompt for confirmation first.",
+				"whitelistTitle": "Trusted Controllers",
+				"whitelistDescription": "These paired devices are remembered for seamless connections and can be revoked in one click.",
+				"whitelistEmpty": "No permanently trusted controllers yet. Click \"Simulate direct request\" above to test the authorization flow.",
+				"trustedSince": "Trusted {{time}}",
+				"revoke": "Revoke",
+				"justNow": "just now",
+				"activeMetaNoLatency": "Encrypted session active · Press Ctrl+Alt+Shift+Esc anytime to disconnect",
+				"whitelistEmptyLive": "No permanently trusted controllers yet. When a paired device first asks to control this computer, tick \"Remember this device\"."
+			},
+			"authDialog": {
+				"title": "Incoming keyboard & mouse control request",
+				"subtitle": "This paired device wants to control your pointer, keyboard, and plain-text clipboard.",
+				"scopeNotice": "Once allowed, its cursor can enter this screen and send input. You can disconnect anytime via the Floating Ball or the panic shortcut.",
+				"rememberLabel": "Remember this device and allow automatically",
+				"rememberDescription": "Adds it to your trusted whitelist for zero-prompt connections; revocable anytime in settings.",
+				"escapeHint": "Instant disconnect shortcut",
+				"deny": "Deny",
+				"allow": "Allow control"
+			},
+			"network": {
+				"title": "Network Transport Policy",
+				"description": "Restricted to direct LAN connections by default for low latency and to prevent controlling remote devices by mistake.",
+				"relayEnabledBadge": "Relay fallback enabled",
+				"allowRelayLabel": "Allow connections via relay servers (Advanced)",
+				"allowRelayDescription": "Enable only across isolated VLANs or subnets where direct LAN fails; relay paths add latency.",
+				"encryptionNote": "Reuses DashBeam's existing Iroh QUIC end-to-end encryption and paired-device public key trust — no extra plaintext ports required."
+			},
+			"mobileController": {
+				"label": "Allow paired Android devices to control this computer",
+				"description": "Accept remote touchpad, keyboard, and manual clipboard sync from paired Android devices even while this desktop is in Controller mode (if actively controlling another desktop, release it first)."
+			},
+			"toasts": {
+				"returnedLocal": "Released remote control and returned to this device",
+				"disconnectedController": "Disconnected keyboard & mouse control from {{device}}",
+				"authAllowed": "Allowed {{device}} to control this device",
+				"authRemembered": "Added to trusted controllers for seamless future connections.",
+				"authOnce": "Allowed for this session only; future connections will ask again.",
+				"authDenied": "Denied control request from {{device}}",
+				"revokedTrust": "Revoked permanent trust for {{device}}",
+				"layoutReset": "Restored default display arrangement"
+			},
+			"errors": {
+				"actionFailed": "KVM action failed: {{message}}",
+				"runtimeTitle": "KVM runtime issue"
+			},
+			"loading": "Loading Cross-Screen KVM…"
 		}
 	},
 	"updater": {
@@ -710,8 +1075,84 @@
 		"transfer": "Transfer",
 		"chat": "Chat",
 		"mailbox": "Mailbox",
+		"kvm": "KVM",
+		"touchpad": "Touchpad",
+		"hosts": "Hosts",
 		"history": "History",
-		"settings": "Settings"
+		"settings": "Settings",
+		"dragToReorderHint": "Drag to reorder"
+	},
+	"touchpad": {
+		"unsupported": {
+			"title": "Touchpad mode is for Android",
+			"description": "Use the Cross-Screen KVM page on desktop to share mouse and keyboard across computers."
+		},
+		"noTargetsHint": "No paired macOS or Windows desktops yet",
+		"imePlaceholder": "Type text (supports Chinese / IME), then press Enter or Send…",
+		"actions": {
+			"refresh": "Refresh devices",
+			"connect": "Connect",
+			"connectToDevice": "Connect to {{device}}",
+			"disconnect": "Disconnect",
+			"pushClipboard": "Push phone clipboard to PC",
+			"pushShort": "Push → PC",
+			"pullClipboard": "Pull PC clipboard to phone",
+			"pullShort": "← Pull PC",
+			"toggleKeyboard": "Toggle IME text input",
+			"settings": "Touchpad preferences",
+			"fullscreen": "Fullscreen",
+			"exitFullscreen": "Exit fullscreen",
+			"sendText": "Send"
+		},
+		"status": {
+			"idle": "Disconnected",
+			"connecting": "Connecting…",
+			"connected": "Controlling {{device}}",
+			"directLatency": "LAN · {{ms}} ms",
+			"relayLatency": "Relay · {{ms}} ms"
+		},
+		"settings": {
+			"sensitivity": "Pointer sensitivity",
+			"scrollSpeed": "Two-finger scroll speed",
+			"naturalScroll": "Natural scrolling",
+			"naturalScrollHint": "Content follows finger movement direction",
+			"autoPullOnDisconnect": "Auto-pull PC clipboard on disconnect",
+			"autoPullHint": "Fetches plain text from PC right before closing session",
+			"allowRelay": "Allow relay fallback",
+			"allowRelayHint": "Connect via relay if direct LAN is unreachable"
+		},
+		"shortcuts": {
+			"copy": "Copy",
+			"paste": "Paste",
+			"undo": "Undo",
+			"switchApp": "Switch"
+		},
+		"canvas": {
+			"activeTitle": "Touchpad active",
+			"gestureHint": "1-finger move & tap · double-tap & hold to drag · 2-finger tap right-click · 2-finger scroll",
+			"awaitingAuthHint": "Confirm the incoming control request on {{device}} to start.",
+			"readyTitle": "Ready to control {{device}}",
+			"offlineTitle": "{{device}} is offline",
+			"emptyTitle": "No paired desktop available",
+			"relayBlockedHint": "This desktop is only reachable via relay. Enable \"Allow relay fallback\" in settings above to connect.",
+			"idleHint": "Keep both devices on the same LAN (or enable relay) and make sure Cross-Screen KVM is enabled on your desktop."
+		},
+		"buttons": {
+			"leftClick": "Left click (hold to drag)",
+			"rightClick": "Right click"
+		},
+		"toasts": {
+			"clipboardPushed": "Sent phone clipboard to PC ({{bytes}} B)",
+			"clipboardPulled": "Pulled PC clipboard to phone ({{bytes}} B)",
+			"clipboardEmpty": "Phone clipboard is empty",
+			"clipboardTooLarge": "Clipboard text exceeds {{kb}} KB limit"
+		},
+		"errors": {
+			"loadFailed": "Failed to load paired desktops",
+			"connectFailed": "Failed to connect to desktop",
+			"sessionError": "Touchpad session ended",
+			"actionFailed": "Touchpad action failed"
+		}
 	},
 	"overview": {
 		"title": "Overview",
@@ -769,7 +1210,7 @@
 		},
 		"page": {
 			"title": "Mailbox & OTP Rules",
-			"subtitle": "Connect IMAP mailboxes on desktop to extract verification codes locally in memory."
+			"subtitle": "Monitor IMAP mailboxes locally and extract verification codes in memory only."
 		},
 		"accounts": {
 			"addButton": "Add mailbox",
@@ -871,7 +1312,6 @@
 		"placeholderDesktop": "Type text or paste a link (Enter to send, Shift+Enter for newline)…",
 		"placeholderMobile": "Type text or paste a link…",
 		"placeholderOffline": "Device is offline — type text to queue for delivery…",
-		"shortcutHint": "Enter to send · Shift+Enter for newline",
 		"limitHint": "Up to {{limit}} per message",
 		"tooLongTitle": "Message is too long",
 		"tooLongDesc": "Quick chat supports up to {{limit}} per message. Use File Transfer for larger content.",
@@ -896,7 +1336,63 @@
 		"statusSentAttachment": "Sent",
 		"attachmentMultiName": "{{name}} ({{count}} items)",
 		"imageTooLargeTitle": "Clipboard image is too large",
-		"imageTooLargeDesc": "Pasted images support up to 20 MB. Drop larger images directly as files."
+		"imageTooLargeDesc": "Pasted images support up to 20 MB. Drop larger images directly as files.",
+		"fromGroupBadge": "From group: {{group}}",
+		"groupDefaultName": "Group chat",
+		"groupNotificationTitle": "{{group}} · {{sender}}",
+		"groupMemberCountShort": "{{count}} members",
+		"groupBadgePrefix": "[Group]",
+		"createGroupTitle": "New group chat",
+		"createGroupDesc": "Messages are sent directly between mutually paired devices with no central server.",
+		"createGroupFailed": "Failed to create group",
+		"createGroupSubmit": "Create group",
+		"groupNameLabel": "Group name",
+		"groupNamePlaceholder": "e.g. Work devices, Release team",
+		"selectMembersLabel": "Select paired devices ({{count}} selected)",
+		"selectMembersHint": "Select at least 1 device",
+		"manageGroupTitle": "Group settings",
+		"manageGroupDesc": "Rename the group, invite paired devices, or leave this group.",
+		"renameGroupButton": "Save name",
+		"renameGroupSuccess": "Group name updated",
+		"renameGroupFailed": "Failed to rename group",
+		"groupMembersListLabel": "Members ({{count}})",
+		"groupMemberSelf": "This device",
+		"groupMemberUnpaired": "Not paired with you",
+		"addMembersLabel": "Invite more paired devices",
+		"addMembersButton": "Invite ({{count}})",
+		"addMembersSuccess": "Invited {{count}} device(s)",
+		"addMembersFailed": "Failed to invite members",
+		"leaveGroupButton": "Leave group",
+		"leaveGroupConfirm": "Confirm leave group",
+		"leaveGroupSuccess": "Left group",
+		"leaveGroupFailed": "Failed to leave group",
+		"deleteGroupButton": "Delete local record",
+		"deleteGroupConfirm": "Confirm delete",
+		"deleteGroupSuccess": "Group deleted",
+		"deleteGroupFailed": "Failed to delete group",
+		"closeButton": "Close",
+		"newGroupButton": "New group",
+		"filterAll": "All",
+		"filterGroups": "Groups",
+		"filterDirect": "Direct",
+		"noGroupsTitle": "No group chats yet",
+		"groupManageButton": "Manage",
+		"groupLeftBadge": "Left",
+		"groupOnlineMembers": "{{online}}/{{total}} online",
+		"groupHint": "Direct P2P mesh · no central server",
+		"groupLeftNotice": "You have left this group. Local history remains readable, and sending new messages is disabled.",
+		"groupNoOnlineMembersNotice": "No other group members are online right now. Text messages will be queued locally for paired members; file sending requires at least one online member.",
+		"groupPartialMeshNotice": "{{count}} member(s) in this group are not paired with this device, so direct P2P messages cannot reach them directly.",
+		"groupEmptyTitle": "Start chatting in {{name}}",
+		"groupEmptyDesc": "Send text, links, or files directly to paired members in this group. Offline paired members receive queued text automatically when they reconnect.",
+		"groupAttachmentRequiresOnlineDesc": "At least one paired group member must be online before sending files or screenshots.",
+		"groupFileInviteSentDesc": "Sent {{count}} item(s) invite to {{sent}}/{{total}} online member(s).",
+		"groupDeliverySummary": "{{delivered}}/{{total}} delivered",
+		"groupDeliveryDetailsTitle": "Member delivery status",
+		"statusFailed": "Failed",
+		"statusUnpaired": "Unpaired",
+		"placeholderGroupLeft": "You left this group — sending is disabled",
+		"placeholderGroupOffline": "Members are offline — type text to queue for paired members…"
 	},
 	"floatingBall": {
 		"menu": {
@@ -928,7 +1424,14 @@
 			"cancel": "Cancel",
 			"receiveDone": "Received {{name}}",
 			"sendDone": "Sent {{name}}",
-			"openLocation": "Show in folder"
+			"openLocation": "Show in folder",
+			"kvmControlling": "Controlling {{device}}",
+			"kvmControlled": "Controlled by {{device}}",
+			"kvmDirect": "LAN Direct",
+			"kvmRelay": "Via relay",
+			"kvmMeta": "{{ms}} ms",
+			"kvmRelease": "Release",
+			"kvmDisconnect": "Disconnect"
 		},
 		"panel": {
 			"openMain": "Open main window",
@@ -944,7 +1447,8 @@
 			"noOtp": "No active verification codes",
 			"transfer": "Transfer",
 			"idle": "Ready",
-			"shareLink": "Share link"
+			"shareLink": "Share link",
+			"kvmSection": "Cross-Screen KVM"
 		},
 		"drop": {
 			"title": "Drop to send",
@@ -966,7 +1470,8 @@
 			"inviteAccepted": "Receiving in the background",
 			"otpCopied": "Code copied",
 			"queueFlushed": "Queued files sent to {{name}}",
-			"cancelled": "Transfer cancelled"
+			"cancelled": "Transfer cancelled",
+			"kvmReleased": "KVM control released"
 		}
 	}
 }

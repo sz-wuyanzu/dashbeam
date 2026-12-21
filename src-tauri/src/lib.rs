@@ -15,8 +15,14 @@ mod features;
 #[cfg(desktop)]
 mod floating_ball;
 mod history;
-mod logging;
 #[cfg(desktop)]
+mod hosts;
+#[cfg(desktop)]
+mod kvm;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod kvm_mobile;
+mod logging;
+#[cfg(any(desktop, target_os = "android"))]
 mod mail_watcher;
 mod platform;
 #[cfg(target_os = "android")]
@@ -43,7 +49,7 @@ fn cleanup_orphaned_directories(app: &tauri::App) {
     // A queued pasted image has no other source. Keep its staging directory
     // across restarts until the queued row is sent or deleted. If reading the
     // outbox fails, err on the side of retaining those clipboard directories.
-    #[cfg(desktop)]
+    #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
     let pending_clip_dirs = app
         .try_state::<Arc<engine::ChatStore>>()
         .and_then(|store| store.queued_attachments().ok())
@@ -54,7 +60,7 @@ fn cleanup_orphaned_directories(app: &tauri::App) {
                 .filter_map(|p| std::path::Path::new(&p).parent().map(ToOwned::to_owned))
                 .collect::<std::collections::HashSet<_>>()
         });
-    #[cfg(not(desktop))]
+    #[cfg(not(any(desktop, target_os = "android", target_os = "ios")))]
     let _ = app;
     let scan_dirs = vec![
         std::env::current_dir().ok(),
@@ -64,7 +70,7 @@ fn cleanup_orphaned_directories(app: &tauri::App) {
         if let Ok(entries) = fs::read_dir(&base_dir) {
             for entry in entries.flatten() {
                 if let Some(name) = entry.file_name().to_str() {
-                    #[cfg(desktop)]
+                    #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
                     if name.starts_with(&format!("{}clip-", engine::storage::SEND_DIR_PREFIX))
                         && pending_clip_dirs
                             .as_ref()
@@ -308,24 +314,52 @@ pub fn run() {
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_resolve_attachment_target,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_list_groups,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_create_group,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_rename_group,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_add_group_members,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_leave_group,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_delete_group,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_list_group_messages,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_send_group_message,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_mark_group_read,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_delete_group_message,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_clear_group_conversation,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_record_group_attachment_message,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_update_group_message_status,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_update_group_member_status,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             stage_clipboard_image,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             mail_watcher_list_accounts,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             mail_watcher_upsert_account,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             mail_watcher_delete_account,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             mail_watcher_set_enabled,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             mail_watcher_test_account,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             mail_watcher_get_rules,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             mail_watcher_save_rules,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             mail_watcher_test_sandbox,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             mail_watcher_list_statuses,
             #[cfg(desktop)]
             floating_ball::get_floating_ball_state,
@@ -349,6 +383,58 @@ pub fn run() {
             floating_ball::floating_ball_copy_text,
             #[cfg(desktop)]
             floating_ball::floating_ball_read_clipboard,
+            #[cfg(desktop)]
+            hosts::commands::hosts_load,
+            #[cfg(desktop)]
+            hosts::commands::hosts_save,
+            #[cfg(desktop)]
+            hosts::commands::hosts_import,
+            #[cfg(desktop)]
+            hosts::commands::hosts_restore,
+            #[cfg(desktop)]
+            hosts::commands::hosts_accept_file,
+            #[cfg(desktop)]
+            hosts::commands::hosts_flush_dns,
+            #[cfg(desktop)]
+            hosts::commands::hosts_verify,
+            #[cfg(desktop)]
+            hosts::commands::hosts_open_location,
+            #[cfg(desktop)]
+            kvm::commands::kvm_get_state,
+            #[cfg(desktop)]
+            kvm::commands::kvm_update_preferences,
+            #[cfg(desktop)]
+            kvm::commands::kvm_update_remote_layout,
+            #[cfg(desktop)]
+            kvm::commands::kvm_check_permissions,
+            #[cfg(desktop)]
+            kvm::commands::kvm_request_permissions,
+            #[cfg(desktop)]
+            kvm::commands::kvm_open_permission_settings,
+            #[cfg(desktop)]
+            kvm::commands::kvm_respond_auth,
+            #[cfg(desktop)]
+            kvm::commands::kvm_revoke_trusted_controller,
+            #[cfg(desktop)]
+            kvm::commands::kvm_switch_to_remote,
+            #[cfg(desktop)]
+            kvm::commands::kvm_release_control,
+            #[cfg(desktop)]
+            kvm::commands::kvm_preview_edge_glow,
+            #[cfg(target_os = "android")]
+            kvm_mobile::kvm_mobile_list_targets,
+            #[cfg(target_os = "android")]
+            kvm_mobile::kvm_mobile_connect,
+            #[cfg(target_os = "android")]
+            kvm_mobile::kvm_mobile_disconnect,
+            #[cfg(target_os = "android")]
+            kvm_mobile::kvm_mobile_send_input,
+            #[cfg(target_os = "android")]
+            kvm_mobile::kvm_mobile_push_clipboard,
+            #[cfg(target_os = "android")]
+            kvm_mobile::kvm_mobile_request_clipboard,
+            #[cfg(target_os = "android")]
+            kvm_mobile::kvm_mobile_get_state,
         ])
         .setup(|app| {
             init_logging(app.handle());
@@ -416,7 +502,7 @@ pub fn run() {
                     }
                 });
             }
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             {
                 let watcher_data_dir = app
                     .path()
@@ -426,8 +512,39 @@ pub fn run() {
                 app.manage(watcher.clone());
                 let watcher_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    watcher.start_enabled_accounts(watcher_handle).await;
+                    watcher.start_enabled_accounts(watcher_handle.clone()).await;
+                    #[cfg(target_os = "android")]
+                    {
+                        let state = watcher_handle.state::<state::AppStateMutex>().inner().clone();
+                        presence_service::refresh(&watcher_handle, &state).await;
+                    }
                 });
+            }
+            #[cfg(desktop)]
+            {
+                let kvm_data_dir = app
+                    .path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| engine::storage::temp_dir());
+                let kvm_manager: Arc<kvm::KvmManager> =
+                    kvm::KvmManager::new(app.handle().clone(), &kvm_data_dir);
+                app.manage(kvm_manager.clone());
+                let kvm_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let node = {
+                        let state = kvm_handle.state::<state::AppStateMutex>();
+                        let guard = state.lock().await;
+                        guard.node.clone()
+                    };
+                    if let Some(node) = node {
+                        kvm_manager.attach_node(node).await;
+                    }
+                });
+            }
+            #[cfg(target_os = "android")]
+            {
+                let mobile_kvm = kvm_mobile::MobileKvmManager::new(app.handle().clone());
+                app.manage(mobile_kvm);
             }
             #[cfg(desktop)]
             floating_ball::setup_floating_ball(app.handle());
@@ -444,7 +561,15 @@ pub fn run() {
                 let handle = app.handle().clone();
                 for event in ["paired-device-presence", "device-paired", "device-unpaired"] {
                     let handle = handle.clone();
-                    app.listen(event, move |_| tray::refresh_presence(&handle));
+                    app.listen(event, move |_| {
+                        tray::refresh_presence(&handle);
+                        if let Some(kvm) = handle.try_state::<Arc<kvm::KvmManager>>() {
+                            let kvm = kvm.inner().clone();
+                            tauri::async_runtime::spawn(async move {
+                                kvm.on_paired_devices_changed().await;
+                            });
+                        }
+                    });
                 }
                 tray::refresh_presence(&app.handle().clone());
             }
@@ -506,6 +631,13 @@ pub fn run() {
                 }
                 return;
             }
+            kvm::KVM_EDGE_GLOW_LABEL => {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                return;
+            }
             _ => {}
         }
 
@@ -551,6 +683,13 @@ pub fn run() {
         .expect("error while running tauri application")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
+                #[cfg(desktop)]
+                if let Some(kvm) = app.try_state::<Arc<kvm::KvmManager>>() {
+                    let kvm = kvm.inner().clone();
+                    tauri::async_runtime::block_on(async move {
+                        kvm.shutdown().await;
+                    });
+                }
                 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
                 {
                     let state = app.state::<state::AppStateMutex>();
@@ -563,7 +702,7 @@ pub fn run() {
                         }
                     });
                 }
-                #[cfg(desktop)]
+                #[cfg(any(desktop, target_os = "android"))]
                 if let Some(watcher) = app.try_state::<Arc<mail_watcher::MailWatcherManager>>() {
                     let watcher = watcher.inner().clone();
                     tauri::async_runtime::block_on(async move {

@@ -309,7 +309,9 @@
 					"description": "在 Windows 资源管理器右键菜单中添加「使用 DashBeam 发送」"
 				},
 				"trayShowFloatingBall": "显示悬浮球",
-				"trayHideFloatingBall": "隐藏悬浮球"
+				"trayHideFloatingBall": "隐藏悬浮球",
+				"trayKvmControlling": "KVM：正在控制 {{name}} — 点击释放",
+				"trayKvmControlled": "KVM：被 {{name}} 控制中 — 点击断开"
 			},
 			"broadcast": {
 				"title": "广播",
@@ -329,7 +331,7 @@
 				"title": "通知",
 				"label": "显示系统通知",
 				"description": "即使 DashBeam 不在前台，也可以收到配对请求、传入文件和下载完成的通知",
-				"otpLabel": "桌面验证码系统通知",
+				"otpLabel": "验证码系统通知",
 				"otpDescription": "当监控邮箱提取到新验证码时发送系统通知"
 			},
 			"debugMode": {
@@ -547,6 +549,369 @@
 				"warningFakeIp": "检测到 {{hosts}} 解析到了 Fake-IP 网段（198.18.0.0/15）。若 TUN 模式下传输失败，请将 *.relay.n0.iroh.link 与 dns.iroh.link 加入 Fake-IP 绕过/直连列表，或改用 HTTP 代理模式。",
 				"warningRelayUnreachable": "无法连接到所配置的中继服务器，请检查代理地址、VPN 规则或中继设置。"
 			}
+		},
+		"hosts": {
+			"title": "Hosts 管理",
+			"description": "在 DashBeam 专属托管区块内管理本机域名映射，不改动系统默认条目；保存后会自动刷新 DNS 缓存。",
+			"state": {
+				"enabled": "已启用",
+				"disabled": "已停用"
+			},
+			"actions": {
+				"openLocation": "打开文件位置",
+				"backups": "备份与恢复",
+				"addEntry": "添加条目",
+				"quickLocal": "常用：指向本机",
+				"verify": "验证解析",
+				"retry": "重试",
+				"close": "关闭",
+				"done": "完成"
+			},
+			"unsupported": {
+				"title": "当前系统暂不支持",
+				"description": "本机 Hosts 管理目前仅支持 macOS 与 Windows 桌面端。"
+			},
+			"banners": {
+				"pendingImportTitle": "检测到系统 hosts 中已有 {{count}} 条自定义映射",
+				"pendingImportDescription": "位于托管区块外：{{hosts}}。一键导入前会自动备份原文件，并将这些条目迁移至 DashBeam 托管区块统一开关与分组管理，不留重复项。",
+				"saveBeforeImportHint": "请先保存或撤销下方的未保存修改，再执行导入。",
+				"importAction": "一键导入到 DashBeam",
+				"externalModifiedTitle": "检测到系统 hosts 文件被外部修改",
+				"externalModifiedDescription": "其他程序或编辑器改动了 hosts 中的 DashBeam 区块内容。请选择保留当前清单，或改用文件中的最新内容。",
+				"keepCurrent": "保留当前清单",
+				"useFileContent": "改用文件中的内容"
+			},
+			"entries": {
+				"title": "条目列表",
+				"lastApplied": "上次生效：{{time}}",
+				"neverApplied": "尚未通过 DashBeam 写入"
+			},
+			"filters": {
+				"searchPlaceholder": "搜索 IP、域名、分组或备注…",
+				"allGroups": "全部分组",
+				"clear": "清空筛选"
+			},
+			"table": {
+				"enabled": "启用",
+				"ip": "IP 地址",
+				"host": "域名",
+				"group": "分组",
+				"note": "备注",
+				"groupPlaceholder": "分组",
+				"notePlaceholder": "可选备注",
+				"imported": "已导入",
+				"importedHint": "从原有系统 hosts 文件导入",
+				"delete": "删除",
+				"emptyList": "暂无 Hosts 条目，点击「添加条目」或「常用：指向本机」开始配置。",
+				"noMatches": "没有符合当前搜索或分组筛选条件的条目。"
+			},
+			"preview": {
+				"title": "区块预览",
+				"description": "DashBeam 将写入系统 hosts 文件托管标记之间的完整内容。",
+				"readonly": "只读",
+				"outsideUntouchedComment": "# ... 系统默认条目及区块外内容保持原样不变 ...",
+				"emptyBlockComment": "# （空区块 — 暂无条目）",
+				"footerHelp": "仅修改起止标记之间的内容；每次写入前都会自动完整备份原 hosts 文件。"
+			},
+			"footer": {
+				"invalidCount": "有 {{count}} 项校验错误，请修正后再保存",
+				"unsavedCount": "有 {{count}} 项未保存修改",
+				"outOfSync": "当前清单与系统 hosts 不一致，点击「保存并生效」可重新覆盖写入",
+				"allApplied": "所有更改已生效",
+				"revert": "撤销修改",
+				"flushDns": "仅刷新 DNS 缓存",
+				"saveAndApply": "保存并生效"
+			},
+			"addDialog": {
+				"title": "添加 Hosts 条目",
+				"description": "输入目标 IP 地址及一个或多个域名（每行一个或用空格分隔）。",
+				"quickLocalDescription": "将一个或多个本地开发域名快速指向 127.0.0.1。",
+				"hostsLabel": "域名列表",
+				"groupLabel": "分组（可选）",
+				"groupPlaceholder": "例如：本地开发、测试环境",
+				"confirm": "添加到列表",
+				"emptyHosts": "请至少输入一个域名。",
+				"duplicateInBatch": "输入中包含重复域名：{{host}}"
+			},
+			"deleteDialog": {
+				"title": "确认删除条目？",
+				"description": "确定要从列表中移除 {{host}} 吗？点击「保存并生效」后会同步写入系统 hosts。",
+				"confirm": "确认删除"
+			},
+			"backupsDialog": {
+				"title": "备份与恢复",
+				"description": "每次写入系统 hosts 前都会自动保存完整快照（最多保留最近 20 份）。",
+				"empty": "暂无历史备份。首次保存或导入前会自动创建备份。",
+				"latest": "最新",
+				"entryCount": "包含 {{count}} 条托管记录",
+				"restore": "恢复此版本",
+				"confirmTitle": "确认恢复此备份？",
+				"confirmDescription": "将恢复 {{time}} 的 hosts 快照。恢复前会先备份当前文件，请求管理员权限并刷新 DNS 缓存。",
+				"confirmAction": "确认恢复"
+			},
+			"verifyDialog": {
+				"title": "验证系统 DNS 解析",
+				"description": "检查操作系统当前对每条已启用域名的实际解析结果。",
+				"unsavedHint": "当前存在未保存的修改；解析验证针对已生效的系统 hosts，不包含尚未保存的草稿。",
+				"checking": "正在解析域名…",
+				"empty": "没有已启用的条目可供验证。",
+				"unresolved": "未能解析",
+				"expected": "期望解析为：{{ip}}",
+				"rerun": "重新验证"
+			},
+			"validation": {
+				"invalidAddress": "请输入有效的 IPv4 或 IPv6 地址（例如 127.0.0.1 或 ::1）。",
+				"invalidHostname": "请输入有效的域名（仅限字母、数字、连字符与点号）。",
+				"invalidHostnameWithValue": "无效域名：{{host}}",
+				"reservedHostname": "系统保留域名「{{host}}」受保护，禁止在此添加或覆盖。",
+				"reservedHostnameInline": "系统保留域名受保护，禁止在此修改。",
+				"duplicateInList": "域名「{{host}}」已在列表中存在（{{state}}）。",
+				"duplicateInline": "列表中已存在重复域名（{{state}}）。",
+				"duplicateSimple": "列表中存在重复域名：{{host}}",
+				"definedOutside": "该域名已在系统 hosts 的托管区块外定义。",
+				"definedOutsideWithValue": "域名「{{host}}」已在系统 hosts 的托管区块外定义。"
+			},
+			"errors": {
+				"loadFailed": "读取 hosts 文件失败",
+				"cancelled": "已取消管理员授权，未对系统文件做任何更改。",
+				"needsElevation": "需要管理员权限才能写入系统 hosts 文件。",
+				"unsupported": "本机 Hosts 管理目前仅支持 macOS 与 Windows。",
+				"generic": "操作失败，请重试。"
+			},
+			"toasts": {
+				"added": "已添加 {{count}} 条记录到草稿",
+				"deleted": "已从草稿移除 {{host}}",
+				"reverted": "已撤销未保存的修改",
+				"fixErrorsFirst": "请先修正 {{count}} 项校验错误后再保存",
+				"savedTitle": "Hosts 已保存并刷新 DNS 缓存",
+				"savedDescription": "更改已立即生效。",
+				"saveFailed": "保存 Hosts 失败",
+				"importedTitle": "已导入原有条目",
+				"importedDescription": "条目已迁移至 DashBeam 托管区块，并自动创建了原文件备份。",
+				"importFailed": "导入原有条目失败",
+				"acceptedFile": "已加载系统 hosts 文件中的最新条目",
+				"keptLocalList": "已保留当前清单，点击「保存并生效」即可覆盖写入。",
+				"restoredTitle": "已恢复历史备份",
+				"restoredDescription": "已恢复 {{time}} 的快照并刷新 DNS 缓存。",
+				"restoreFailed": "恢复备份失败",
+				"dnsFlushed": "已刷新系统 DNS 缓存",
+				"dnsFlushFailed": "刷新 DNS 缓存失败",
+				"openLocationFailed": "打开 hosts 文件位置失败",
+				"verifyFailed": "验证解析失败"
+			}
+		},
+		"kvm": {
+			"title": "跨屏键鼠共享",
+			"description": "在已配对的 macOS 与 Windows 桌面设备之间无缝共享一套键盘、鼠标与纯文本剪贴板，全程基于 Iroh QUIC 端到端加密。",
+			"unsupported": {
+				"title": "当前系统暂不支持",
+				"description": "跨屏键鼠共享目前仅支持 macOS 与 Windows 桌面版。"
+			},
+			"demoBanner": {
+				"title": "交互视觉演示模式（模拟数据）",
+				"description": "当前用于体验屏幕磁吸排列、48px 角落死区穿越、边缘微光涟漪、悬浮球联动与被控授权弹窗，尚未接管系统底层键鼠。",
+				"previewAuth": "预览被控授权弹窗",
+				"previewGlow": "预览跨屏微光"
+			},
+			"status": {
+				"on": "已开启",
+				"off": "已关闭",
+				"disabled": "已停用",
+				"ready": "待机就绪",
+				"controlling": "正在控制 {{device}}",
+				"controlled": "正由 {{device}} 控制"
+			},
+			"role": {
+				"label": "本机角色（固定单向拓扑，稳定防误触发）",
+				"controllerTitle": "主控端（共享本机键鼠）",
+				"controllerBadge": "发送输入",
+				"controllerDescription": "用本机键盘与鼠标，顺滑跨越屏幕边缘控制周围已配对并授权的电脑。",
+				"controlledTitle": "被控端（接受他人控制）",
+				"controlledBadge": "接收输入",
+				"controlledDescription": "仅接受信任列表内主控设备的光标、键盘与文本剪贴板，不反向触发跨屏。"
+			},
+			"permissions": {
+				"grantedTitle": "系统辅助功能与输入监听权限已就绪",
+				"grantedDescription": "可低延迟捕获与注入键鼠事件。",
+				"missingTitle": "需要授予 macOS「辅助功能」权限",
+				"missingDescription": "请在系统设置 → 隐私与安全性 → 辅助功能中勾选 DashBeam 后生效。",
+				"simulateMissing": "预览未授权态",
+				"openSystemSettings": "打开系统设置（模拟授权）",
+				"requestAccess": "请求授权",
+				"openAccessibility": "打开辅助功能",
+				"openInputMonitoring": "打开输入监听",
+				"recheck": "重新检测",
+				"restartHint": "授权后请完全退出并重新打开 DashBeam，macOS 才会生效。",
+				"macosDetail": "辅助功能：{{accessibility}} · 输入监听：{{inputMonitoring}}",
+				"windowsUipiNote": "Windows 无法向以管理员身份运行的窗口注入键鼠操作，除非 DashBeam 也以管理员身份运行。",
+				"statusGranted": "已授权",
+				"statusMissing": "未授权"
+			},
+			"edges": {
+				"left": "左侧",
+				"right": "右侧",
+				"top": "上方",
+				"bottom": "下方"
+			},
+			"transport": {
+				"directWithLatency": "LAN 直连 · {{ms}} ms",
+				"relayWithLatency": "中继 · {{ms}} ms",
+				"relayBlocked": "中继已拦截",
+				"offline": "离线",
+				"directShort": "局域网直连",
+				"relayShort": "经由中继",
+				"directOnlyBadge": "仅局域网直连"
+			},
+			"canvas": {
+				"title": "屏幕排列与跨屏试划",
+				"description": "按真实屏幕比例渲染；拖拽设备卡片自动磁吸到本机四周边缘并可微调对齐偏移，切换至「试划穿越」可实时体验边缘手感。",
+				"modeArrange": "排列布局",
+				"modePlayground": "试划穿越",
+				"resetLayout": "重置布局",
+				"arrangeHint": "拖拽远端屏幕至本机四周磁吸，沿边滑动可自动对齐顶/中/底",
+				"playgroundHint": "在画布内滑动光标跨越发光边，试试撞击 48px 角落死区与穿越回位",
+				"concealedOn": "模拟密码条目：已开启",
+				"concealedOff": "模拟密码条目",
+				"quickSwitchAction": "一键切屏",
+				"returnLocalAction": "回归本机",
+				"deadZoneToggle": "{{px}}px 角落死区",
+				"localBadge": "本机 · 主控端",
+				"activeCursorBadge": "当前控制中",
+				"cursorParked": "光标已收起至右下角",
+				"cursorStayed": "光标留在原位",
+				"alignTop": "顶边对齐",
+				"alignBottom": "底边对齐",
+				"alignLeft": "左边对齐",
+				"alignRight": "右边对齐",
+				"alignCenter": "居中对齐",
+				"offsetPx": "偏移 {{px}}px",
+				"blockedDeadZone": "已由 {{px}}px 角落死区拦截（防误触关闭按钮 / 触发角）",
+				"blockedRelay": "该设备当前经由中继连接，已按默认策略拦截（可在下方允许中继）",
+				"blockedOffline": "目标设备离线或未启用",
+				"clipboardSynced": "跨屏同步纯文本剪贴板 · 42 B",
+				"clipboardConcealedSkipped": "检测到密码管理器私密条目，已自动跳过同步",
+				"edgeLabel": "当前位于本机{{edge}}",
+				"cycleNetwork": "模拟切换网络",
+				"noPairedRemotes": "还没有可用作 KVM 屏幕的已配对设备，请先配对一台 macOS 或 Windows 电脑。",
+				"switchToScreen": "切换到此屏幕"
+			},
+			"feedback": {
+				"title": "视觉反馈与悬浮球联动",
+				"description": "切屏瞬间在跨越边闪过克制的 300ms 柔光涟漪，并同步更新悬浮球与系统托盘状态。",
+				"modeGlow": "边缘微光",
+				"modeSilent": "静默模式",
+				"ballPreviewTitle": "悬浮球与状态胶囊联动预览",
+				"ballSyncPaused": "联动已关闭",
+				"ballPreviewHint": "与 DashBeam 桌面悬浮球保持同一视觉语言，一眼感知控制归属并可随时一键回归。",
+				"stateIdle": "待机",
+				"stateControlling": "主控中",
+				"stateControlled": "被控中",
+				"capsuleControlling": "正在控制 {{device}}",
+				"capsuleControlled": "正由 {{device}} 控制",
+				"capsuleMetaWithLatency": "LAN 直连 · {{ms}} ms · Ctrl+Alt+Shift+Esc",
+				"capsuleMetaEscape": "按 Ctrl+Alt+Shift+Esc 立即回归",
+				"capsuleDisconnect": "断开",
+				"capsuleReturn": "回归",
+				"edgeGlowLabel": "跨越边缘 300ms 微光涟漪",
+				"edgeGlowDescription": "仅在跨越边轻闪柔光，不遮挡内容且完全穿透点击。",
+				"syncBallLabel": "同步悬浮球与托盘状态",
+				"syncBallDescription": "跨屏时在悬浮球胶囊与托盘图标提示当前控制状态。",
+				"silentPreviewHint": "当前为静默模式，开启上方边缘微光后可预览四向柔光效果。",
+				"triggerHint": "点击立即在当前窗口真实边缘预览 300ms 柔光涟漪："
+			},
+			"crossing": {
+				"title": "穿越手感、残留光标与快捷键",
+				"description": "兼顾丝滑直觉与防误触保护，并提供最高优先级的紧急回归保障。",
+				"dwellLabel": "边缘停留延迟",
+				"dwellDescription": "光标贴住共享边停留该时长后再跨越；0 ms 为撞边即穿，60 ms 兼顾丝滑与防误触。",
+				"dwellInstant": "0 ms · 立即穿越",
+				"dwellMin": "立即",
+				"dwellRecommended": "推荐",
+				"dwellMax": "稳健",
+				"deadZoneLabel": "四角 48px 防误触死区",
+				"deadZoneDescription": "保护窗口关闭按钮、菜单栏角落与 macOS 触发角不被误穿。",
+				"residualLabel": "切回本机后被控端光标",
+				"residualDescription": "再次跨边切入时仍会精准落回对应穿越高度。",
+				"residualPark": "收起至右下角（推荐）",
+				"residualStay": "留在原地",
+				"quickSwitchLabel": "一键切换屏幕",
+				"quickSwitchDescription": "键盘党无需推鼠标，直接轮换本机与在线被控屏。",
+				"panicLabel": "紧急逃生 / 立即回归本机",
+				"panicDescription": "最高优先级硬保障，任何异常瞬间立刻释放控制权（当前页可直接按键体验）。"
+			},
+			"input": {
+				"title": "跨系统按键、滚轮手感与剪贴板",
+				"description": "消除 macOS 与 Windows 之间的肌肉记忆摩擦，保持一致操作手感。",
+				"swapCmdCtrlLabel": "跨系统自动互换 Cmd ↔ Ctrl",
+				"swapCmdCtrlDescription": "Mac 控制 Windows 时按 ⌘C / ⌘V 自动映射为 Ctrl+C / Ctrl+V，反之亦然。",
+				"invertScrollLabel": "反转远端滚轮方向",
+				"invertScrollDescription": "默认已自动匹配主控端自然滚动手感；仅在你需要反向滚动时开启。",
+				"scrollSpeedLabel": "远端滚轮速度倍率",
+				"scrollSpeedDescription": "微调 Mac 触控板控 Windows（或鼠标跨端）时的滚动阻尼（0.5× – 3.0×）。"
+			},
+			"clipboard": {
+				"title": "纯文本剪贴板同步",
+				"controlledDescription": "控制主控设备切入本机时是否允许同步纯文本剪贴板。",
+				"label": "切屏时自动同步纯文本剪贴板",
+				"description": "仅同步纯文本（单次上限 {{kb}} KB），内置内容哈希去重防止死循环。",
+				"privacyNote": "隐私保护：自动跳过密码管理器标记的私密与临时条目（macOS ConcealedType / TransientType 与 Windows ExcludeClipboardContent）。"
+			},
+			"controlled": {
+				"statusTitle": "被控状态与首次授权仪式",
+				"statusDescription": "本机处于被控模式。首次收到已配对设备控制请求时将弹窗确认，确认后可记住永久信任。",
+				"simulateDirectRequest": "模拟首次直连请求",
+				"simulateRelayRequest": "模拟中继请求",
+				"activeBy": "当前正由 {{device}} 键鼠控制中",
+				"activeMeta": "已通过加密通道连接 · 延迟 {{ms}} ms · 按 Ctrl+Alt+Shift+Esc 可随时强行断开",
+				"disconnectNow": "立即断开控制",
+				"waitingTitle": "等待信任的主控设备连接",
+				"waitingDescription": "仅允许下方信任列表中的已配对设备免打扰连入，未知主控端将先弹出授权确认。",
+				"whitelistTitle": "已信任的主控设备",
+				"whitelistDescription": "以下设备可直接跨屏控制本机；随时可一键撤销授权。",
+				"whitelistEmpty": "暂无永久信任的主控设备。点击上方「模拟首次直连请求」可体验首次授权并加入信任列表。",
+				"trustedSince": "信任于 {{time}}",
+				"revoke": "撤销信任",
+				"justNow": "刚刚",
+				"activeMetaNoLatency": "加密会话已建立 · 随时按 Ctrl+Alt+Shift+Esc 即可断开",
+				"whitelistEmptyLive": "还没有被永久信任的主控端。已配对设备首次请求控制本机时，可勾选“记住该设备”。"
+			},
+			"authDialog": {
+				"title": "收到跨屏键鼠控制请求",
+				"subtitle": "以下已配对设备请求接管本机的鼠标、键盘与纯文本剪贴板。",
+				"scopeNotice": "允许后，对方光标可滑入本机屏幕并输入按键。你随时可点击悬浮球或按下紧急快捷键立即收回控制权。",
+				"rememberLabel": "记住该设备，以后自动允许",
+				"rememberDescription": "加入被控端信任列表，后续日常秒连无打扰，随时可在设置页一键撤销。",
+				"escapeHint": "随时强行断开快捷键",
+				"deny": "拒绝此次请求",
+				"allow": "允许控制"
+			},
+			"network": {
+				"title": "网络连接策略",
+				"description": "默认仅允许局域网直连，保证极低延迟并避免误触控制异地设备。",
+				"relayEnabledBadge": "已允许中继回退",
+				"allowRelayLabel": "允许通过中继服务器连接（高级）",
+				"allowRelayDescription": "仅在跨网段或隔离 VLAN 无法直连时开启；经由中继会增加额外延迟。",
+				"encryptionNote": "传输复用 DashBeam 现有 Iroh QUIC 端到端加密通道与设备公钥信任体系，无需在系统防火墙手动放行额外明文端口。"
+			},
+			"mobileController": {
+				"label": "允许已配对 Android 手机作为遥控触控板连接",
+				"description": "桌面端处于「主控」或「被控」模式时均可接受手机遥控（若当前正在远程控制其他电脑，需先释放控制权）；首次连接仍需确认授权。"
+			},
+			"toasts": {
+				"returnedLocal": "已立即释放远端控制并回归本机",
+				"disconnectedController": "已断开来自 {{device}} 的键鼠控制",
+				"authAllowed": "已允许 {{device}} 控制本机",
+				"authRemembered": "已加入永久信任列表，后续可免弹窗自动连入。",
+				"authOnce": "仅本次会话有效，下次请求将再次询问。",
+				"authDenied": "已拒绝 {{device}} 的控制请求",
+				"revokedTrust": "已撤销 {{device}} 的永久信任授权",
+				"layoutReset": "已恢复默认屏幕排列"
+			},
+			"errors": {
+				"actionFailed": "KVM 操作失败：{{message}}",
+				"runtimeTitle": "KVM 运行异常"
+			},
+			"loading": "正在加载跨屏键鼠…"
 		}
 	},
 	"updater": {
@@ -710,8 +1075,84 @@
 		"transfer": "传输",
 		"chat": "对话",
 		"mailbox": "邮箱",
+		"kvm": "跨屏",
+		"touchpad": "触控板",
+		"hosts": "Hosts",
 		"history": "记录",
-		"settings": "设置"
+		"settings": "设置",
+		"dragToReorderHint": "拖动可调整排序"
+	},
+	"touchpad": {
+		"unsupported": {
+			"title": "触控板遥控仅面向 Android 端",
+			"description": "桌面端请使用「跨屏」页面共享键盘与鼠标。"
+		},
+		"noTargetsHint": "暂无已配对的 macOS 或 Windows 桌面端",
+		"imePlaceholder": "输入文本（支持中文 / 系统输入法），按回车或点击发送…",
+		"actions": {
+			"refresh": "刷新设备",
+			"connect": "连接",
+			"connectToDevice": "连接到 {{device}}",
+			"disconnect": "断开",
+			"pushClipboard": "推送手机剪贴板到电脑",
+			"pushShort": "推送 → 电脑",
+			"pullClipboard": "拉取电脑剪贴板到手机",
+			"pullShort": "← 拉取电脑",
+			"toggleKeyboard": "展开/收起输入法文本条",
+			"settings": "触控板设置",
+			"fullscreen": "全屏模式",
+			"exitFullscreen": "退出全屏",
+			"sendText": "发送"
+		},
+		"status": {
+			"idle": "未连接",
+			"connecting": "正在连接…",
+			"connected": "正在控制 {{device}}",
+			"directLatency": "局域网 · {{ms}} ms",
+			"relayLatency": "中继 · {{ms}} ms"
+		},
+		"settings": {
+			"sensitivity": "指针灵敏度",
+			"scrollSpeed": "双指滚动速度",
+			"naturalScroll": "自然滚动",
+			"naturalScrollHint": "页面随手指滑动方向移动",
+			"autoPullOnDisconnect": "断开时自动拉取电脑剪贴板",
+			"autoPullHint": "断开连接前自动拉取一次桌面端纯文本剪贴板",
+			"allowRelay": "允许中继回退",
+			"allowRelayHint": "局域网无法直连时允许经由中继连接"
+		},
+		"shortcuts": {
+			"copy": "复制",
+			"paste": "粘贴",
+			"undo": "撤销",
+			"switchApp": "切换窗口"
+		},
+		"canvas": {
+			"activeTitle": "触控板已激活",
+			"gestureHint": "单指移动与点击 · 双击按住拖拽 · 双指轻点右键 · 双指滑动滚轮",
+			"awaitingAuthHint": "请在 {{device}} 弹出的授权窗口中点击「允许控制」。",
+			"readyTitle": "已就绪，可连接 {{device}}",
+			"offlineTitle": "{{device}} 当前离线",
+			"emptyTitle": "暂无可用的已配对桌面端",
+			"relayBlockedHint": "该桌面端当前仅可通过中继连接，请在右上角设置中开启「允许中继回退」。",
+			"idleHint": "请保持手机与电脑处于同一局域网（或允许中继），并在桌面端开启「跨屏键鼠共享」。"
+		},
+		"buttons": {
+			"leftClick": "左键（按住拖拽）",
+			"rightClick": "右键"
+		},
+		"toasts": {
+			"clipboardPushed": "已推送手机剪贴板到电脑（{{bytes}} B）",
+			"clipboardPulled": "已拉取电脑剪贴板到手机（{{bytes}} B）",
+			"clipboardEmpty": "手机剪贴板为空",
+			"clipboardTooLarge": "剪贴板文本超出 {{kb}} KB 上限"
+		},
+		"errors": {
+			"loadFailed": "获取已配对桌面端失败",
+			"connectFailed": "连接桌面端失败",
+			"sessionError": "触控板会话异常断开",
+			"actionFailed": "触控板操作失败"
+		}
 	},
 	"overview": {
 		"title": "总览",
@@ -769,7 +1210,7 @@
 		},
 		"page": {
 			"title": "邮箱与提取规则",
-			"subtitle": "在桌面端监听多个 IMAP 邮箱并仅在内存中本地提取最新验证码。"
+			"subtitle": "在本地监听多个 IMAP 邮箱并仅在内存中提取最新验证码。"
 		},
 		"accounts": {
 			"addButton": "添加邮箱",
@@ -871,7 +1312,6 @@
 		"placeholderDesktop": "输入文本或粘贴链接（Enter 发送，Shift+Enter 换行）…",
 		"placeholderMobile": "输入要发送的文本或链接…",
 		"placeholderOffline": "对方不在线 — 输入文本将暂存队列，上线后自动发送…",
-		"shortcutHint": "Enter 发送 · Shift+Enter 换行",
 		"limitHint": "单条上限 {{limit}}",
 		"tooLongTitle": "文本超出长度限制",
 		"tooLongDesc": "单条文本最多支持 {{limit}}，更长内容请改用文件传输。",
@@ -896,7 +1336,63 @@
 		"statusSentAttachment": "已发出",
 		"attachmentMultiName": "{{name}} 等 {{count}} 项",
 		"imageTooLargeTitle": "剪贴板图片过大",
-		"imageTooLargeDesc": "粘贴截图最大支持 20 MB，更大图片请直接作为文件拖入发送。"
+		"imageTooLargeDesc": "粘贴截图最大支持 20 MB，更大图片请直接作为文件拖入发送。",
+		"fromGroupBadge": "来自群聊：{{group}}",
+		"groupDefaultName": "群聊",
+		"groupNotificationTitle": "{{group}} · {{sender}}",
+		"groupMemberCountShort": "{{count}} 人",
+		"groupBadgePrefix": "[群]",
+		"createGroupTitle": "新建群聊",
+		"createGroupDesc": "消息直接在互相配对的设备间端到端直传，无需中心服务器。",
+		"createGroupFailed": "创建群聊失败",
+		"createGroupSubmit": "创建群聊",
+		"groupNameLabel": "群聊名称",
+		"groupNamePlaceholder": "如：办公设备群、联调测试组",
+		"selectMembersLabel": "选择已配对设备（已选 {{count}} 台）",
+		"selectMembersHint": "至少选择 1 台设备",
+		"manageGroupTitle": "群聊设置",
+		"manageGroupDesc": "修改群聊名称、邀请新的已配对设备或退出该群聊。",
+		"renameGroupButton": "保存名称",
+		"renameGroupSuccess": "群聊名称已更新",
+		"renameGroupFailed": "修改群聊名称失败",
+		"groupMembersListLabel": "群成员（{{count}}）",
+		"groupMemberSelf": "本机",
+		"groupMemberUnpaired": "未与本机配对",
+		"addMembersLabel": "邀请更多已配对设备",
+		"addMembersButton": "邀请（{{count}}）",
+		"addMembersSuccess": "已邀请 {{count}} 台设备加入群聊",
+		"addMembersFailed": "邀请成员失败",
+		"leaveGroupButton": "退出群聊",
+		"leaveGroupConfirm": "确认退出群聊",
+		"leaveGroupSuccess": "已退出群聊",
+		"leaveGroupFailed": "退出群聊失败",
+		"deleteGroupButton": "删除本地群记录",
+		"deleteGroupConfirm": "确认删除",
+		"deleteGroupSuccess": "已删除群聊记录",
+		"deleteGroupFailed": "删除群聊记录失败",
+		"closeButton": "关闭",
+		"newGroupButton": "新建群聊",
+		"filterAll": "全部",
+		"filterGroups": "群聊",
+		"filterDirect": "单聊",
+		"noGroupsTitle": "暂无群聊",
+		"groupManageButton": "管理",
+		"groupLeftBadge": "已退群",
+		"groupOnlineMembers": "{{online}}/{{total}} 在线",
+		"groupHint": "无中心服务器 · 配对设备点对点直连",
+		"groupLeftNotice": "您已退出该群聊。本地历史记录仍可查看，已禁止继续发送消息。",
+		"groupNoOnlineMembersNotice": "当前无其他群成员在线。文本将加入本地队列并在已配对成员上线后自动投递；发送文件需至少有一位在线成员。",
+		"groupPartialMeshNotice": "该群中有 {{count}} 位成员尚未与本机配对，点对点直连无法直接投递消息给对方。",
+		"groupEmptyTitle": "开始在 {{name}} 中群聊",
+		"groupEmptyDesc": "向群内已配对成员直接发送文本、链接或文件；离线已配对成员将在重新上线后自动接收队列中的文本消息。",
+		"groupAttachmentRequiresOnlineDesc": "发送文件或截图前，至少需要有一位已配对的群成员在线。",
+		"groupFileInviteSentDesc": "已向 {{sent}}/{{total}} 位在线成员发送 {{count}} 项文件传输邀请。",
+		"groupDeliverySummary": "{{delivered}}/{{total}} 已送达",
+		"groupDeliveryDetailsTitle": "成员投递状态",
+		"statusFailed": "发送失败",
+		"statusUnpaired": "未配对",
+		"placeholderGroupLeft": "您已退出该群聊 — 无法继续发送",
+		"placeholderGroupOffline": "群成员当前均不在线 — 输入文本将暂存队列，上线后自动发送…"
 	},
 	"floatingBall": {
 		"menu": {
@@ -928,7 +1424,14 @@
 			"cancel": "取消",
 			"receiveDone": "已接收 {{name}}",
 			"sendDone": "已发送 {{name}}",
-			"openLocation": "打开位置"
+			"openLocation": "打开位置",
+			"kvmControlling": "正在控制 {{device}}",
+			"kvmControlled": "被 {{device}} 控制中",
+			"kvmDirect": "局域网直连",
+			"kvmRelay": "经由中继",
+			"kvmMeta": "{{ms}} ms",
+			"kvmRelease": "释放",
+			"kvmDisconnect": "断开"
 		},
 		"panel": {
 			"openMain": "打开主窗口",
@@ -944,7 +1447,8 @@
 			"noOtp": "暂无未过期验证码",
 			"transfer": "传输",
 			"idle": "准备就绪",
-			"shareLink": "分享链接"
+			"shareLink": "分享链接",
+			"kvmSection": "跨屏键鼠"
 		},
 		"drop": {
 			"title": "松手即发",
@@ -966,7 +1470,8 @@
 			"inviteAccepted": "已在后台接收",
 			"otpCopied": "验证码已复制",
 			"queueFlushed": "离线队列已发送给 {{name}}",
-			"cancelled": "已取消传输"
+			"cancelled": "已取消传输",
+			"kvmReleased": "已释放键鼠控制"
 		}
 	}
 }

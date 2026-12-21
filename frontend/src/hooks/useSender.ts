@@ -40,6 +40,8 @@ export type PairedInviteStatus = 'sending' | 'sent' | 'failed'
 export interface SendToPairedOptions {
 	chatAttachment?: ChatInviteAttachment | null
 	suppressToast?: boolean
+	suppressErrorToast?: boolean
+	allowMultipleRecipients?: boolean
 }
 
 export interface UseSenderReturn {
@@ -83,6 +85,15 @@ export interface UseSenderReturn {
 		endpointId: string,
 		options?: SendToPairedOptions
 	) => Promise<boolean>
+	/**
+	 * Mints a single share ticket (if not already active) and delivers invites
+	 * concurrently to multiple paired group members.
+	 */
+	sendToPairedGroup: (
+		endpointIds: string[],
+		options?: Omit<SendToPairedOptions, 'allowMultipleRecipients'>,
+		onMemberStatus?: (endpointId: string, status: PairedInviteStatus) => void
+	) => Promise<Record<string, boolean>>
 	/**
 	 * One-click pair + send to an unpaired nearby device.
 	 */
@@ -897,12 +908,14 @@ export function useSender(): UseSenderReturn {
 		}
 		const currentStatuses = pairedInviteStatusRef.current
 		if (currentStatuses[endpointId] === 'sending') return false
-		const anotherInviteInFlight = Object.entries(currentStatuses).some(
-			([id, status]) =>
-				id !== endpointId && (status === 'sending' || status === 'sent')
-		)
-		if (anotherInviteInFlight || currentStatuses[endpointId] === 'sent') {
-			return false
+		if (!options?.allowMultipleRecipients) {
+			const anotherInviteInFlight = Object.entries(currentStatuses).some(
+				([id, status]) =>
+					id !== endpointId && (status === 'sending' || status === 'sent')
+			)
+			if (anotherInviteInFlight || currentStatuses[endpointId] === 'sent') {
+				return false
+			}
 		}
 
 		const device =
@@ -941,20 +954,24 @@ export function useSender(): UseSenderReturn {
 				return true
 			}
 			setInviteStatus(endpointId, 'failed')
-			toastManager.add({
-				title: t('common:sender.pairedDevices.inviteFailed'),
-				description: t('common:sender.pairedDevices.deviceUnreachable'),
-				type: 'error',
-			})
+			if (!options?.suppressErrorToast) {
+				toastManager.add({
+					title: t('common:sender.pairedDevices.inviteFailed'),
+					description: t('common:sender.pairedDevices.deviceUnreachable'),
+					type: 'error',
+				})
+			}
 			setTimeout(() => setInviteStatus(endpointId, null), 4000)
 			return false
 		} catch (error) {
 			setInviteStatus(endpointId, 'failed')
-			toastManager.add({
-				title: t('common:sender.pairedDevices.inviteFailed'),
-				description: String(error),
-				type: 'error',
-			})
+			if (!options?.suppressErrorToast) {
+				toastManager.add({
+					title: t('common:sender.pairedDevices.inviteFailed'),
+					description: String(error),
+					type: 'error',
+				})
+			}
 			setTimeout(() => setInviteStatus(endpointId, null), 4000)
 			return false
 		}
@@ -995,6 +1012,54 @@ export function useSender(): UseSenderReturn {
 		sendWithOneClickShare(endpointId, (id, activeTicket) =>
 			onInvitePairedDevice(id, activeTicket, options)
 		)
+
+	const sendToPairedGroup = async (
+		endpointIds: string[],
+		options?: Omit<SendToPairedOptions, 'allowMultipleRecipients'>,
+		onMemberStatus?: (endpointId: string, status: PairedInviteStatus) => void
+	): Promise<Record<string, boolean>> => {
+		const uniqueIds = Array.from(
+			new Set(endpointIds.map((id) => id.trim().toLowerCase()).filter(Boolean))
+		)
+		const outcomes: Record<string, boolean> = {}
+		if (
+			uniqueIds.length === 0 ||
+			oneClickShareLockRef.current ||
+			useSenderStore.getState().isLoading
+		) {
+			return outcomes
+		}
+		const currentState = useSenderStore.getState()
+		let activeTicket = currentState.ticket
+		if (!activeTicket) {
+			if (!currentState.selectedPaths.length) {
+				return outcomes
+			}
+			oneClickShareLockRef.current = true
+			try {
+				activeTicket = await startSharing()
+			} finally {
+				oneClickShareLockRef.current = false
+			}
+		}
+		if (!activeTicket) {
+			return outcomes
+		}
+		await Promise.all(
+			uniqueIds.map(async (id) => {
+				onMemberStatus?.(id, 'sending')
+				const ok = await onInvitePairedDevice(id, activeTicket, {
+					...options,
+					allowMultipleRecipients: true,
+					suppressToast: true,
+					suppressErrorToast: true,
+				})
+				outcomes[id] = ok
+				onMemberStatus?.(id, ok ? 'sent' : 'failed')
+			})
+		)
+		return outcomes
+	}
 
 	const onInviteNearbyDevice = async (
 		endpointId: string,
@@ -1127,6 +1192,7 @@ export function useSender(): UseSenderReturn {
 		onInvitePairedDevice,
 		onInviteNearbyDevice,
 		sendToPairedDevice,
+		sendToPairedGroup,
 		sendToNearbyDevice,
 
 		handleFileSelect,

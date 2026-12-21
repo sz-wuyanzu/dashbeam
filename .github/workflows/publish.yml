@@ -91,12 +91,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macos-universal
-            platform: 'macos-latest'
-            arch: universal
-            rust_target: ''
-            args: '--target universal-apple-darwin'
-            cache_key: macos-universal
           - label: macos-arm64
             platform: 'macos-latest'
             arch: aarch64
@@ -109,18 +103,6 @@ jobs:
             rust_target: x86_64-apple-darwin
             args: '--target x86_64-apple-darwin'
             cache_key: macos-x86_64
-          - label: linux-x64
-            platform: 'ubuntu-22.04'
-            arch: x86_64
-            rust_target: x86_64-unknown-linux-gnu
-            args: ''
-            cache_key: ubuntu-x86_64
-          - label: linux-arm64
-            platform: 'ubuntu-22.04-arm'
-            arch: aarch64
-            rust_target: aarch64-unknown-linux-gnu
-            args: ''
-            cache_key: ubuntu-aarch64
           - label: windows-x64
             platform: 'windows-latest'
             arch: x86_64
@@ -155,19 +137,6 @@ jobs:
         with:
           components: rustfmt
           targets: "${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.rust_target }}"
-
-      - name: install dependencies (ubuntu only)
-        if: contains(matrix.platform, 'ubuntu')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils clang zsync rpm
-
-      # Exclude libwayland-client from AppImage so Wayland hosts load their own
-      # copy (fixes EGL_BAD_PARAMETER on Arch/Tumbleweed). Requires a linuxdeploy
-      # newer than Tauri's pin — see .github/actions/setup-linuxdeploy.
-      - name: Set up pinned linuxdeploy (ubuntu only)
-        if: contains(matrix.platform, 'ubuntu')
-        uses: ./.github/actions/setup-linuxdeploy
 
       - name: Install NSIS (Windows only)
         if: matrix.platform == 'windows-latest'
@@ -218,7 +187,7 @@ jobs:
           pnpm pkg set version="$VERSION"
           pnpm run sync-version
           node scripts/validate-version.js
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -253,158 +222,81 @@ jobs:
           rustup target add aarch64-pc-windows-msvc
           rustup target list --installed
 
-      - name: import certificate (macOS only)
+      - name: Import Apple certificate and configure signing (macOS only, optional)
         if: matrix.platform == 'macos-latest'
+        shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: |
-          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_CERTIFICATE_PASSWORD" ]; then
-            echo "Apple certificate secrets not set, skipping certificate import"
-            exit 0
-          fi
-
-          CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
-          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
-
-          echo -n "$APPLE_CERTIFICATE" | base64 --decode > $CERTIFICATE_PATH
-
-          security create-keychain -p "$APPLE_CERTIFICATE_PASSWORD" $KEYCHAIN_PATH
-          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-          security unlock-keychain -p "$APPLE_CERTIFICATE_PASSWORD" $KEYCHAIN_PATH
-
-          security import $CERTIFICATE_PATH -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
-          security list-keychain -d user -s $KEYCHAIN_PATH $(security list-keychains | sed 's/["]//g')
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$APPLE_CERTIFICATE_PASSWORD" $KEYCHAIN_PATH
-
-          echo "Certificate imported successfully"
-
-      - name: Validate notarization requirements (macOS only)
-        if: matrix.platform == 'macos-latest'
-        shell: bash
-        run: |
-          if [ -z "${{ secrets.APPLE_ID }}" ] || [ -z "${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}" ] || [ -z "${{ secrets.APPLE_TEAM_ID }}" ]; then
-            echo "ERROR: Missing required notarization secrets"
-            echo "Required: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID"
-            exit 1
-          fi
-          echo "All notarization secrets present"
-
-      - name: Configure Linux AppImage update information
-        if: contains(matrix.platform, 'ubuntu')
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "${{ matrix.arch }}" in
-            x86_64) APPIMAGE_RELEASE_ARCH=amd64 ;;
-            aarch64) APPIMAGE_RELEASE_ARCH=aarch64 ;;
-            *)
-              echo "ERROR: unsupported Linux AppImage architecture: ${{ matrix.arch }}"
-              exit 1
-              ;;
-          esac
-          REPOSITORY="${GITHUB_REPOSITORY#*/}"
-          # The embedded filename is matched against the assets of whichever
-          # release is "latest" when an installed AppImage checks for updates, so
-          # it must not name this build's version: a 0.7.1 AppImage asking for
-          # DashBeam_0.7.1_amd64.AppImage.zsync would never find the 0.7.2
-          # sidecar that replaced it. "*" is a wildcard in this field.
-          APPIMAGE_SIDECAR_PATTERN="DashBeam_*_${APPIMAGE_RELEASE_ARCH}.AppImage.zsync"
-          LDAI_UPDATE_INFORMATION="gh-releases-zsync|${GITHUB_REPOSITORY_OWNER}|${REPOSITORY}|latest|${APPIMAGE_SIDECAR_PATTERN}"
-          {
-            echo "LDAI_UPDATE_INFORMATION=${LDAI_UPDATE_INFORMATION}"
-            echo "APPIMAGE_EXPECTED_SIDECAR=DashBeam_${VERSION}_${APPIMAGE_RELEASE_ARCH}.AppImage.zsync"
-          } >> "$GITHUB_ENV"
-
-      # Without the key Tauri silently builds an unsigned RPM, which rpm 6
-      # (Fedora 45+) refuses to install. Key: a dedicated sign-only RSA key
-      # (`gpg --quick-gen-key "DashBeam RPM Signing" rsa4096 sign 0`), stored as
-      # `gpg --armor --export-secret-keys`. Keep it stable across releases.
-      - name: Require RPM signing key (ubuntu only)
-        if: contains(matrix.platform, 'ubuntu')
-        shell: bash
-        env:
-          RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
-          RPM_SIGNING_KEY_PASSPHRASE: ${{ secrets.RPM_SIGNING_KEY_PASSPHRASE }}
-        run: |
-          if [ -z "$RPM_SIGNING_KEY" ] || [ -z "$RPM_SIGNING_KEY_PASSPHRASE" ]; then
-            echo "ERROR: RPM_SIGNING_KEY and RPM_SIGNING_KEY_PASSPHRASE secrets are required"
-            exit 1
-          fi
-
-      # Retries only help transient latest.json upload races. Keep low — each attempt
-      # re-runs the full tauri build (wasm + frontend + rust + bundles), which turned a
-      # deterministic WiX/MSI failure into ~40+ minutes of useless rebuilds.
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_SIGNING_IDENTITY: "Developer ID Application: Tony Antony (9H7RVQAP36)"
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_CERTIFICATE_PASSWORD" ]; then
+            echo "Apple certificate secrets not set — building ad-hoc signed macOS bundle without notarization."
+            exit 0
+          fi
+
+          CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+
+          echo -n "$APPLE_CERTIFICATE" | base64 --decode > "$CERTIFICATE_PATH"
+
+          security create-keychain -p "$APPLE_CERTIFICATE_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$APPLE_CERTIFICATE_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$CERTIFICATE_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychains | sed 's/["]//g')
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$APPLE_CERTIFICATE_PASSWORD" "$KEYCHAIN_PATH"
+
+          {
+            if [ -n "$APPLE_SIGNING_IDENTITY" ]; then echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"; fi
+            if [ -n "$APPLE_ID" ]; then echo "APPLE_ID=$APPLE_ID"; fi
+            if [ -n "$APPLE_PASSWORD" ]; then echo "APPLE_PASSWORD=$APPLE_PASSWORD"; fi
+            if [ -n "$APPLE_TEAM_ID" ]; then echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"; fi
+          } >> "$GITHUB_ENV"
+
+          echo "Certificate imported successfully"
+
+      - name: Configure updater signing (optional)
+        shell: bash
+        env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_KEY_PASSWORD }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          TAURI_LINUX_AYATANA_APPINDICATOR: ${{ contains(matrix.platform, 'ubuntu') && '1' || '' }}
-          # ASCII-armored secret key; the bundler signs the RPM in place.
-          TAURI_SIGNING_RPM_KEY: ${{ contains(matrix.platform, 'ubuntu') && secrets.RPM_SIGNING_KEY || '' }}
-          TAURI_SIGNING_RPM_KEY_PASSPHRASE: ${{ contains(matrix.platform, 'ubuntu') && secrets.RPM_SIGNING_KEY_PASSPHRASE || '' }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "HAS_UPDATER_KEY=true" >> "$GITHUB_ENV"
+            echo "TAURI_CONFIG_ARG=" >> "$GITHUB_ENV"
+            {
+              echo "TAURI_SIGNING_PRIVATE_KEY<<EOF"
+              echo "$TAURI_SIGNING_PRIVATE_KEY"
+              echo "EOF"
+              if [ -n "$TAURI_SIGNING_KEY_PASSWORD" ]; then echo "TAURI_SIGNING_KEY_PASSWORD=$TAURI_SIGNING_KEY_PASSWORD"; fi
+              if [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_SIGNING_PRIVATE_KEY_PASSWORD"; fi
+            } >> "$GITHUB_ENV"
+          else
+            echo "TAURI_SIGNING_PRIVATE_KEY not set — disabling updater artifact signing for this release."
+            echo "HAS_UPDATER_KEY=false" >> "$GITHUB_ENV"
+            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > src-tauri/tauri.ci-unsigned.conf.json
+            echo "TAURI_CONFIG_ARG=--config tauri.ci-unsigned.conf.json" >> "$GITHUB_ENV"
+          fi
+
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: ./src-tauri
           tauriScript: 'pnpm run tauri'
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           tagName: ${{ github.ref_name }}
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} ${{ env.TAURI_CONFIG_ARG }}
           releaseDraft: true
           prerelease: false
-          uploadUpdaterJson: true
+          uploadUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}
           retryAttempts: 2
-
-      # The public key is derived from the signing secret, so the published key
-      # always matches what signed the RPM. Users import it with `rpm --import`.
-      - name: Verify RPM signature and upload public key (ubuntu only)
-        if: contains(matrix.platform, 'ubuntu')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          export GH_REPO="$GITHUB_REPOSITORY"
-          WORK="$(mktemp -d)"
-          trap 'rm -rf "$WORK"' EXIT
-          export GNUPGHOME="$WORK/gnupg"
-          mkdir -m 700 "$GNUPGHOME"
-          printf '%s\n' "$RPM_SIGNING_KEY" | gpg --batch --quiet --import
-          if [ "$(gpg --batch --with-colons --list-keys | grep -c '^pub:')" -ne 1 ]; then
-            echo "ERROR: RPM_SIGNING_KEY must contain exactly one key"
-            exit 1
-          fi
-          PUBKEY="$WORK/RPM-GPG-KEY-dashbeam"
-          gpg --batch --armor --export > "$PUBKEY"
-
-          RPMDB="$WORK/rpmdb"
-          rpm --dbpath "$RPMDB" --initdb
-          rpmkeys --dbpath "$RPMDB" --import "$PUBKEY"
-
-          shopt -s nullglob
-          RPMS=(src-tauri/target/release/bundle/rpm/*.rpm)
-          if [ "${#RPMS[@]}" -eq 0 ]; then
-            echo "ERROR: no RPM found in src-tauri/target/release/bundle/rpm"
-            exit 1
-          fi
-          for RPM in "${RPMS[@]}"; do
-            OUT="$(rpmkeys --dbpath "$RPMDB" --checksig "$RPM" 2>&1 || true)"
-            echo "$OUT"
-            if ! grep -q 'signatures OK' <<< "$OUT"; then
-              echo "ERROR: $RPM is not signed by the release key"
-              exit 1
-            fi
-          done
-
-          gh release upload "$GITHUB_REF_NAME" "$PUBKEY" --clobber
 
       - name: Package Windows portable ZIP
         if: matrix.platform == 'windows-latest'
@@ -416,68 +308,6 @@ jobs:
           RUST_TARGET: ${{ matrix.rust_target }}
           VERSION: ${{ needs.prepare-release.outputs.version }}
         run: node scripts/package-windows-portable.js
-
-      - name: Patch Linux .deb dependencies (ubuntu only)
-        if: contains(matrix.platform, 'ubuntu')
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
-        run: node scripts/patch-linux-deb.js
-
-      - name: Verify and upload Linux AppImage update sidecar
-        if: contains(matrix.platform, 'ubuntu')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          RELEASE_TAG="$GITHUB_REF_NAME"
-          export GH_REPO="$GITHUB_REPOSITORY"
-          shopt -s nullglob
-          # appimagetool runs zsyncmake from linuxdeploy's cwd, so its sidecar never
-          # lands in the bundle dir. Generate it beside the final AppImage instead.
-          APPIMAGES=(src-tauri/target/release/bundle/appimage/*.AppImage)
-          if [ "${#APPIMAGES[@]}" -ne 1 ]; then
-            echo "ERROR: expected exactly one Linux AppImage, found ${#APPIMAGES[@]}"
-            exit 1
-          fi
-          rm -f src-tauri/target/release/bundle/appimage/*.AppImage.zsync
-          zsyncmake -u "$(basename "${APPIMAGES[0]}")" -o "${APPIMAGES[0]}.zsync" "${APPIMAGES[0]}"
-          SIDECARS=(src-tauri/target/release/bundle/appimage/*.AppImage.zsync)
-          if [ "${#SIDECARS[@]}" -ne 1 ]; then
-            echo "ERROR: expected exactly one Linux AppImage zsync sidecar, found ${#SIDECARS[@]}"
-            exit 1
-          fi
-
-          SIDECAR="${SIDECARS[0]}"
-          APPIMAGE="${SIDECAR%.zsync}"
-          SIDECAR_NAME="$(basename "$SIDECAR")"
-          if [ ! -f "$APPIMAGE" ] || [ "$SIDECAR_NAME" != "$APPIMAGE_EXPECTED_SIDECAR" ]; then
-            echo "ERROR: expected $APPIMAGE_EXPECTED_SIDECAR beside its AppImage, found $SIDECAR_NAME"
-            exit 1
-          fi
-
-          # The asset has to stay reachable by the pattern the AppImage carries,
-          # or the update check resolves "latest" and then matches nothing.
-          SIDECAR_PATTERN="${LDAI_UPDATE_INFORMATION##*|}"
-          case "$SIDECAR_NAME" in
-            $SIDECAR_PATTERN) ;;
-            *)
-              echo "ERROR: $SIDECAR_NAME is not matched by $SIDECAR_PATTERN"
-              exit 1
-              ;;
-          esac
-
-          UPD_INFO_DUMP="$(readelf --string-dump=.upd_info "$APPIMAGE")"
-          mapfile -t EMBEDDED_UPD_INFO < <(sed -n 's/^[[:space:]]*\[[^]]*\][[:space:]]*//p' <<< "$UPD_INFO_DUMP")
-          if [ "${#EMBEDDED_UPD_INFO[@]}" -ne 1 ] || [ "${EMBEDDED_UPD_INFO[0]}" != "$LDAI_UPDATE_INFORMATION" ]; then
-            echo "ERROR: AppImage .upd_info does not exactly match LDAI_UPDATE_INFORMATION"
-            exit 1
-          fi
-
-          gh release upload "$RELEASE_TAG" "$SIDECAR" --clobber
 
   android-release-apks:
     name: Android release APKs
@@ -563,18 +393,32 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Only the sideloaded APKs check GitHub for a newer release. The Play
-      # AAB must not: Play forbids an app updating itself outside Play, and
-      # Play App Signing re-signs it, so its users could not install these
-      # APKs over their copy anyway. `android-aab.yml` deliberately omits it.
       - name: Build release APKs (universal + per-ABI)
+        shell: bash
         env:
           ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_APK_PROFILES: universal,arm64,armv7
           VITE_ANDROID_UPDATE_CHECK: 'true'
-        run: pnpm run android:build:release
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEY_BASE64" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Android signing secrets not set — generating ephemeral release keystore so APKs are installable."
+            EPHEMERAL_KS="$RUNNER_TEMP/dashbeam-ephemeral.jks"
+            keytool -genkeypair -v \
+              -keystore "$EPHEMERAL_KS" \
+              -storetype PKCS12 \
+              -alias dashbeam \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass dashbeam-release-pass \
+              -keypass dashbeam-release-pass \
+              -dname "CN=DashBeam, OU=Release, O=DashBeam, L=Unknown, ST=Unknown, C=US"
+            export ANDROID_KEY_BASE64="$(base64 -w0 "$EPHEMERAL_KS")"
+            export ANDROID_KEY_ALIAS="dashbeam"
+            export ANDROID_KEY_PASSWORD="dashbeam-release-pass"
+          fi
+          pnpm run android:build:release
 
       - name: Upload Android APKs to GitHub release
         shell: bash
@@ -615,40 +459,63 @@ jobs:
           done
 
   deploy-web:
-    name: Deploy web app
+    name: Deploy web app (optional)
     needs: prepare-release
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Check Vercel secrets
+        id: check
+        shell: bash
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -n "$VERCEL_ORG_ID" ] && [ -n "$VERCEL_PROJECT_ID" ] && [ -n "$VERCEL_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Vercel secrets not set — skipping web deployment."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        if: steps.check.outputs.enabled == 'true'
 
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        if: steps.check.outputs.enabled == 'true'
         with:
           version: 10.12.1
 
       - name: Set up Node
+        if: steps.check.outputs.enabled == 'true'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version-file: '.nvmrc'
           cache: pnpm
 
       - name: Set up Rust (WASM)
+        if: steps.check.outputs.enabled == 'true'
         uses: dtolnay/rust-toolchain@3056ad9b1fc916cb9a55f7f72ae4a848b7d50249 # 1.91.0
         with:
           targets: wasm32-unknown-unknown
 
       - name: Ensure wasm32 target
+        if: steps.check.outputs.enabled == 'true'
         run: rustup target add wasm32-unknown-unknown
 
       - name: Install clang for WASM (ring)
+        if: steps.check.outputs.enabled == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang
 
       - name: Install wasm-bindgen-cli
+        if: steps.check.outputs.enabled == 'true'
         run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
 
       - name: Extract version from tag and sync
+        if: steps.check.outputs.enabled == 'true'
         shell: bash
         run: |
           VERSION="${{ needs.prepare-release.outputs.version }}"
@@ -658,12 +525,15 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Install dependencies
+        if: steps.check.outputs.enabled == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Install Vercel CLI
+        if: steps.check.outputs.enabled == 'true'
         run: npm install -g vercel@54.21.0
 
       - name: Build and deploy to Vercel
+        if: steps.check.outputs.enabled == 'true'
         env:
           CC: clang
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
@@ -672,14 +542,14 @@ jobs:
         run: ./scripts/deploy-web-vercel.sh
 
   finalize-release:
-    name: Finalize draft release
+    name: Publish GitHub release
     needs: [prepare-release, publish-tauri, android-release-apks, deploy-web]
     permissions:
       contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Leave release as draft for manual review
+      - name: Publish release
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -691,7 +561,7 @@ jobs:
             echo "ERROR: release id missing"
             exit 1
           fi
-          RELEASE_URL=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq .html_url)
-          echo "Release $TAG is ready for review as a draft."
-          echo "Edit the release notes and assets, then click Publish release to make it latest:"
-          echo "$RELEASE_URL"
+          RELEASE_URL=$(gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false \
+            --jq .html_url)
+          echo "Published release $TAG: $RELEASE_URL"

@@ -82,6 +82,62 @@ test('rejected action is visible, then the unmodified invite returns', () => {
 	assert.equal(selectCapsule(s, false, false, now + 100), 'invite')
 })
 
+const kvmControlling: NonNullable<Snapshot['kvm']> = {
+	role: 'controlling',
+	peerName: 'Studio Win Desktop',
+	latencyMs: 1.8,
+	transport: 'direct',
+}
+const kvmControlled: NonNullable<Snapshot['kvm']> = {
+	...kvmControlling,
+	role: 'controlled',
+	peerName: 'MacBook Pro 14"',
+}
+
+test('an active KVM session keeps its capsule in both foreground and background', () => {
+	for (const kvm of [kvmControlling, kvmControlled]) {
+		const s = { ...emptySnapshot, kvm }
+		assert.equal(selectCapsule(s, false, false, now), 'kvm')
+		assert.equal(selectCapsule(s, true, false, now), 'kvm')
+		assert.equal(selectCapsule(s, true, true, now + 60000), 'kvm')
+	}
+	assert.equal(selectCapsule(emptySnapshot, false, false, now), null)
+})
+
+test('KVM capsule yields to errors, invites, and an active transfer but outlasts finished ones', () => {
+	const s = { ...emptySnapshot, kvm: kvmControlling }
+	const withError = {
+		...s,
+		feedback: { text: 'Busy', until: now + 100, actionError: true },
+	}
+	assert.equal(selectCapsule(withError, false, false, now), 'feedback')
+	assert.equal(selectCapsule(withError, false, false, now + 100), 'kvm')
+	assert.equal(
+		selectCapsule(
+			{ ...s, invite: { id: 'i', sender: 'Peer', count: 1, size: 2 } },
+			false,
+			false,
+			now
+		),
+		'invite'
+	)
+	const withTransfer = { ...s, transfer }
+	assert.equal(selectCapsule(withTransfer, false, false, now), 'transfer')
+	assert.equal(
+		selectCapsule(withTransfer, false, false, now + TRANSFER_INTRO_MS),
+		'kvm'
+	)
+	assert.equal(
+		selectCapsule(withTransfer, false, true, now + 60000),
+		'transfer'
+	)
+	const done = { ...s, transfer: { ...transfer, done: true } }
+	assert.equal(
+		selectCapsule(done, false, false, now + COMPLETION_CAPSULE_MS),
+		'kvm'
+	)
+})
+
 test('rapid style/privacy changes merge against acknowledged native state, including after an IPC failure', async () => {
 	let native: FloatConfig = { enabled: true, mode: 'orb', privacy: false }
 	const writes: FloatConfig[] = []

@@ -477,6 +477,10 @@ pub struct ReceiveChatSync {
     pub thumbnail_data_url: Option<String>,
     #[serde(default)]
     pub mark_read: bool,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub group_name: Option<String>,
 }
 
 /// Receive a file using a ticket
@@ -644,6 +648,7 @@ pub async fn receive_file(
         sync_received_chat_attachment(
             &app_handle,
             &chat_store,
+            node_arc.as_deref(),
             &chat_sender_name,
             sync,
             engine::ChatDeliveryStatus::Sending,
@@ -722,6 +727,7 @@ pub async fn receive_file(
                             sync_received_chat_attachment(
                                 &app_handle,
                                 &chat_store,
+                                node_arc.as_deref(),
                                 &chat_sender_name,
                                 sync,
                                 engine::ChatDeliveryStatus::Failed,
@@ -793,6 +799,7 @@ pub async fn receive_file(
                 sync_received_chat_attachment(
                     &app_handle,
                     &chat_store,
+                    node_arc.as_deref(),
                     &chat_sender_name,
                     sync,
                     engine::ChatDeliveryStatus::Delivered,
@@ -810,6 +817,7 @@ pub async fn receive_file(
                 sync_received_chat_attachment(
                     &app_handle,
                     &chat_store,
+                    node_arc.as_deref(),
                     &chat_sender_name,
                     sync,
                     engine::ChatDeliveryStatus::Failed,
@@ -829,6 +837,7 @@ pub async fn receive_file(
                 sync_received_chat_attachment(
                     &app_handle,
                     &chat_store,
+                    node_arc.as_deref(),
                     &chat_sender_name,
                     sync,
                     engine::ChatDeliveryStatus::Failed,
@@ -3152,7 +3161,7 @@ pub async fn clear_transfer_temp_data(
     Ok(())
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 pub async fn mail_watcher_list_accounts(
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,
@@ -3160,40 +3169,54 @@ pub async fn mail_watcher_list_accounts(
     Ok(watcher.list_accounts())
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 pub async fn mail_watcher_upsert_account(
     input: crate::mail_watcher::config::MailAccountInput,
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,
+    #[allow(unused_variables)] state: State<'_, AppStateMutex>,
     app_handle: tauri::AppHandle,
 ) -> Result<crate::mail_watcher::config::MailAccountView, String> {
-    watcher.upsert_account(input, app_handle).await
+    let view = watcher.upsert_account(input, app_handle.clone()).await?;
+    #[cfg(target_os = "android")]
+    crate::presence_service::refresh(&app_handle, state.inner()).await;
+    Ok(view)
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 pub async fn mail_watcher_delete_account(
     account_id: String,
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,
+    #[allow(unused_variables)] state: State<'_, AppStateMutex>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    watcher.delete_account(&account_id, app_handle).await
+    watcher
+        .delete_account(&account_id, app_handle.clone())
+        .await?;
+    #[cfg(target_os = "android")]
+    crate::presence_service::refresh(&app_handle, state.inner()).await;
+    Ok(())
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 pub async fn mail_watcher_set_enabled(
     account_id: String,
     enabled: bool,
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,
+    #[allow(unused_variables)] state: State<'_, AppStateMutex>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
     watcher
-        .set_account_enabled(&account_id, enabled, app_handle)
-        .await
+        .set_account_enabled(&account_id, enabled, app_handle.clone())
+        .await?;
+    #[cfg(target_os = "android")]
+    crate::presence_service::refresh(&app_handle, state.inner()).await;
+    Ok(())
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 pub async fn mail_watcher_test_account(
     input: crate::mail_watcher::config::MailAccountInput,
@@ -3202,7 +3225,7 @@ pub async fn mail_watcher_test_account(
     watcher.test_account(input).await
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 pub async fn mail_watcher_get_rules(
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,
@@ -3210,7 +3233,7 @@ pub async fn mail_watcher_get_rules(
     Ok(watcher.get_rules())
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 pub async fn mail_watcher_save_rules(
     rules: crate::mail_watcher::config::OtpFilterRules,
@@ -3219,7 +3242,7 @@ pub async fn mail_watcher_save_rules(
     watcher.save_rules(rules)
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 pub async fn mail_watcher_test_sandbox(
     sender: String,
@@ -3230,7 +3253,7 @@ pub async fn mail_watcher_test_sandbox(
     watcher.test_rules_sandbox(&sender, &body, rules)
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 pub async fn mail_watcher_list_statuses(
     watcher: State<'_, Arc<crate::mail_watcher::MailWatcherManager>>,
@@ -3318,6 +3341,155 @@ pub async fn chat_clear_conversation(
 }
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_list_groups(
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<Vec<engine::ChatGroupSummary>, String> {
+    chat_store.list_group_summaries().map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_create_group(
+    name: String,
+    member_endpoint_ids: Vec<String>,
+    state: State<'_, AppStateMutex>,
+) -> Result<engine::ChatGroupRecord, String> {
+    let node = {
+        let guard = state.lock().await;
+        require_node_arc(&guard)?
+    };
+    node.create_chat_group(&name, member_endpoint_ids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_rename_group(
+    group_id: String,
+    name: String,
+    state: State<'_, AppStateMutex>,
+) -> Result<engine::ChatGroupRecord, String> {
+    let node = {
+        let guard = state.lock().await;
+        require_node_arc(&guard)?
+    };
+    node.rename_chat_group(&group_id, &name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_add_group_members(
+    group_id: String,
+    member_endpoint_ids: Vec<String>,
+    state: State<'_, AppStateMutex>,
+) -> Result<engine::ChatGroupRecord, String> {
+    let node = {
+        let guard = state.lock().await;
+        require_node_arc(&guard)?
+    };
+    node.add_chat_group_members(&group_id, member_endpoint_ids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_leave_group(
+    group_id: String,
+    state: State<'_, AppStateMutex>,
+) -> Result<engine::ChatGroupRecord, String> {
+    let node = {
+        let guard = state.lock().await;
+        require_node_arc(&guard)?
+    };
+    node.leave_chat_group(&group_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_delete_group(
+    group_id: String,
+    state: State<'_, AppStateMutex>,
+) -> Result<bool, String> {
+    let node = {
+        let guard = state.lock().await;
+        require_node_arc(&guard)?
+    };
+    node.delete_chat_group(&group_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_list_group_messages(
+    group_id: String,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<Vec<engine::ChatGroupMessageRecord>, String> {
+    chat_store
+        .list_group_messages(&group_id)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_send_group_message(
+    group_id: String,
+    text: String,
+    retry_message_id: Option<String>,
+    state: State<'_, AppStateMutex>,
+) -> Result<engine::ChatGroupMessageRecord, String> {
+    let node = {
+        let guard = state.lock().await;
+        require_node_arc(&guard)?
+    };
+    node.send_group_text_message(&group_id, &text, retry_message_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_mark_group_read(
+    group_id: String,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<usize, String> {
+    chat_store
+        .mark_group_read(&group_id)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_delete_group_message(
+    group_id: String,
+    message_id: String,
+    direction: Option<engine::ChatDirection>,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<bool, String> {
+    chat_store
+        .delete_group_message(&group_id, &message_id, direction)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_clear_group_conversation(
+    group_id: String,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<usize, String> {
+    chat_store
+        .clear_group_conversation(&group_id)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 fn clipboard_image_extension(mime_type: Option<&str>) -> &'static str {
     match mime_type.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("image/jpeg" | "image/jpg") => "jpg",
@@ -3395,6 +3567,7 @@ fn attachment_summary_text(kind: engine::ChatMessageKind, name: &str, item_count
 fn sync_received_chat_attachment(
     app_handle: &tauri::AppHandle,
     chat_store: &engine::ChatStore,
+    node: Option<&engine::NodeService>,
     sender_name: &str,
     sync: &ReceiveChatSync,
     status: engine::ChatDeliveryStatus,
@@ -3420,23 +3593,108 @@ fn sync_received_chat_attachment(
     let item_count = sync.item_count.max(1);
     let sanitized_thumb =
         thumbnail_data_url.filter(|url| engine::ChatInviteAttachment::is_safe_thumbnail_url(url));
+    let summary_text = attachment_summary_text(kind, &name, item_count);
+    let attachment = engine::ChatAttachment {
+        name,
+        item_count,
+        total_bytes,
+        paths,
+        thumbnail_data_url: sanitized_thumb,
+    };
+    let peer_id = sync.peer_endpoint_id.trim().to_lowercase();
+
+    if let Some(group_id) = sync
+        .group_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let self_info = node.map(|n| n.device_info());
+        let self_member = engine::ChatGroupMember {
+            endpoint_id: self_info
+                .as_ref()
+                .map(|i| i.endpoint_id.to_lowercase())
+                .unwrap_or_default(),
+            display_name: self_info
+                .as_ref()
+                .map(|i| i.display_name.clone())
+                .unwrap_or_else(|| "Me".to_string()),
+            device_type: self_info
+                .as_ref()
+                .map(|i| i.device_type.clone())
+                .unwrap_or_default(),
+        };
+        let remote_device_type = node
+            .and_then(|n| n.list_paired().ok())
+            .and_then(|list| {
+                list.into_iter()
+                    .find(|d| d.endpoint_id.eq_ignore_ascii_case(&peer_id))
+                    .map(|d| d.device_type)
+            })
+            .unwrap_or_default();
+        let remote_member = engine::ChatGroupMember {
+            endpoint_id: peer_id.clone(),
+            display_name: if sender_name.trim().is_empty() {
+                peer_id.chars().take(8).collect()
+            } else {
+                sender_name.trim().to_string()
+            },
+            device_type: remote_device_type,
+        };
+        let existed = chat_store.get_group(group_id).ok().flatten().is_some();
+        if let Ok(Some(group)) = chat_store.ensure_placeholder_group(
+            group_id,
+            sync.group_name.as_deref(),
+            self_member,
+            remote_member,
+        ) {
+            if !existed {
+                let payload = serde_json::json!({
+                    "group": group,
+                    "action": "upsert",
+                    "actor_name": sender_name,
+                });
+                let _ = app_handle.emit("chat-group-updated", payload.to_string());
+            }
+            let record = engine::ChatGroupMessageRecord {
+                id: sync.message_id.clone(),
+                group_id: group.id.clone(),
+                sender_endpoint_id: peer_id,
+                sender_name: sender_name.trim().to_string(),
+                direction: engine::ChatDirection::Receive,
+                text: summary_text,
+                created_at: engine::unix_now_ms(),
+                status,
+                error,
+                unread: !sync.mark_read,
+                kind,
+                attachment: Some(attachment),
+                deliveries: Vec::new(),
+            };
+            if let Ok((saved, inserted)) = chat_store.upsert_group_message(record) {
+                let payload = serde_json::json!({
+                    "message": saved,
+                    "group_name": group.name,
+                    "sender_name": sender_name,
+                    "is_update": is_update && !inserted,
+                });
+                let _ = app_handle.emit("chat-group-message-received", payload.to_string());
+            }
+            return;
+        }
+    }
+
     let record = engine::ChatMessageRecord {
         id: sync.message_id.clone(),
-        peer_endpoint_id: sync.peer_endpoint_id.trim().to_lowercase(),
+        peer_endpoint_id: peer_id,
         direction: engine::ChatDirection::Receive,
-        text: attachment_summary_text(kind, &name, item_count),
+        text: summary_text,
         created_at: engine::unix_now_ms(),
         status,
         error,
         unread: !sync.mark_read,
         kind,
-        attachment: Some(engine::ChatAttachment {
-            name,
-            item_count,
-            total_bytes,
-            paths,
-            thumbnail_data_url: sanitized_thumb,
-        }),
+        attachment: Some(attachment),
     };
     if let Ok((saved, inserted)) = chat_store.upsert_message(record) {
         let payload = serde_json::json!({
@@ -3449,12 +3707,9 @@ fn sync_received_chat_attachment(
 }
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
-fn build_chat_attachment_record(
-    peer_endpoint_id: &str,
+fn build_chat_attachment_parts(
     paths: Vec<String>,
-    status: engine::ChatDeliveryStatus,
-    error: Option<String>,
-) -> Result<engine::ChatMessageRecord, String> {
+) -> Result<(engine::ChatMessageKind, String, engine::ChatAttachment), String> {
     if paths.is_empty() {
         return Err("No attachment paths provided".to_string());
     }
@@ -3484,6 +3739,28 @@ fn build_chat_attachment_record(
     };
     let text = attachment_summary_text(kind, &name, item_count);
 
+    Ok((
+        kind,
+        text,
+        engine::ChatAttachment {
+            name,
+            item_count,
+            total_bytes,
+            paths,
+            thumbnail_data_url,
+        },
+    ))
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn build_chat_attachment_record(
+    peer_endpoint_id: &str,
+    paths: Vec<String>,
+    status: engine::ChatDeliveryStatus,
+    error: Option<String>,
+) -> Result<engine::ChatMessageRecord, String> {
+    let (kind, text, attachment) = build_chat_attachment_parts(paths)?;
+
     Ok(engine::ChatMessageRecord {
         id: uuid::Uuid::new_v4().simple().to_string(),
         peer_endpoint_id: peer_endpoint_id.trim().to_lowercase(),
@@ -3494,13 +3771,34 @@ fn build_chat_attachment_record(
         error,
         unread: false,
         kind,
-        attachment: Some(engine::ChatAttachment {
-            name,
-            item_count,
-            total_bytes,
-            paths,
-            thumbnail_data_url,
-        }),
+        attachment: Some(attachment),
+    })
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn build_chat_group_attachment_record(
+    group_id: &str,
+    self_endpoint_id: &str,
+    self_display_name: &str,
+    paths: Vec<String>,
+    deliveries: Vec<engine::GroupMemberDelivery>,
+) -> Result<engine::ChatGroupMessageRecord, String> {
+    let (kind, text, attachment) = build_chat_attachment_parts(paths)?;
+    let (status, error) = engine::chat::aggregate_group_status(&deliveries);
+    Ok(engine::ChatGroupMessageRecord {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        group_id: group_id.trim().to_string(),
+        sender_endpoint_id: self_endpoint_id.trim().to_lowercase(),
+        sender_name: self_display_name.trim().to_string(),
+        direction: engine::ChatDirection::Send,
+        text,
+        created_at: engine::unix_now_ms(),
+        status,
+        error,
+        unread: false,
+        kind,
+        attachment: Some(attachment),
+        deliveries,
     })
 }
 
@@ -3522,6 +3820,131 @@ pub async fn chat_record_attachment_message(
     chat_store
         .append_message(record)
         .map(|(saved, _)| saved)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_record_group_attachment_message(
+    group_id: String,
+    paths: Vec<String>,
+    deliveries: Option<Vec<engine::GroupMemberDelivery>>,
+    state: State<'_, AppStateMutex>,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<engine::ChatGroupMessageRecord, String> {
+    let group = chat_store
+        .get_group(&group_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Group not found".to_string())?;
+    if group.left {
+        return Err("You have left this group".to_string());
+    }
+
+    let node = app_state_node(&state).await;
+    let self_info = node.as_ref().map(|n| n.device_info());
+    let self_id = self_info
+        .as_ref()
+        .map(|i| i.endpoint_id.to_lowercase())
+        .unwrap_or_default();
+    let self_name = self_info
+        .as_ref()
+        .map(|i| i.display_name.clone())
+        .unwrap_or_else(|| "Me".to_string());
+
+    let resolved_deliveries = if let Some(list) = deliveries {
+        list
+    } else {
+        let paired_map: std::collections::HashMap<String, engine::PairedDeviceInfo> = node
+            .as_ref()
+            .and_then(|n| n.list_paired().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| d.pairing_status.is_active())
+            .map(|d| (d.endpoint_id.to_lowercase(), d))
+            .collect();
+        group
+            .members
+            .iter()
+            .filter(|m| m.endpoint_id.to_lowercase() != self_id)
+            .map(|m| {
+                let mid = m.endpoint_id.to_lowercase();
+                match paired_map.get(&mid) {
+                    Some(peer) if peer.online => engine::GroupMemberDelivery {
+                        endpoint_id: mid,
+                        status: engine::GroupMemberDeliveryStatus::Sending,
+                        error: None,
+                    },
+                    Some(_) => engine::GroupMemberDelivery {
+                        endpoint_id: mid,
+                        status: engine::GroupMemberDeliveryStatus::Failed,
+                        error: Some("Device is offline".to_string()),
+                    },
+                    None => engine::GroupMemberDelivery {
+                        endpoint_id: mid,
+                        status: engine::GroupMemberDeliveryStatus::Unpaired,
+                        error: Some("Peer is not paired with this device".to_string()),
+                    },
+                }
+            })
+            .collect()
+    };
+
+    let record = build_chat_group_attachment_record(
+        &group.id,
+        &self_id,
+        &self_name,
+        paths,
+        resolved_deliveries,
+    )?;
+    chat_store
+        .append_group_message(record)
+        .map(|(saved, _)| saved)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_update_group_message_status(
+    group_id: String,
+    message_id: String,
+    status: engine::ChatDeliveryStatus,
+    error: Option<String>,
+    direction: Option<engine::ChatDirection>,
+    expected_status: Option<engine::ChatDeliveryStatus>,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<Option<engine::ChatGroupMessageRecord>, String> {
+    chat_store
+        .update_group_message_status_if(
+            &group_id,
+            &message_id,
+            direction.unwrap_or(engine::ChatDirection::Send),
+            status,
+            error,
+            expected_status,
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_update_group_member_status(
+    group_id: String,
+    message_id: String,
+    member_endpoint_id: String,
+    status: engine::GroupMemberDeliveryStatus,
+    error: Option<String>,
+    expected_status: Option<engine::GroupMemberDeliveryStatus>,
+    chat_store: State<'_, Arc<engine::ChatStore>>,
+) -> Result<Option<engine::ChatGroupMessageRecord>, String> {
+    chat_store
+        .update_group_member_status(
+            &group_id,
+            &message_id,
+            &member_endpoint_id,
+            status,
+            error,
+            expected_status,
+        )
         .map_err(|e| e.to_string())
 }
 
@@ -3825,6 +4248,88 @@ mod chat_store_tests {
                 None
             );
         });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_and_updates_group_attachment_lifecycle() {
+        let dir = unique_temp_dir("group-attachments");
+        let store = ChatStore::new(&dir);
+        let note = dir.join("release.zip");
+        std::fs::write(&note, b"zip-bytes").unwrap();
+
+        let self_id = "aa".repeat(32);
+        let bob = "bb".repeat(32);
+        let carol = "cc".repeat(32);
+        let group = store
+            .create_group(
+                "Release Team",
+                engine::ChatGroupMember {
+                    endpoint_id: self_id.clone(),
+                    display_name: "Alice".to_string(),
+                    device_type: "laptop".to_string(),
+                },
+                vec![
+                    engine::ChatGroupMember {
+                        endpoint_id: bob.clone(),
+                        display_name: "Bob".to_string(),
+                        device_type: "desktop".to_string(),
+                    },
+                    engine::ChatGroupMember {
+                        endpoint_id: carol.clone(),
+                        display_name: "Carol".to_string(),
+                        device_type: "mobile".to_string(),
+                    },
+                ],
+            )
+            .unwrap();
+
+        let record = super::build_chat_group_attachment_record(
+            &group.id,
+            &self_id,
+            "Alice",
+            vec![note.to_string_lossy().into_owned()],
+            vec![
+                engine::GroupMemberDelivery {
+                    endpoint_id: bob.clone(),
+                    status: engine::GroupMemberDeliveryStatus::Sending,
+                    error: None,
+                },
+                engine::GroupMemberDelivery {
+                    endpoint_id: carol.clone(),
+                    status: engine::GroupMemberDeliveryStatus::Unpaired,
+                    error: Some("Peer is not paired".to_string()),
+                },
+            ],
+        )
+        .unwrap();
+
+        let (saved, inserted) = store.append_group_message(record).unwrap();
+        assert!(inserted);
+        assert_eq!(saved.kind, ChatMessageKind::File);
+        assert_eq!(saved.status, ChatDeliveryStatus::Sending);
+
+        let after_fail = store
+            .update_group_message_status_if(
+                &group.id,
+                &saved.id,
+                ChatDirection::Send,
+                ChatDeliveryStatus::Failed,
+                Some("Share aborted".to_string()),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_fail.status, ChatDeliveryStatus::Failed);
+        assert_eq!(
+            after_fail.deliveries[0].status,
+            engine::GroupMemberDeliveryStatus::Failed
+        );
+        assert_eq!(
+            after_fail.deliveries[1].status,
+            engine::GroupMemberDeliveryStatus::Unpaired
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

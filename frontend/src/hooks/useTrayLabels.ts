@@ -29,6 +29,9 @@ export function useTrayLabels(): void {
 				hide_floating_ball: t(
 					'settings.general.systembar.trayHideFloatingBall'
 				),
+				// Raw templates on purpose: Rust substitutes the literal {{name}}.
+				kvm_controlling: t('settings.general.systembar.trayKvmControlling'),
+				kvm_controlled: t('settings.general.systembar.trayKvmControlled'),
 			},
 		}).catch(() => {
 			// Tray may have failed to build; English defaults stay.

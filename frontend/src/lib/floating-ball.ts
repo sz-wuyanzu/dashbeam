@@ -5,7 +5,13 @@ export interface Snapshot {
 	invite: { id: string; sender: string; count: number; size: number } | null
 	otp: { id: string; code: string; service: string; expiresAt: number } | null
 	otpActive: boolean
-	chat: { peer: string; sender: string; preview: string; count: number } | null
+	chat: {
+		peer: string
+		groupId?: string
+		sender: string
+		preview: string
+		count: number
+	} | null
 	transfer: {
 		direction: 'send' | 'receive'
 		name: string
@@ -17,6 +23,13 @@ export interface Snapshot {
 		done: boolean
 	} | null
 	feedback: { text: string; until: number; actionError?: boolean } | null
+	/** Active Cross-Screen KVM session (peer display name only, no ids). */
+	kvm: {
+		role: 'controlling' | 'controlled'
+		peerName: string
+		latencyMs: number | null
+		transport: 'direct' | 'relay'
+	} | null
 }
 
 export const emptySnapshot: Snapshot = {
@@ -27,17 +40,19 @@ export const emptySnapshot: Snapshot = {
 	chat: null,
 	transfer: null,
 	feedback: null,
+	kvm: null,
 }
 
 export type FloatRoute = '/' | '/chat' | '/otp' | '/transfer' | '/settings'
 export type FloatingAction =
-	| { type: 'navigate'; route: FloatRoute; peer?: string }
+	| { type: 'navigate'; route: FloatRoute; peer?: string; groupId?: string }
 	| { type: 'invite'; id: string; accept: boolean }
 	| { type: 'copy-otp'; id: string }
 	| { type: 'files'; paths: string[]; peer?: string }
 	| { type: 'clipboard'; peer?: string }
 	| { type: 'cancel'; direction: 'send' | 'receive' }
 	| { type: 'open-location' }
+	| { type: 'kvm-release' }
 
 export const TRANSFER_INTRO_MS = 2000
 export const COMPLETION_CAPSULE_MS = 6000
@@ -57,11 +72,14 @@ export function selectCapsule(
 	}
 	if (s.feedback && s.feedback.until > now) return 'feedback'
 	const transfer = s.transfer
-	if (!transfer) return null
-	const duration = transfer.done ? COMPLETION_CAPSULE_MS : TRANSFER_INTRO_MS
-	if (hover || (!mainFocused && now < transfer.startedAt + duration)) {
-		return transfer.done ? 'done' : 'transfer'
+	if (transfer) {
+		const duration = transfer.done ? COMPLETION_CAPSULE_MS : TRANSFER_INTRO_MS
+		if (hover || (!mainFocused && now < transfer.startedAt + duration)) {
+			return transfer.done ? 'done' : 'transfer'
+		}
 	}
+	// An active KVM session stays visible (with its one-click release) until it ends.
+	if (s.kvm) return 'kvm'
 	return null
 }
 

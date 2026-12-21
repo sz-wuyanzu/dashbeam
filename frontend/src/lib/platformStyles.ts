@@ -24,14 +24,19 @@ export function getPlatformAlpha(): number {
 
 export const FLOATING_BALL_PATH = '/float'
 export const FLOATING_PANEL_PATH = '/float-panel'
+export const KVM_EDGE_GLOW_PATH = '/kvm-edge-glow'
 
-/** True for the desktop floating ball / panel windows (routed outside RootLayout). */
+/** True for desktop overlay / floating windows routed outside RootLayout. */
 export function isFloatingWindowPathname(pathname: string): boolean {
 	const base = (import.meta.env.BASE_URL || '/').replace(/\/$/, '')
 	const relative =
 		base && pathname.startsWith(base) ? pathname.slice(base.length) : pathname
 	const normalized = relative.replace(/\/+$/, '') || '/'
-	return normalized === FLOATING_BALL_PATH || normalized === FLOATING_PANEL_PATH
+	return (
+		normalized === FLOATING_BALL_PATH ||
+		normalized === FLOATING_PANEL_PATH ||
+		normalized === KVM_EDGE_GLOW_PATH
+	)
 }
 
 export function initializePlatformStyles(): void {

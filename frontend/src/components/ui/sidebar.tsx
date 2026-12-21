@@ -255,7 +255,7 @@ function Sidebar({
 				{...props}
 			>
 				<div
-					className="flex h-full w-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm/5"
+					className="flex h-full w-full flex-col apple-vibrancy group-data-[variant=floating]:rounded-[16px] group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border/80 group-data-[variant=floating]:shadow-[0_2px_10px_rgba(0,0,0,0.05)]"
 					data-sidebar="sidebar"
 					data-slot="sidebar-inner"
 				>

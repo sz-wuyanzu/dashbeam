@@ -146,7 +146,7 @@ export function FloatPanelPage() {
 			setIssue(t('floatingBall.feedback.failed', { error: String(error) }))
 		}
 	}
-	const { devices, transfer, otp } = snapshot
+	const { devices, transfer, otp, kvm } = snapshot
 	return (
 		<main
 			className="fb-panel"
@@ -238,6 +238,50 @@ export function FloatPanelPage() {
 			) : (
 				<>
 					<div className="fb-scroll fb-workbench">
+						{kvm && (
+							<>
+								<h2>{t('floatingBall.panel.kvmSection')}</h2>
+								<div className="fb-device fb-kvm-card" data-role={kvm.role}>
+									<div className="fb-copy">
+										<strong>
+											{t(
+												kvm.role === 'controlling'
+													? 'floatingBall.capsule.kvmControlling'
+													: 'floatingBall.capsule.kvmControlled',
+												{ device: kvm.peerName }
+											)}
+										</strong>
+										<small>
+											{[
+												t(
+													kvm.transport === 'relay'
+														? 'floatingBall.capsule.kvmRelay'
+														: 'floatingBall.capsule.kvmDirect'
+												),
+												kvm.latencyMs != null
+													? t('floatingBall.capsule.kvmMeta', {
+															ms: Math.round(kvm.latencyMs * 10) / 10,
+														})
+													: null,
+											]
+												.filter(Boolean)
+												.join(' · ')}
+										</small>
+									</div>
+									<button
+										type="button"
+										className="fb-chip fb-danger"
+										onClick={() => act({ type: 'kvm-release' })}
+									>
+										{t(
+											kvm.role === 'controlling'
+												? 'floatingBall.capsule.kvmRelease'
+												: 'floatingBall.capsule.kvmDisconnect'
+										)}
+									</button>
+								</div>
+							</>
+						)}
 						<h2>{t('floatingBall.panel.devices')}</h2>
 						{devices.map((device) => (
 							<div className="fb-device" key={device.id}>

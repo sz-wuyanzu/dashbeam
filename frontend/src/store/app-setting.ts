@@ -11,6 +11,10 @@ import {
 	defaultAppSettings,
 	localSettingLazyStoreStorage,
 } from '../lib/setting-store'
+import {
+	DEFAULT_WORKBENCH_NAV_ORDER,
+	normalizeWorkbenchNavOrder,
+} from '../lib/workbench-nav'
 
 export type AppSettingsState = {
 	minimizeToTray: boolean
@@ -77,6 +81,8 @@ export type AppSettingsState = {
 	 * OTP codes in the capsule until hover.
 	 */
 	floatingBallPrivacy: boolean
+	/** Custom order of reorderable top-level entries in the desktop left rail. */
+	workbenchNavOrder: string[]
 }
 
 export type FloatingBallMode = 'orb' | 'strip'
@@ -110,6 +116,8 @@ export type AppSettingsActions = {
 	setFloatingBallEnabled: (value: boolean) => void
 	setFloatingBallMode: (value: FloatingBallMode) => void
 	setFloatingBallPrivacy: (value: boolean) => void
+	setWorkbenchNavOrder: (order: string[]) => void
+	resetWorkbenchNavOrder: () => void
 }
 
 export type AppSettings = AppSettingsState & AppSettingsActions
@@ -215,6 +223,10 @@ export const useAppSettingStore = create<AppSettings>()(
 				set({ floatingBallMode: value }),
 			setFloatingBallPrivacy: (value: boolean) =>
 				set({ floatingBallPrivacy: value }),
+			setWorkbenchNavOrder: (order: string[]) =>
+				set({ workbenchNavOrder: normalizeWorkbenchNavOrder(order) }),
+			resetWorkbenchNavOrder: () =>
+				set({ workbenchNavOrder: [...DEFAULT_WORKBENCH_NAV_ORDER] }),
 		}),
 		{
 			name: AppSettingsKey,
@@ -223,10 +235,16 @@ export const useAppSettingStore = create<AppSettings>()(
 			storage: createJSONStorage(() => localSettingLazyStoreStorage),
 			// Only the main webview reads or migrates application preferences.
 			skipHydration: shouldSkipAppSettingHydration,
-			merge: (persistedState, currentState) => ({
-				...currentState,
-				...(persistedState as Partial<AppSettings>),
-			}),
+			merge: (persistedState, currentState) => {
+				const persisted = (persistedState ?? {}) as Partial<AppSettings>
+				return {
+					...currentState,
+					...persisted,
+					workbenchNavOrder: normalizeWorkbenchNavOrder(
+						persisted.workbenchNavOrder
+					),
+				}
+			},
 			// The Rust close handler seeds itself from `settings.json` during
 			// `setup()`, before the webview rehydrates — push the hydrated value
 			// across so a migration applies to this session, not just the next.

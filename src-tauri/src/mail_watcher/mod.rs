@@ -1,4 +1,4 @@
-//! Desktop multi-mailbox OTP watcher coordinator.
+//! Desktop and Android multi-mailbox OTP watcher coordinator.
 
 pub mod config;
 pub mod extractor;
@@ -84,6 +84,10 @@ impl MailWatcherManager {
             .into_iter()
             .map(|acc| self.build_account_view(acc))
             .collect()
+    }
+
+    pub fn has_enabled_accounts(&self) -> bool {
+        self.store.load().accounts.iter().any(|acc| acc.enabled)
     }
 
     pub fn get_rules(&self) -> OtpFilterRules {

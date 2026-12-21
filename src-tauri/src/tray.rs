@@ -43,6 +43,14 @@ fn default_hide_floating_ball() -> String {
     "Hide Floating Ball".to_string()
 }
 
+fn default_kvm_controlling() -> String {
+    "KVM: Controlling {{name}} — Click to release".to_string()
+}
+
+fn default_kvm_controlled() -> String {
+    "KVM: Controlled by {{name}} — Click to release".to_string()
+}
+
 /// Tray strings, pushed from the frontend so the menu follows the app language.
 /// English defaults cover startup, before the first `set_tray_labels` call.
 #[derive(Clone, serde::Deserialize)]
@@ -58,6 +66,10 @@ pub struct TrayLabels {
     pub show_floating_ball: String,
     #[serde(default = "default_hide_floating_ball")]
     pub hide_floating_ball: String,
+    #[serde(default = "default_kvm_controlling")]
+    pub kvm_controlling: String,
+    #[serde(default = "default_kvm_controlled")]
+    pub kvm_controlled: String,
 }
 
 impl Default for TrayLabels {
@@ -70,6 +82,8 @@ impl Default for TrayLabels {
             device_online: "{{name}} - Online".to_string(),
             show_floating_ball: default_show_floating_ball(),
             hide_floating_ball: default_hide_floating_ball(),
+            kvm_controlling: default_kvm_controlling(),
+            kvm_controlled: default_kvm_controlled(),
         }
     }
 }
@@ -112,8 +126,13 @@ fn sorted_online_names(devices: &[engine::PairedDeviceInfo]) -> Vec<String> {
         .filter(|d| d.pairing_status.is_active() && d.online)
         .map(|d| d.display_name.clone())
         .collect();
-    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    names.sort_by_key(|a| a.to_lowercase());
     names
+}
+
+fn is_auxiliary_window_label(label: &str) -> bool {
+    crate::floating_ball::is_floating_window_label(label)
+        || label == crate::kvm::KVM_EDGE_GLOW_LABEL
 }
 
 /// Return true if window was shown (or attempted) successfully, false otherwise.
@@ -134,7 +153,7 @@ pub fn open_and_focus(app: &AppHandle) -> bool {
     if let Some((_label, window)) = app
         .webview_windows()
         .into_iter()
-        .find(|(label, _)| !crate::floating_ball::is_floating_window_label(label))
+        .find(|(label, _)| !is_auxiliary_window_label(label))
     {
         if let Err(e) = window.show() {
             tracing::warn!("Failed to show fallback window: {}", e);
@@ -165,6 +184,8 @@ pub struct TrayHandles {
     pub status: MenuItem<tauri::Wry>,
     /// Disabled per-device rows currently in the menu (between status and separator).
     pub device_items: Mutex<Vec<MenuItem<tauri::Wry>>>,
+    /// Dynamic clickable KVM status / one-click release item shown while actively controlling or controlled.
+    pub kvm_item: Mutex<Option<MenuItem<tauri::Wry>>>,
     pub open: MenuItem<tauri::Wry>,
     pub toggle_floating_ball: MenuItem<tauri::Wry>,
     pub quit: MenuItem<tauri::Wry>,
@@ -175,6 +196,21 @@ pub struct TrayHandles {
     /// Monotonic generation handed to each `refresh_presence` in request order;
     /// refreshes race on a blocking file read and can finish out of order.
     pub next_generation: AtomicU64,
+}
+
+fn format_kvm_status_row(app: &AppHandle, labels: &TrayLabels) -> Option<String> {
+    let kvm = app.try_state::<std::sync::Arc<crate::kvm::KvmManager>>()?;
+    let session = kvm.inner().current_session_status();
+    let peer = truncate_device_name(session.peer_name.as_deref().unwrap_or("Remote"));
+    match session.phase {
+        crate::kvm::KvmSessionPhase::Controlling => {
+            Some(labels.kvm_controlling.replace("{{name}}", &peer))
+        }
+        crate::kvm::KvmSessionPhase::Controlled => {
+            Some(labels.kvm_controlled.replace("{{name}}", &peer))
+        }
+        _ => None,
+    }
 }
 
 fn floating_ball_menu_label(app: &AppHandle, labels: &TrayLabels) -> String {
@@ -190,7 +226,7 @@ fn popup_tray_menu(app: &AppHandle, menu: &Menu<tauri::Wry>) {
     let Some(window) = app.get_webview_window("main").or_else(|| {
         app.webview_windows()
             .into_iter()
-            .find(|(label, _)| !crate::floating_ball::is_floating_window_label(label))
+            .find(|(label, _)| !is_auxiliary_window_label(label))
             .map(|(_, window)| window)
     }) else {
         tracing::warn!("No window available to anchor tray menu");
@@ -286,6 +322,14 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         "toggle_floating_ball" => {
             crate::floating_ball::toggle_enabled_from_tray(app);
         }
+        "kvm_release" => {
+            if let Some(kvm) = app.try_state::<std::sync::Arc<crate::kvm::KvmManager>>() {
+                let kvm = kvm.inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = kvm.release_control().await;
+                });
+            }
+        }
         "quit" => {
             tracing::info!("Quit requested from tray");
 
@@ -343,6 +387,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         menu,
         status,
         device_items: Mutex::new(Vec::new()),
+        kvm_item: Mutex::new(None),
         open,
         toggle_floating_ball,
         quit,
@@ -354,33 +399,57 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Re-render summary, online-device rows, Open/Quit labels, and tooltip.
+/// Re-render summary, online-device rows, KVM status row, Open/Quit labels, and tooltip.
 fn render(app: &AppHandle, handles: &TrayHandles) {
     let labels = handles.labels.lock().expect("tray labels lock").clone();
     let presence = handles.presence.lock().expect("tray presence lock").clone();
     let status = format_presence(&labels, presence.online, presence.total);
+    let kvm_row = format_kvm_status_row(app, &labels);
     let _ = handles.status.set_text(&status);
     let _ = handles.open.set_text(&labels.open);
     let _ = handles
         .toggle_floating_ball
         .set_text(floating_ball_menu_label(app, &labels));
     let _ = handles.quit.set_text(&labels.quit);
-    let _ = handles
-        .tray
-        .set_tooltip(Some(format!("DashBeam - {status}")));
+    let tooltip = match &kvm_row {
+        Some(kvm_text) => format!("DashBeam - {kvm_text}"),
+        None => format!("DashBeam - {status}"),
+    };
+    let _ = handles.tray.set_tooltip(Some(tooltip));
 
     let mut device_items = handles.device_items.lock().expect("tray device items lock");
     for item in device_items.drain(..) {
         let _ = handles.menu.remove(&item);
     }
+    if let Some(prev_kvm) = handles.kvm_item.lock().expect("tray kvm item lock").take() {
+        let _ = handles.menu.remove(&prev_kvm);
+    }
+
+    let mut insert_at = 1usize;
+    if let Some(kvm_text) = kvm_row {
+        match MenuItem::with_id(app, "kvm_release", &kvm_text, true, None::<&str>) {
+            Ok(item) => {
+                if let Err(error) = handles.menu.insert(&item, insert_at) {
+                    tracing::warn!(%error, "Failed to insert tray KVM release row");
+                } else {
+                    *handles.kvm_item.lock().expect("tray kvm item lock") = Some(item);
+                    insert_at += 1;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Failed to create tray KVM release row");
+            }
+        }
+    }
+
     for (index, name) in presence.online_names.iter().enumerate() {
         let id = format!("tray-online-{index}");
         let title = format_device_online_row(&labels, name);
         // Enabled so the row isn't greyed out; clicks are ignored in on_menu_event.
         match MenuItem::with_id(app, &id, &title, true, None::<&str>) {
             Ok(item) => {
-                // After status (0); each insert shifts later items down.
-                if let Err(error) = handles.menu.insert(&item, 1 + index) {
+                // After status (0) and optional KVM row; each insert shifts later items down.
+                if let Err(error) = handles.menu.insert(&item, insert_at + index) {
                     tracing::warn!(%error, "Failed to insert tray device row");
                     break;
                 }
@@ -401,6 +470,14 @@ pub fn apply_labels(app: &AppHandle, labels: TrayLabels) {
         return;
     };
     *handles.labels.lock().expect("tray labels lock") = labels;
+    render(app, &handles);
+}
+
+/// Refresh tray menu & tooltip immediately after a KVM session state change.
+pub fn refresh_kvm_status(app: &AppHandle) {
+    let Some(handles) = app.try_state::<TrayHandles>() else {
+        return;
+    };
     render(app, &handles);
 }
 
@@ -447,7 +524,6 @@ pub fn refresh_presence(app: &AppHandle) {
         return;
     };
     let generation = handles.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
-    drop(handles);
 
     tauri::async_runtime::spawn(async move {
         let node = {

@@ -16,12 +16,12 @@ use protocol::{
 use tokio::sync::{Mutex, Notify, OnceCell, RwLock};
 use tokio::task::JoinHandle;
 
-use crate::chat::{ChatDeliveryStatus, ChatStore};
+use crate::chat::{ChatDeliveryStatus, ChatStore, GroupMemberDeliveryStatus};
 use crate::device_identity::{DeviceIdentity, PairedDeviceStore};
 use crate::node::AccessState;
 use crate::pairing_util::{
-    build_control_connect_addr, emit_chat_message_received, emit_paired_invite_received,
-    emit_paired_invite_response, set_presence,
+    build_control_connect_addr, emit_chat_group_message_received, emit_chat_message_received,
+    emit_paired_invite_received, emit_paired_invite_response, set_presence,
 };
 use protocol::AppHandle;
 
@@ -531,6 +531,50 @@ impl PairedConnectionManager {
                     )
                     .await;
                 }
+                ControlMessage::GroupSync {
+                    action,
+                    group,
+                    sender_name,
+                } => {
+                    crate::chat::handle_incoming_group_sync(
+                        &self.app_handle,
+                        &self.paired_store,
+                        &self.chat_store,
+                        &self.identity.endpoint_id(),
+                        &remote_id,
+                        action,
+                        group,
+                        sender_name,
+                        send,
+                    )
+                    .await;
+                }
+                ControlMessage::GroupTextMessage {
+                    group_id,
+                    message_id,
+                    text,
+                    sent_at,
+                    sender_name,
+                    group_name,
+                } => {
+                    crate::chat::handle_incoming_group_text_message(
+                        &self.app_handle,
+                        &self.paired_store,
+                        &self.chat_store,
+                        &self.identity.endpoint_id(),
+                        &self.identity.display_name(),
+                        &self.identity.device_type(),
+                        &remote_id,
+                        group_id,
+                        message_id,
+                        text,
+                        sent_at,
+                        sender_name,
+                        group_name,
+                        send,
+                    )
+                    .await;
+                }
                 _other => {
 
                 }
@@ -635,14 +679,28 @@ impl PairedConnectionManager {
         self.spawn_outbox_flush(key);
     }
 
-    fn spawn_outbox_flush(&self, key: &str) {
-        let key = key.to_lowercase();
-        let has_queued = self
+    fn has_pending_outbox(&self, key: &str) -> bool {
+        let has_direct = self
             .chat_store
-            .list_queued_for_peer(&key)
+            .list_queued_for_peer(key)
             .map(|items| !items.is_empty())
             .unwrap_or(false);
-        if !has_queued {
+        let has_group_msgs = self
+            .chat_store
+            .list_queued_group_for_peer(key)
+            .map(|items| !items.is_empty())
+            .unwrap_or(false);
+        let has_group_syncs = self
+            .chat_store
+            .list_pending_group_syncs_for_peer(key)
+            .map(|items| !items.is_empty())
+            .unwrap_or(false);
+        has_direct || has_group_msgs || has_group_syncs
+    }
+
+    fn spawn_outbox_flush(&self, key: &str) {
+        let key = key.to_lowercase();
+        if !self.has_pending_outbox(&key) {
             return;
         }
 
@@ -680,6 +738,60 @@ impl PairedConnectionManager {
                     .is_some_and(|d| d.pairing_status.is_active());
                 if !is_active {
                     break;
+                }
+
+                let mut any_sync_failed = false;
+                if let Ok(pending_syncs) = chat_store.list_pending_group_syncs_for_peer(&key) {
+                    for pending in pending_syncs {
+                        if shutdown.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let Some(conn) = sessions.read().await.get(&key).cloned() else {
+                            break;
+                        };
+                        if conn.close_reason().is_some() {
+                            break;
+                        }
+                        let wire = pending.group_snapshot.clone().or_else(|| {
+                            chat_store
+                                .get_group(&pending.group_id)
+                                .ok()
+                                .flatten()
+                                .map(|g| g.to_wire())
+                        });
+                        let Some(wire) = wire else {
+                            let _ = chat_store.clear_pending_group_sync(
+                                &key,
+                                &pending.group_id,
+                                u64::MAX,
+                            );
+                            continue;
+                        };
+                        match crate::node::deliver_group_sync_over_connection(
+                            &identity,
+                            &conn,
+                            pending.action,
+                            &wire,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                let _ = chat_store.clear_pending_group_sync(
+                                    &key,
+                                    &pending.group_id,
+                                    wire.version,
+                                );
+                            }
+                            Err(_) => {
+                                any_sync_failed = true;
+                                if conn.close_reason().is_some()
+                                    || !sessions.read().await.contains_key(&key)
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
 
                 let Ok(queued) = chat_store.list_queued_for_peer(&key) else {
@@ -752,20 +864,142 @@ impl PairedConnectionManager {
                     }
                 }
 
+                if let Ok(queued_group) = chat_store.list_queued_group_for_peer(&key) {
+                    for (group_id, msg) in queued_group {
+                        if shutdown.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let Some(conn) = sessions.read().await.get(&key).cloned() else {
+                            break;
+                        };
+                        if conn.close_reason().is_some() {
+                            break;
+                        }
+
+                        let group_name = chat_store
+                            .get_group(&group_id)
+                            .ok()
+                            .flatten()
+                            .map(|g| g.name)
+                            .unwrap_or_else(|| "Group Chat".to_string());
+
+                        if let Ok(Some(sending)) = chat_store.update_group_member_status(
+                            &group_id,
+                            &msg.id,
+                            &key,
+                            GroupMemberDeliveryStatus::Sending,
+                            None,
+                            Some(GroupMemberDeliveryStatus::Queued),
+                        ) {
+                            let s_name = sending.sender_name.clone();
+                            emit_chat_group_message_received(
+                                &app_handle,
+                                &sending,
+                                &group_name,
+                                &s_name,
+                                true,
+                            );
+                        }
+
+                        match crate::node::deliver_group_text_over_connection(
+                            &identity,
+                            &conn,
+                            &group_name,
+                            &msg,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                if let Ok(Some(delivered)) = chat_store.update_group_member_status(
+                                    &group_id,
+                                    &msg.id,
+                                    &key,
+                                    GroupMemberDeliveryStatus::Delivered,
+                                    None,
+                                    None,
+                                ) {
+                                    let s_name = delivered.sender_name.clone();
+                                    emit_chat_group_message_received(
+                                        &app_handle,
+                                        &delivered,
+                                        &group_name,
+                                        &s_name,
+                                        true,
+                                    );
+                                }
+                            }
+                            Err(err_msg) => {
+                                let conn_dead = conn.close_reason().is_some()
+                                    || !sessions.read().await.contains_key(&key);
+                                if conn_dead {
+                                    if let Ok(Some(requeued)) = chat_store
+                                        .update_group_member_status(
+                                            &group_id,
+                                            &msg.id,
+                                            &key,
+                                            GroupMemberDeliveryStatus::Queued,
+                                            None,
+                                            None,
+                                        )
+                                    {
+                                        let s_name = requeued.sender_name.clone();
+                                        emit_chat_group_message_received(
+                                            &app_handle,
+                                            &requeued,
+                                            &group_name,
+                                            &s_name,
+                                            true,
+                                        );
+                                    }
+                                    break;
+                                } else if let Ok(Some(failed)) = chat_store
+                                    .update_group_member_status(
+                                        &group_id,
+                                        &msg.id,
+                                        &key,
+                                        GroupMemberDeliveryStatus::Failed,
+                                        Some(err_msg),
+                                        None,
+                                    )
+                                {
+                                    let s_name = failed.sender_name.clone();
+                                    emit_chat_group_message_received(
+                                        &app_handle,
+                                        &failed,
+                                        &group_name,
+                                        &s_name,
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Exit unless more queued messages arrived while flushing.
                 // Hold `flushing` across the check + removal so a concurrent
                 // `spawn_outbox_flush` cannot skip while we are exiting.
                 let mut active = flushing.lock().await;
+                let more_direct = chat_store
+                    .list_queued_for_peer(&key)
+                    .map(|items| !items.is_empty())
+                    .unwrap_or(false);
+                let more_group = chat_store
+                    .list_queued_group_for_peer(&key)
+                    .map(|items| !items.is_empty())
+                    .unwrap_or(false);
+                let more_syncs = !any_sync_failed
+                    && chat_store
+                        .list_pending_group_syncs_for_peer(&key)
+                        .map(|items| !items.is_empty())
+                        .unwrap_or(false);
                 let still_ready = !shutdown.load(Ordering::SeqCst)
                     && sessions
                         .read()
                         .await
                         .get(&key)
                         .is_some_and(|c| c.close_reason().is_none())
-                    && chat_store
-                        .list_queued_for_peer(&key)
-                        .map(|items| !items.is_empty())
-                        .unwrap_or(false);
+                    && (more_direct || more_group || more_syncs);
                 if !still_ready {
                     active.remove(&key);
                     return;

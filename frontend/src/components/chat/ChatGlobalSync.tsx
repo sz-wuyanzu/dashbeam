@@ -2,7 +2,11 @@ import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import { useEffect } from 'react'
 import { useTranslation } from '@/i18n'
 import { formatChatMessagePreview } from '@/lib/chat'
-import type { ChatReceivedEventPayload } from '@/lib/chat-api'
+import type {
+	ChatGroupReceivedEventPayload,
+	ChatGroupUpdatedEventPayload,
+	ChatReceivedEventPayload,
+} from '@/lib/chat-api'
 import { IS_DESKTOP, IS_PAIRING_CAPABLE } from '@/lib/platform'
 import { listen } from '@/lib/platform-api'
 import { sendSystemNotification } from '@/lib/systemNotification'
@@ -40,7 +44,12 @@ export function ChatGlobalSync() {
 		if (!IS_PAIRING_CAPABLE) return
 
 		let disposed = false
-		let unlisten: (() => void) | undefined
+		const stops: Array<() => void> = []
+
+		const isVisibleInForeground = () =>
+			typeof document !== 'undefined' &&
+			document.visibilityState === 'visible' &&
+			(!IS_DESKTOP || document.hasFocus())
 
 		void listen<string>('chat-message-received', (event) => {
 			if (disposed) return
@@ -55,12 +64,8 @@ export function ChatGlobalSync() {
 			const peerKey = payload.message.peerEndpointId.trim().toLowerCase()
 			const isIncoming = payload.message.direction === 'receive'
 			const { activeViewPeerId, receiveIncoming } = useChatStore.getState()
-			const isVisibleInForeground =
-				typeof document !== 'undefined' &&
-				document.visibilityState === 'visible' &&
-				(!IS_DESKTOP || document.hasFocus())
 			const isViewingConversation =
-				activeViewPeerId === peerKey && isVisibleInForeground
+				activeViewPeerId === peerKey && isVisibleInForeground()
 
 			receiveIncoming(
 				payload.message,
@@ -103,12 +108,99 @@ export function ChatGlobalSync() {
 			})
 		}).then((stop) => {
 			if (disposed) stop()
-			else unlisten = stop
+			else stops.push(stop)
+		})
+
+		void listen<string>('chat-group-updated', (event) => {
+			if (disposed) return
+			let payload: ChatGroupUpdatedEventPayload
+			try {
+				payload = JSON.parse(
+					String(event.payload)
+				) as ChatGroupUpdatedEventPayload
+			} catch {
+				return
+			}
+			if (!payload?.group) return
+			useChatStore.getState().receiveGroupUpdate(payload.group)
+		}).then((stop) => {
+			if (disposed) stop()
+			else stops.push(stop)
+		})
+
+		void listen<string>('chat-group-message-received', (event) => {
+			if (disposed) return
+			let payload: ChatGroupReceivedEventPayload
+			try {
+				payload = JSON.parse(
+					String(event.payload)
+				) as ChatGroupReceivedEventPayload
+			} catch {
+				return
+			}
+			if (!payload?.message) return
+
+			const groupId = payload.message.groupId
+			const isIncoming = payload.message.direction === 'receive'
+			const { activeViewGroupId, groupsById, receiveIncomingGroup } =
+				useChatStore.getState()
+			const isViewingGroup =
+				activeViewGroupId === groupId && isVisibleInForeground()
+
+			receiveIncomingGroup(
+				payload.message,
+				isIncoming && isViewingGroup,
+				Boolean(payload.is_update),
+				payload.group_name
+			)
+
+			if (!isIncoming || floatingNotificationsAvailable()) {
+				return
+			}
+
+			const isAttachment =
+				payload.message.kind === 'image' || payload.message.kind === 'file'
+			if (isAttachment && payload.message.status !== 'delivered') {
+				return
+			}
+
+			const senderKey = payload.message.senderEndpointId.trim().toLowerCase()
+			const devices = usePairingDataStore.getState().devices
+			const matchedPeer = devices.find(
+				(d) => d.endpoint_id.toLowerCase() === senderKey
+			)
+			const senderName =
+				matchedPeer?.display_name ||
+				payload.sender_name?.trim() ||
+				payload.message.senderName?.trim() ||
+				t('common:sender.pairedDevices.unknownPeer')
+			const groupName =
+				groupsById[groupId]?.group.name ||
+				payload.group_name?.trim() ||
+				t('common:chat.groupDefaultName')
+
+			const bodyPreview = formatChatMessagePreview(payload.message, {
+				imageLabel: t('common:chat.attachmentImageTag'),
+				fileLabel: t('common:chat.attachmentFileTag'),
+				multiName: (name, count) =>
+					t('common:chat.attachmentMultiName', { name, count }),
+			})
+
+			void sendSystemNotification({
+				title: t('common:chat.groupNotificationTitle', {
+					group: groupName,
+					sender: senderName,
+				}),
+				body: buildPreview(bodyPreview),
+			})
+		}).then((stop) => {
+			if (disposed) stop()
+			else stops.push(stop)
 		})
 
 		return () => {
 			disposed = true
-			unlisten?.()
+			for (const stop of stops) stop()
 		}
 	}, [t])
 

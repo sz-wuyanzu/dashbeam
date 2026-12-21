@@ -743,6 +743,8 @@ export function useReceiver(): UseReceiverReturn {
 
 	interface ReceiveChatSync {
 		peerEndpointId: string
+		groupId?: string | null
+		groupName?: string | null
 		messageId: string
 		kind: 'image' | 'file'
 		name: string
@@ -900,9 +902,13 @@ export function useReceiver(): UseReceiverReturn {
 			const isVisibleInForeground =
 				typeof document !== 'undefined' &&
 				document.visibilityState === 'visible'
+			const chatState = useChatStore.getState()
+			const attachmentGroupId = invite.chat_attachment?.groupId?.trim() || null
 			const chatSync: ReceiveChatSync | null = invite.chat_attachment
 				? {
 						peerEndpointId: invite.remote_endpoint_id,
+						groupId: attachmentGroupId,
+						groupName: invite.chat_attachment.groupName ?? null,
 						messageId: invite.chat_attachment.messageId,
 						kind: invite.chat_attachment.kind,
 						name: invite.chat_attachment.name,
@@ -911,8 +917,10 @@ export function useReceiver(): UseReceiverReturn {
 						thumbnailDataUrl: invite.chat_attachment.thumbnailDataUrl ?? null,
 						markRead:
 							isVisibleInForeground &&
-							useChatStore.getState().activeViewPeerId ===
-								invite.remote_endpoint_id.trim().toLowerCase(),
+							(attachmentGroupId
+								? chatState.activeViewGroupId === attachmentGroupId
+								: chatState.activeViewPeerId ===
+									invite.remote_endpoint_id.trim().toLowerCase()),
 					}
 				: null
 

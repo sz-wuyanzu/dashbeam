@@ -6,7 +6,8 @@ use std::time::Duration;
 use common::{wait_until, MockEventEmitter};
 use engine::identity_store::identity_key_path;
 use engine::{
-    ChatDeliveryStatus, ChatStore, Discoverability, DiscoveryModeOption, NodeService, PairingStatus,
+    ChatDeliveryStatus, ChatStore, Discoverability, DiscoveryModeOption, GroupMemberDeliveryStatus,
+    NodeService, PairingStatus,
 };
 use iroh::endpoint::RelayMode;
 use iroh::SecretKey;
@@ -365,5 +366,208 @@ async fn e2e_offline_chat_outbox_flushes_fifo_on_reconnect() {
 
     let (joiner_down, host_down) = tokio::join!(joiner_restarted.shutdown(), host.shutdown());
     joiner_down.expect("shutdown joiner_restarted");
+    host_down.expect("shutdown host");
+}
+
+async fn pair_peer(host: &NodeService, joiner: &NodeService, host_id: &str, joiner_id: &str) {
+    let ticket = host
+        .start_pairing_host(Some(300))
+        .await
+        .expect("open pairing window");
+    let end = tokio::time::Instant::now() + JOIN_DEADLINE;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(30), joiner.join_pairing(&ticket)).await {
+            Ok(Ok(())) => break,
+            Ok(Err(err)) => {
+                assert!(
+                    tokio::time::Instant::now() < end,
+                    "join_pairing did not succeed within {JOIN_DEADLINE:?}: {err:#}"
+                );
+            }
+            Err(_) => {
+                assert!(
+                    tokio::time::Instant::now() < end,
+                    "join_pairing did not succeed within {JOIN_DEADLINE:?}: last attempt hung"
+                );
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    wait_until(
+        "host to store joiner as active paired device",
+        SETTLE_DEADLINE,
+        || paired_status(host, joiner_id) == Some(PairingStatus::Active),
+    )
+    .await;
+    wait_until(
+        "joiner to store host as active paired device",
+        SETTLE_DEADLINE,
+        || paired_status(joiner, host_id) == Some(PairingStatus::Active),
+    )
+    .await;
+    host.stop_pairing_host().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_group_chat_sync_and_offline_outbox() {
+    assert!(
+        std::env::var_os("IROH_SECRET").is_none(),
+        "IROH_SECRET overrides the seeded per-node identities; unset it first"
+    );
+    let host_dir = tempfile::tempdir().expect("host dir");
+    let joiner_dir = tempfile::tempdir().expect("joiner dir");
+    let third_dir = tempfile::tempdir().expect("third dir");
+    let host_id = seed_identity(host_dir.path());
+    let joiner_id = seed_identity(joiner_dir.path());
+    let third_id = seed_identity(third_dir.path());
+
+    let host_events = MockEventEmitter::new();
+    let joiner_events = MockEventEmitter::new();
+    let third_events = MockEventEmitter::new();
+    let (host, joiner, third) = tokio::join!(
+        start_node(host_dir.path(), host_events.clone()),
+        start_node(joiner_dir.path(), joiner_events.clone()),
+        start_node(third_dir.path(), third_events.clone()),
+    );
+
+    // Partial mesh: host pairs with joiner and third, while joiner and third are NOT paired.
+    pair_peer(&host, &joiner, &host_id, &joiner_id).await;
+    pair_peer(&host, &third, &host_id, &third_id).await;
+
+    let group = host
+        .create_chat_group("E2E Mesh", vec![joiner_id.clone(), third_id.clone()])
+        .await
+        .expect("create_chat_group");
+
+    let joiner_chat = ChatStore::new(joiner_dir.path());
+    let third_chat = ChatStore::new(third_dir.path());
+    let host_chat = ChatStore::new(host_dir.path());
+
+    wait_until("joiner to receive GroupSync", SETTLE_DEADLINE, || {
+        joiner_chat
+            .get_group(&group.id)
+            .ok()
+            .flatten()
+            .is_some_and(|g| g.name == "E2E Mesh" && g.members.len() == 3)
+    })
+    .await;
+    wait_until("third to receive GroupSync", SETTLE_DEADLINE, || {
+        third_chat
+            .get_group(&group.id)
+            .ok()
+            .flatten()
+            .is_some_and(|g| g.name == "E2E Mesh" && g.members.len() == 3)
+    })
+    .await;
+
+    // Take third offline, then host sends a group message: delivered to joiner, queued for third.
+    third.shutdown().await.expect("shutdown third");
+    wait_until("host to mark third offline", SETTLE_DEADLINE, || {
+        !host
+            .list_paired()
+            .expect("list_paired")
+            .into_iter()
+            .find(|d| d.endpoint_id.eq_ignore_ascii_case(&third_id))
+            .map(|d| d.online)
+            .unwrap_or(false)
+    })
+    .await;
+
+    let host_msg = host
+        .send_group_text_message(&group.id, "hello-mesh", None)
+        .await
+        .expect("host send_group_text_message");
+    assert_eq!(host_msg.status, ChatDeliveryStatus::Queued);
+    assert_eq!(
+        host_msg
+            .deliveries
+            .iter()
+            .find(|d| d.endpoint_id == joiner_id)
+            .map(|d| d.status),
+        Some(GroupMemberDeliveryStatus::Delivered)
+    );
+    assert_eq!(
+        host_msg
+            .deliveries
+            .iter()
+            .find(|d| d.endpoint_id == third_id)
+            .map(|d| d.status),
+        Some(GroupMemberDeliveryStatus::Queued)
+    );
+
+    wait_until("joiner receives host group text", SETTLE_DEADLINE, || {
+        joiner_chat
+            .list_group_messages(&group.id)
+            .unwrap_or_default()
+            .iter()
+            .any(|m| m.id == host_msg.id && m.text == "hello-mesh")
+    })
+    .await;
+
+    // Joiner replies on partial mesh: host receives it, unpaired third is marked Unpaired.
+    let joiner_reply = joiner
+        .send_group_text_message(&group.id, "reply-partial", None)
+        .await
+        .expect("joiner send_group_text_message");
+    assert_eq!(
+        joiner_reply
+            .deliveries
+            .iter()
+            .find(|d| d.endpoint_id == host_id)
+            .map(|d| d.status),
+        Some(GroupMemberDeliveryStatus::Delivered)
+    );
+    assert_eq!(
+        joiner_reply
+            .deliveries
+            .iter()
+            .find(|d| d.endpoint_id == third_id)
+            .map(|d| d.status),
+        Some(GroupMemberDeliveryStatus::Unpaired)
+    );
+    wait_until("host receives joiner group reply", SETTLE_DEADLINE, || {
+        host_chat
+            .list_group_messages(&group.id)
+            .unwrap_or_default()
+            .iter()
+            .any(|m| m.id == joiner_reply.id && m.text == "reply-partial")
+    })
+    .await;
+
+    // Restart third; host's outbox flushes the queued group message cleanly.
+    let third_restarted = start_node(third_dir.path(), MockEventEmitter::new()).await;
+    wait_until(
+        "third receives queued group message on reconnect",
+        JOIN_DEADLINE,
+        || {
+            third_chat
+                .list_group_messages(&group.id)
+                .unwrap_or_default()
+                .iter()
+                .any(|m| m.id == host_msg.id && m.text == "hello-mesh")
+        },
+    )
+    .await;
+    wait_until(
+        "host marks group message Delivered for third",
+        SETTLE_DEADLINE,
+        || {
+            host_chat
+                .list_group_messages(&group.id)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|m| m.id == host_msg.id)
+                .is_some_and(|m| m.status == ChatDeliveryStatus::Delivered)
+        },
+    )
+    .await;
+
+    let (joiner_down, third_down, host_down) = tokio::join!(
+        joiner.shutdown(),
+        third_restarted.shutdown(),
+        host.shutdown()
+    );
+    joiner_down.expect("shutdown joiner");
+    third_down.expect("shutdown third");
     host_down.expect("shutdown host");
 }

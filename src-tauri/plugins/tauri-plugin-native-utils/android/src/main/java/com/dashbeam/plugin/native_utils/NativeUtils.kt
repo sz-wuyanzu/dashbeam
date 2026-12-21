@@ -2,12 +2,16 @@ package com.dashbeam.plugin.native_utils
 
 import android.app.Activity
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentResolver
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.annotation.Keep
@@ -70,6 +74,16 @@ class WriteTextToUriArgs {
 }
 
 @InvokeArg
+class WriteClipboardTextArgs {
+    var text: String = ""
+}
+
+@InvokeArg
+class SetKeepScreenOnArgs {
+    var enabled: Boolean = false
+}
+
+@InvokeArg
 class OpenDownloadTargetArgs {
     var uri: String = ""
 
@@ -111,7 +125,7 @@ class NativeUtils(private val activity: Activity) : Plugin(activity) {
          * `tauri.conf.json` -> `plugins.updater.endpoints`.
          */
         private const val LATEST_MANIFEST_URL =
-            "https://github.com/tonyantony300/dashbeam/releases/latest/download/latest.json"
+            "https://github.com/sz-wuyanzu/dashbeam/releases/latest/download/latest.json"
 
         private const val MANIFEST_TIMEOUT_MS = 15_000
 
@@ -358,6 +372,63 @@ class NativeUtils(private val activity: Activity) : Plugin(activity) {
                 invoke.reject(e.message ?: "Could not reach the update server")
             } finally {
                 connection?.disconnect()
+            }
+        }
+    }
+
+    @Command
+    fun read_clipboard_text(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = cm?.primaryClip
+                val text = if (clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0)?.coerceToText(activity)?.toString()
+                } else {
+                    null
+                }
+                val res = JSObject()
+                if (!text.isNullOrEmpty()) {
+                    res.put("text", text)
+                }
+                invoke.resolve(res)
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "Failed to read clipboard")
+            }
+        }
+    }
+
+    @Command
+    fun write_clipboard_text(invoke: Invoke) {
+        val args = invoke.parseArgs(WriteClipboardTextArgs::class.java)
+        activity.runOnUiThread {
+            try {
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    ?: return@runOnUiThread invoke.reject("Clipboard service unavailable")
+                cm.setPrimaryClip(ClipData.newPlainText("DashBeam", args.text))
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "Failed to write clipboard")
+            }
+        }
+    }
+
+    @Command
+    fun set_keep_screen_on(invoke: Invoke) {
+        val args = invoke.parseArgs(SetKeepScreenOnArgs::class.java)
+        activity.runOnUiThread {
+            try {
+                val window = activity.window
+                if (window != null) {
+                    if (args.enabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "Failed to update keep-screen-on flag")
             }
         }
     }

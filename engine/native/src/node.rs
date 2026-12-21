@@ -16,21 +16,25 @@ use iroh::EndpointId;
 use protocol::{
     allows_unpaired_control, apply_options, export_connection_keying_material, read_message,
     should_answer_identity, should_publish_mdns, sign_challenge, unpaired_message_allowed,
-    verify_challenge, write_message, AddrInfoOptions, AppHandle, ControlMessage, Discoverability,
-    DiscoveryModeOption, InviteResponse, PairedDevice, PairingStatus, ProxyModeOption, RememberVote,
-    CONTROL_ALPN, PRESENCE_CONNECT_TIMEOUT_SECS,
+    verify_challenge, write_message, AddrInfoOptions, AppHandle, ChatGroupWire, ControlMessage,
+    Discoverability, DiscoveryModeOption, GroupSyncAction, InviteResponse, PairedDevice,
+    PairingStatus, ProxyModeOption, RememberVote, CONTROL_ALPN, KVM_ALPN,
+    PRESENCE_CONNECT_TIMEOUT_SECS,
 };
 use tokio::sync::{mpsc, Mutex, RwLock};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::debug;
 
 use crate::chat::{
-    handle_incoming_text_message, validate_chat_text, ChatDeliveryStatus, ChatMessageRecord,
-    ChatStore,
+    handle_incoming_group_sync, handle_incoming_group_text_message, handle_incoming_text_message,
+    validate_chat_text, ChatDeliveryStatus, ChatGroupMember, ChatGroupMessageRecord,
+    ChatGroupRecord, ChatMessageRecord, ChatStore, GroupMemberDelivery,
+    GroupMemberDeliveryStatus,
 };
 use crate::device_identity::{
     load_or_create_identity, DeviceIdentity, DeviceInfo, PairedDeviceInfo, PairedDeviceStore,
 };
+use crate::kvm::{inspect_connection_link, KvmIncomingConnection, KvmLinkQuality, KvmProtocol};
 use crate::lan_discovery::{LanDiscovery, LanEvent};
 use crate::nearby::{NearbyDevice, NearbyRegistry, ObserveOutcome};
 use crate::paired_connections::{invite_wait_timeout, PairedConnectionManager};
@@ -77,11 +81,10 @@ struct PairedOnlyHook {
 impl EndpointHooks for PairedOnlyHook {
     async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
         if conn.side() != Side::Server {
-
             return AfterHandshakeOutcome::accept();
         }
-        if conn.alpn() != CONTROL_ALPN {
-
+        let alpn = conn.alpn();
+        if alpn != CONTROL_ALPN && alpn != KVM_ALPN {
             return AfterHandshakeOutcome::accept();
         }
         let remote = conn.remote_id();
@@ -99,8 +102,18 @@ impl EndpointHooks for PairedOnlyHook {
                 access.discoverability,
             )
         };
+        if alpn == KVM_ALPN {
+            // KVM strictly requires an already-paired peer; never allow
+            // unpaired strangers even while pairing host or Discoverability::Everyone is open.
+            if allowed {
+                return AfterHandshakeOutcome::accept();
+            }
+            return AfterHandshakeOutcome::Reject {
+                error_code: 403u32.into(),
+                reason: b"unauthorized kvm peer".to_vec(),
+            };
+        }
         if pairing_host_open || allowed {
-
             return AfterHandshakeOutcome::accept();
         }
 
@@ -337,7 +350,11 @@ impl ControlProtocol {
                 | ControlMessage::Identity { .. }
                 | ControlMessage::PairRequest { .. }
                 | ControlMessage::TextMessage { .. }
-                | ControlMessage::TextAck { .. } => {
+                | ControlMessage::TextAck { .. }
+                | ControlMessage::GroupSync { .. }
+                | ControlMessage::GroupSyncAck { .. }
+                | ControlMessage::GroupTextMessage { .. }
+                | ControlMessage::GroupTextAck { .. } => {
                     // Discovery / pair-request / chat messages; ignore on pairing-host sessions
                 }
             }
@@ -534,6 +551,60 @@ impl ControlProtocol {
                         text,
                         sent_at,
                         sender_name,
+                        send,
+                    )
+                    .await;
+                }
+                continue;
+            }
+
+            if let ControlMessage::GroupSync {
+                action,
+                group,
+                sender_name,
+            } = msg
+            {
+                if peer_is_paired {
+                    handle_incoming_group_sync(
+                        &self.ctx.app_handle,
+                        &self.ctx.paired_store,
+                        &self.ctx.chat_store,
+                        &self.ctx.identity.endpoint_id(),
+                        &endpoint_id,
+                        action,
+                        group,
+                        sender_name,
+                        send,
+                    )
+                    .await;
+                }
+                continue;
+            }
+
+            if let ControlMessage::GroupTextMessage {
+                group_id,
+                message_id,
+                text,
+                sent_at,
+                sender_name,
+                group_name,
+            } = msg
+            {
+                if peer_is_paired {
+                    handle_incoming_group_text_message(
+                        &self.ctx.app_handle,
+                        &self.ctx.paired_store,
+                        &self.ctx.chat_store,
+                        &self.ctx.identity.endpoint_id(),
+                        &self.ctx.identity.display_name(),
+                        &self.ctx.identity.device_type(),
+                        &endpoint_id,
+                        group_id,
+                        message_id,
+                        text,
+                        sent_at,
+                        sender_name,
+                        group_name,
                         send,
                     )
                     .await;
@@ -828,6 +899,9 @@ pub struct NodeService {
     blocked: Arc<RwLock<HashSet<String>>>,
     /// Same map as `ControlCtx::pending_nearby_invites`, shared with it.
     pending_nearby_invites: Arc<RwLock<HashMap<String, PendingNearbyInvite>>>,
+    /// Optional sink for inbound paired `KVM_ALPN` connections. Preserved across
+    /// network rebuilds so KVM stays reachable after relay/discovery changes.
+    kvm_inbound_tx: Arc<RwLock<Option<mpsc::UnboundedSender<KvmIncomingConnection>>>>,
     /// Serializes `reconfigure_network`, `set_discoverability` and `shutdown`.
     /// Held across each one's whole decide-rebuild-settle sequence so the
     /// decision can't go stale before its consequence runs.
@@ -923,6 +997,8 @@ impl NodeService {
         let blocked: Arc<RwLock<HashSet<String>>> = Arc::new(RwLock::new(HashSet::new()));
         let pending_nearby_invites: Arc<RwLock<HashMap<String, PendingNearbyInvite>>> =
             Arc::new(RwLock::new(HashMap::new()));
+        let kvm_inbound_tx: Arc<RwLock<Option<mpsc::UnboundedSender<KvmIncomingConnection>>>> =
+            Arc::new(RwLock::new(None));
         // Created before `build_runtime` because `ControlCtx` needs it too.
         let nearby = Arc::new(Mutex::new(NearbyRegistry::new()));
         let nearby_unavailable: Arc<std::sync::RwLock<Option<String>>> =
@@ -951,6 +1027,7 @@ impl NodeService {
             app_handle.clone(),
             presence.clone(),
             paired_connections.clone(),
+            kvm_inbound_tx.clone(),
             network_ready.clone(),
             relay_mode.clone(),
             discovery_mode.clone(),
@@ -1003,6 +1080,7 @@ impl NodeService {
             network_transition: Mutex::new(()),
             blocked,
             pending_nearby_invites,
+            kvm_inbound_tx,
         })
     }
 
@@ -1100,6 +1178,7 @@ impl NodeService {
             self.app_handle.clone(),
             self.presence.clone(),
             self.paired_connections.clone(),
+            self.kvm_inbound_tx.clone(),
             self.network_ready.clone(),
             relay_mode.clone(),
             discovery_mode.clone(),
@@ -1140,6 +1219,85 @@ impl NodeService {
         if let Some(handle) = self.lan_discovery.lock().await.take() {
             handle.shutdown();
         }
+    }
+
+    /// Registers or clears the handler channel that receives incoming paired
+    /// `KVM_ALPN` connections. Preserved across network rebuilds.
+    pub async fn set_kvm_inbound_handler(
+        &self,
+        tx: Option<mpsc::UnboundedSender<KvmIncomingConnection>>,
+    ) {
+        *self.kvm_inbound_tx.write().await = tx;
+    }
+
+    /// Returns the local endpoint's current [`iroh::EndpointAddr`].
+    pub async fn endpoint_addr(&self) -> iroh::EndpointAddr {
+        let runtime = self.runtime.lock().await;
+        runtime.endpoint.addr()
+    }
+
+    /// Inspects the existing persistent paired session (if online) to report
+    /// direct vs relay path and RTT before opening a dedicated KVM channel.
+    pub async fn inspect_paired_link(&self, remote_endpoint_id: &str) -> KvmLinkQuality {
+        match self.paired_connections.live_session(remote_endpoint_id).await {
+            Some(conn) => inspect_connection_link(&conn),
+            None => KvmLinkQuality {
+                path: protocol::KvmTransportPath::Offline,
+                rtt_ms: None,
+            },
+        }
+    }
+
+    /// Opens a dedicated `KVM_ALPN` QUIC connection to a paired device.
+    ///
+    /// Reuses any known direct IP addresses from an active paired session to
+    /// fast-path LAN direct connections before falling back to address lookup.
+    pub async fn connect_kvm(&self, remote_endpoint_id: &str) -> anyhow::Result<Connection> {
+        let remote = EndpointId::from_str(remote_endpoint_id)
+            .with_context(|| format!("invalid remote endpoint id: {remote_endpoint_id}"))?;
+        let allowed = self.access.read().await.allowed.contains(&remote);
+        if !allowed {
+            anyhow::bail!("KVM target device is not paired");
+        }
+        let stored_relay = self
+            .paired_store
+            .get(remote_endpoint_id)?
+            .filter(|d| d.pairing_status.is_active())
+            .ok_or_else(|| anyhow::anyhow!("KVM target device is not actively paired"))?
+            .relay_url;
+
+        let endpoint = {
+            let runtime = self.runtime.lock().await;
+            runtime.endpoint.clone()
+        };
+        let mut addr = build_control_connect_addr(&endpoint, remote, stored_relay.as_deref());
+
+        // Seed direct IP candidates observed on the live paired control connection
+        // so KVM establishes a direct LAN path without waiting on hole punching.
+        if let Some(live) = self.paired_connections.live_session(remote_endpoint_id).await {
+            for path in live.paths().iter() {
+                if path.is_ip() {
+                    addr.addrs.insert(path.remote_addr().clone());
+                }
+            }
+        }
+
+        self.connect_kvm_to_addr(addr).await
+    }
+
+    /// Opens a dedicated `KVM_ALPN` QUIC connection to an explicit [`iroh::EndpointAddr`].
+    pub async fn connect_kvm_to_addr(&self, addr: iroh::EndpointAddr) -> anyhow::Result<Connection> {
+        let endpoint = {
+            let runtime = self.runtime.lock().await;
+            runtime.endpoint.clone()
+        };
+        let conn = tokio::time::timeout(
+            Duration::from_secs(PRESENCE_CONNECT_TIMEOUT_SECS),
+            endpoint.connect(addr, KVM_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("timed out connecting KVM session"))??;
+        Ok(conn)
     }
 
     pub fn is_network_ready(&self) -> bool {
@@ -1405,6 +1563,340 @@ impl NodeService {
         };
 
         Ok(updated)
+    }
+
+    fn self_group_member(&self) -> ChatGroupMember {
+        ChatGroupMember {
+            endpoint_id: self.identity.endpoint_id().to_lowercase(),
+            display_name: self.identity.display_name(),
+            device_type: self.identity.device_type().to_string(),
+        }
+    }
+
+    fn resolve_paired_group_members(
+        &self,
+        member_endpoint_ids: Vec<String>,
+    ) -> anyhow::Result<Vec<ChatGroupMember>> {
+        let self_id = self.identity.endpoint_id().to_lowercase();
+        let mut out = Vec::new();
+        for raw_id in member_endpoint_ids {
+            let norm = raw_id.trim().to_lowercase();
+            if norm.is_empty() || norm == self_id {
+                continue;
+            }
+            let _parsed = EndpointId::from_str(&norm)?;
+            let device = self
+                .paired_store
+                .get(&norm)?
+                .filter(|d| d.pairing_status.is_active())
+                .with_context(|| format!("device {norm} is not an active paired peer"))?;
+            out.push(ChatGroupMember {
+                endpoint_id: device.endpoint_id.to_lowercase(),
+                display_name: device.display_name,
+                device_type: device.device_type,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn sync_group_to_peers(
+        &self,
+        group: &ChatGroupRecord,
+        action: GroupSyncAction,
+        peer_ids: &[String],
+    ) {
+        if peer_ids.is_empty() {
+            return;
+        }
+        let wire = group.to_wire();
+        let mut set = JoinSet::new();
+        for peer_id in peer_ids {
+            let peer_id = peer_id.trim().to_lowercase();
+            if peer_id.is_empty() {
+                continue;
+            }
+            let paired_connections = self.paired_connections.clone();
+            let identity = self.identity.clone();
+            let chat_store = self.chat_store.clone();
+            let wire = wire.clone();
+            set.spawn(async move {
+                let conn = paired_connections
+                    .live_session(&peer_id)
+                    .await
+                    .filter(|c| c.close_reason().is_none());
+                let Some(conn) = conn else {
+                    paired_connections.nudge_reconnect(&peer_id).await;
+                    return;
+                };
+                if deliver_group_sync_over_connection(&identity, &conn, action, &wire)
+                    .await
+                    .is_ok()
+                {
+                    let _ = chat_store.clear_pending_group_sync(&peer_id, &wire.id, wire.version);
+                }
+            });
+        }
+        while set.join_next().await.is_some() {}
+    }
+
+    /// Creates a new paired-mesh group chat and pushes metadata to online members.
+    pub async fn create_chat_group(
+        &self,
+        name: &str,
+        member_endpoint_ids: Vec<String>,
+    ) -> anyhow::Result<ChatGroupRecord> {
+        let other_members = self.resolve_paired_group_members(member_endpoint_ids)?;
+        let group = self
+            .chat_store
+            .create_group(name, self.self_group_member(), other_members)?;
+        let self_id = self.identity.endpoint_id().to_lowercase();
+        let peer_ids: Vec<String> = group
+            .members
+            .iter()
+            .filter(|m| m.endpoint_id != self_id)
+            .map(|m| m.endpoint_id.clone())
+            .collect();
+        self.sync_group_to_peers(&group, GroupSyncAction::Upsert, &peer_ids)
+            .await;
+        Ok(group)
+    }
+
+    /// Renames an active group chat and syncs the updated metadata to members.
+    pub async fn rename_chat_group(
+        &self,
+        group_id: &str,
+        new_name: &str,
+    ) -> anyhow::Result<ChatGroupRecord> {
+        let self_id = self.identity.endpoint_id().to_lowercase();
+        let group = self
+            .chat_store
+            .rename_group(group_id, &self_id, new_name)?;
+        let peer_ids: Vec<String> = group
+            .members
+            .iter()
+            .filter(|m| m.endpoint_id != self_id)
+            .map(|m| m.endpoint_id.clone())
+            .collect();
+        self.sync_group_to_peers(&group, GroupSyncAction::Upsert, &peer_ids)
+            .await;
+        Ok(group)
+    }
+
+    /// Adds paired devices to an active group chat and syncs updated membership.
+    pub async fn add_chat_group_members(
+        &self,
+        group_id: &str,
+        member_endpoint_ids: Vec<String>,
+    ) -> anyhow::Result<ChatGroupRecord> {
+        let new_members = self.resolve_paired_group_members(member_endpoint_ids)?;
+        let self_id = self.identity.endpoint_id().to_lowercase();
+        let (group, added) = self
+            .chat_store
+            .add_group_members(group_id, &self_id, new_members)?;
+        if !added.is_empty() {
+            let peer_ids: Vec<String> = group
+                .members
+                .iter()
+                .filter(|m| m.endpoint_id != self_id)
+                .map(|m| m.endpoint_id.clone())
+                .collect();
+            self.sync_group_to_peers(&group, GroupSyncAction::Upsert, &peer_ids)
+                .await;
+        }
+        Ok(group)
+    }
+
+    /// Leaves a group chat and notifies remaining members.
+    pub async fn leave_chat_group(&self, group_id: &str) -> anyhow::Result<ChatGroupRecord> {
+        let self_id = self.identity.endpoint_id().to_lowercase();
+        let (group, peer_ids) = self.chat_store.leave_group(group_id, &self_id)?;
+        self.sync_group_to_peers(&group, GroupSyncAction::Leave, &peer_ids)
+            .await;
+        Ok(group)
+    }
+
+    /// Deletes a group locally (sending a `Leave` sync first if not yet left).
+    pub async fn delete_chat_group(&self, group_id: &str) -> anyhow::Result<bool> {
+        let self_id = self.identity.endpoint_id().to_lowercase();
+        let (deleted, leave_notice) = self.chat_store.delete_group(group_id, &self_id)?;
+        if let Some((leave_group, peer_ids)) = leave_notice {
+            self.sync_group_to_peers(&leave_group, GroupSyncAction::Leave, &peer_ids)
+                .await;
+        }
+        Ok(deleted)
+    }
+
+    /// Sends a plain-text message to all paired members of a group over persistent
+    /// `CONTROL_ALPN` sessions, queueing offline paired peers and marking unpaired
+    /// members honestly without unauthorized relaying.
+    pub async fn send_group_text_message(
+        &self,
+        group_id: &str,
+        text: &str,
+        retry_message_id: Option<String>,
+    ) -> anyhow::Result<ChatGroupMessageRecord> {
+        validate_chat_text(text)?;
+        let group = self
+            .chat_store
+            .get_group(group_id)?
+            .context("Group not found")?;
+        anyhow::ensure!(!group.left, "You have left this group");
+
+        let self_id = self.identity.endpoint_id().to_lowercase();
+        let self_name = self.identity.display_name();
+        let allowed = self.access.read().await.allowed.clone();
+
+        let mut initial_deliveries = Vec::new();
+        let mut live_conns: HashMap<String, Connection> = HashMap::new();
+
+        for member in &group.members {
+            let member_id = member.endpoint_id.to_lowercase();
+            if member_id == self_id {
+                continue;
+            }
+            let is_paired = EndpointId::from_str(&member_id)
+                .ok()
+                .is_some_and(|id| allowed.contains(&id))
+                && self
+                    .paired_store
+                    .get(&member_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|d| d.pairing_status.is_active());
+            if !is_paired {
+                initial_deliveries.push(GroupMemberDelivery {
+                    endpoint_id: member_id,
+                    status: GroupMemberDeliveryStatus::Unpaired,
+                    error: Some("Peer is not paired with this device".to_string()),
+                });
+                continue;
+            }
+
+            let conn = match self.paired_connections.live_session(&member_id).await {
+                Some(c) if c.close_reason().is_none() => Some(c),
+                _ => self
+                    .paired_connections
+                    .wait_for_connection(&member_id, Duration::from_millis(250))
+                    .await
+                    .filter(|c| c.close_reason().is_none()),
+            };
+            if let Some(conn) = conn {
+                live_conns.insert(member_id.clone(), conn);
+                initial_deliveries.push(GroupMemberDelivery {
+                    endpoint_id: member_id,
+                    status: GroupMemberDeliveryStatus::Sending,
+                    error: None,
+                });
+            } else {
+                self.paired_connections.nudge_reconnect(&member_id).await;
+                initial_deliveries.push(GroupMemberDelivery {
+                    endpoint_id: member_id,
+                    status: GroupMemberDeliveryStatus::Queued,
+                    error: None,
+                });
+            }
+        }
+
+        let record = self.chat_store.prepare_group_send(
+            &group.id,
+            &self_id,
+            &self_name,
+            text,
+            retry_message_id.as_deref(),
+            initial_deliveries,
+        )?;
+
+        let mut set = JoinSet::new();
+        for delivery in &record.deliveries {
+            if delivery.status != GroupMemberDeliveryStatus::Sending {
+                continue;
+            }
+            let Some(conn) = live_conns.get(&delivery.endpoint_id).cloned() else {
+                continue;
+            };
+            let member_id = delivery.endpoint_id.clone();
+            let identity = self.identity.clone();
+            let chat_store = self.chat_store.clone();
+            let paired_connections = self.paired_connections.clone();
+            let group_clone = group.clone();
+            let record_clone = record.clone();
+
+            set.spawn(async move {
+                // Ensure any pending GroupSync for this peer/group lands first.
+                if let Ok(Some(pending_sync)) =
+                    chat_store.pending_group_sync_for_peer(&member_id, &group_clone.id)
+                {
+                    let wire = pending_sync
+                        .group_snapshot
+                        .unwrap_or_else(|| group_clone.to_wire());
+                    if deliver_group_sync_over_connection(
+                        &identity,
+                        &conn,
+                        pending_sync.action,
+                        &wire,
+                    )
+                    .await
+                    .is_ok()
+                    {
+                        let _ = chat_store.clear_pending_group_sync(
+                            &member_id,
+                            &group_clone.id,
+                            wire.version,
+                        );
+                    }
+                }
+
+                match deliver_group_text_over_connection(
+                    &identity,
+                    &conn,
+                    &group_clone.name,
+                    &record_clone,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        let _ = chat_store.update_group_member_status(
+                            &group_clone.id,
+                            &record_clone.id,
+                            &member_id,
+                            GroupMemberDeliveryStatus::Delivered,
+                            None,
+                            None,
+                        );
+                    }
+                    Err(_err) if conn.close_reason().is_some() => {
+                        let _ = chat_store.update_group_member_status(
+                            &group_clone.id,
+                            &record_clone.id,
+                            &member_id,
+                            GroupMemberDeliveryStatus::Queued,
+                            None,
+                            None,
+                        );
+                        paired_connections.nudge_reconnect(&member_id).await;
+                    }
+                    Err(err_msg) => {
+                        let _ = chat_store.update_group_member_status(
+                            &group_clone.id,
+                            &record_clone.id,
+                            &member_id,
+                            GroupMemberDeliveryStatus::Failed,
+                            Some(err_msg),
+                            None,
+                        );
+                    }
+                }
+            });
+        }
+        while set.join_next().await.is_some() {}
+
+        let latest = self
+            .chat_store
+            .list_group_messages(&group.id)?
+            .into_iter()
+            .find(|m| m.id == record.id && m.direction == crate::chat::ChatDirection::Send)
+            .unwrap_or(record);
+        Ok(latest)
     }
 
     /// Sends an already-minted share ticket to a nearby device — the same wire
@@ -2410,6 +2902,72 @@ pub(crate) async fn deliver_text_over_connection(
     }
 }
 
+pub(crate) async fn deliver_group_sync_over_connection(
+    identity: &DeviceIdentity,
+    conn: &Connection,
+    action: GroupSyncAction,
+    group: &ChatGroupWire,
+) -> Result<(), String> {
+    let wire = ControlMessage::GroupSync {
+        action,
+        group: group.clone(),
+        sender_name: identity.display_name(),
+    };
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| format!("Failed to open stream: {e}"))?;
+    write_message(&mut send, &wire)
+        .await
+        .map_err(|e| format!("Failed to send group sync: {e}"))?;
+    let _ = send.finish();
+
+    match tokio::time::timeout(Duration::from_secs(5), read_message(&mut recv)).await {
+        Ok(Ok(ControlMessage::GroupSyncAck {
+            group_id, version, ..
+        })) if group_id == group.id && version >= group.version => Ok(()),
+        Ok(Ok(_)) => Err("Unexpected group sync response from peer".to_string()),
+        Ok(Err(_)) => Err("Peer did not acknowledge group sync".to_string()),
+        Err(_) => Err("Group sync acknowledgement timed out".to_string()),
+    }
+}
+
+pub(crate) async fn deliver_group_text_over_connection(
+    identity: &DeviceIdentity,
+    conn: &Connection,
+    group_name: &str,
+    record: &ChatGroupMessageRecord,
+) -> Result<(), String> {
+    let wire = ControlMessage::GroupTextMessage {
+        group_id: record.group_id.clone(),
+        message_id: record.id.clone(),
+        text: record.text.clone(),
+        sent_at: record.created_at,
+        sender_name: identity.display_name(),
+        group_name: group_name.to_string(),
+    };
+
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| format!("Failed to open stream: {e}"))?;
+    write_message(&mut send, &wire)
+        .await
+        .map_err(|e| format!("Failed to send group text: {e}"))?;
+    let _ = send.finish();
+
+    match tokio::time::timeout(Duration::from_secs(5), read_message(&mut recv)).await {
+        Ok(Ok(ControlMessage::GroupTextAck {
+            group_id,
+            message_id,
+            ..
+        })) if group_id == record.group_id && message_id == record.id => Ok(()),
+        Ok(Ok(_)) => Err("Unexpected group response from peer".to_string()),
+        Ok(Err(_)) => Err("Peer did not acknowledge (offline or older app version)".to_string()),
+        Err(_) => Err("Delivery acknowledgement timed out".to_string()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn build_runtime(
     identity: Arc<DeviceIdentity>,
@@ -2424,6 +2982,7 @@ async fn build_runtime(
     app_handle: AppHandle,
     presence: Arc<std::sync::RwLock<HashMap<String, bool>>>,
     paired_connections: Arc<PairedConnectionManager>,
+    kvm_inbound_tx: Arc<RwLock<Option<mpsc::UnboundedSender<KvmIncomingConnection>>>>,
     network_ready: Arc<AtomicBool>,
     relay_mode: RelayMode,
     discovery_mode: DiscoveryModeOption,
@@ -2481,13 +3040,19 @@ async fn build_runtime(
         .secret_key(identity.secret_key.clone())
         .relay_mode(relay_mode.clone())
         .hooks(hook)
-        .alpns(vec![CONTROL_ALPN.to_vec()])
+        .alpns(vec![CONTROL_ALPN.to_vec(), KVM_ALPN.to_vec()])
         .bind()
         .await?;
 
     // Publish the node immediately after bind so pairing UI/API are available
     // without waiting on relay home connection (often several seconds on mobile).
     let home_relay_url = Arc::new(std::sync::RwLock::new(endpoint_home_relay_url(&endpoint)));
+
+    let kvm = KvmProtocol {
+        paired_store: paired_store.clone(),
+        access: access.clone(),
+        inbound_tx: kvm_inbound_tx,
+    };
 
     let control = ControlProtocol {
         ctx: ControlCtx {
@@ -2508,6 +3073,7 @@ async fn build_runtime(
 
     let router = Router::builder(endpoint.clone())
         .accept(CONTROL_ALPN, control)
+        .accept(KVM_ALPN, kvm)
         .spawn();
 
     let mark_network_ready = {

@@ -29,10 +29,10 @@ type TabsListProps = TabsListPrimitiveProps
 
 function TabsList({ className, ...props }: TabsListProps) {
 	return (
-		<TabsHighlightPrimitive className="absolute z-0 inset-0 border border-transparent rounded-md bg-background dark:border-input dark:bg-input/30 shadow-sm">
+		<TabsHighlightPrimitive className="absolute z-0 inset-0 rounded-[9px] border border-black/[0.04] bg-card shadow-[0_1px_3px_rgba(0,0,0,0.09),0_0.5px_1px_rgba(0,0,0,0.05)] dark:border-white/[0.08] dark:bg-white/[0.15] dark:shadow-[0_1px_3px_rgba(0,0,0,0.32)]">
 			<TabsListPrimitive
 				className={cn(
-					'bg-muted text-muted-foreground inline-flex h-9 w-fit items-center justify-center rounded-lg p-[3px]',
+					'bg-foreground/[0.06] dark:bg-white/[0.07] text-muted-foreground inline-flex h-9 w-fit items-center justify-center rounded-[12px] p-[3px]',
 					className
 				)}
 				{...props}
@@ -48,7 +48,7 @@ function TabsTrigger({ className, ...props }: TabsTriggerProps) {
 		<TabsHighlightItemPrimitive value={props.value} className="flex-1">
 			<TabsTriggerPrimitive
 				className={cn(
-					"data-[state=active]:text-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:outline-ring text-muted-foreground inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md w-full px-2 py-1 text-sm font-medium whitespace-nowrap transition-colors duration-500 ease-in-out focus-visible:ring-[3px] focus-visible:outline-1 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+					"data-[state=active]:text-foreground focus-visible:ring-primary/40 text-muted-foreground hover:text-foreground/85 inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-[9px] w-full px-3 py-1 text-[13px] font-medium whitespace-nowrap transition-colors duration-200 focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
 					className
 				)}
 				{...props}

@@ -97,14 +97,14 @@ export function RelayStatusButton() {
 	const iconClassName = cn(
 		isLoading && 'text-muted-foreground/50',
 		!isLoading && didFallBack && 'text-amber-500 dark:text-amber-400',
-		!isLoading && !didFallBack && displayKind === 'custom' && 'text-[#3660FD]',
+		!isLoading && !didFallBack && displayKind === 'custom' && 'text-primary',
 		!isLoading &&
 			!didFallBack &&
 			displayKind === 'public' &&
-			'text-muted-foreground',
+			'text-[#34c759] dark:text-[#30d158]',
 		!isLoading &&
 			(displayKind === 'disabled' || displayKind === 'unavailable') &&
-			'text-muted-foreground/40'
+			'text-muted-foreground/45'
 	)
 
 	const headingKey =
@@ -120,8 +120,8 @@ export function RelayStatusButton() {
 		<Popover>
 			<PopoverTrigger
 				className={buttonVariants({
-					size: 'icon-sm',
-					variant: 'outline',
+					size: 'icon-xs',
+					variant: 'ghost',
 				})}
 				aria-label={t('footer.relay.ariaLabel')}
 			>

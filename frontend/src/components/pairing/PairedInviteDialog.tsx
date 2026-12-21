@@ -118,6 +118,15 @@ export function PairedInviteDialog() {
 					<AlertDialogTitle>
 						{t('common:receiver.receiveFromPairedTitle')}
 					</AlertDialogTitle>
+					{invite?.chat_attachment?.groupId ? (
+						<div className="mt-1 inline-flex w-fit items-center rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+							{t('common:chat.fromGroupBadge', {
+								group:
+									invite.chat_attachment.groupName?.trim() ||
+									invite.chat_attachment.groupId.slice(0, 8),
+							})}
+						</div>
+					) : null}
 					<AlertDialogDescription>
 						{invite
 							? invite.total_size > 0

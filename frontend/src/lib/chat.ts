@@ -1,7 +1,11 @@
 import type {
 	ChatConversationSummary,
 	ChatDirection,
+	ChatGroupMessageRecord,
+	ChatGroupRecord,
+	ChatGroupSummary,
 	ChatMessageRecord,
+	GroupMemberDelivery,
 } from './chat-api.js'
 
 export const CHAT_MAX_TEXT_BYTES = 64 * 1024
@@ -272,4 +276,174 @@ export function applyIncomingChatUpdate(params: {
 				totalCount: (prevSummary?.totalCount ?? 0) + (isKnownUpdate ? 0 : 1),
 			}
 	return { messages, summary }
+}
+
+export function computeAllChatTotalUnread(
+	summariesByPeer: Record<string, ChatConversationSummary>,
+	groupsById: Record<string, ChatGroupSummary>
+): number {
+	let sum = computeChatTotalUnread(summariesByPeer)
+	for (const summary of Object.values(groupsById)) {
+		sum += summary.unreadCount
+	}
+	return sum
+}
+
+export function buildGroupSummaryFromMessages(
+	group: ChatGroupRecord,
+	messages: ChatGroupMessageRecord[]
+): ChatGroupSummary {
+	const unreadCount = messages.filter(
+		(m) => m.direction === 'receive' && m.unread
+	).length
+	return {
+		group,
+		lastMessage: messages.length > 0 ? messages[messages.length - 1] : null,
+		unreadCount,
+		totalCount: messages.length,
+	}
+}
+
+export function upsertGroupMessageList(
+	existing: ChatGroupMessageRecord[],
+	incoming: ChatGroupMessageRecord
+): ChatGroupMessageRecord[] {
+	const idx = existing.findIndex(
+		(m) => m.id === incoming.id && m.direction === incoming.direction
+	)
+	const next =
+		idx >= 0
+			? existing.map((m, i) => (i === idx ? incoming : m))
+			: [...existing, incoming]
+	let overflow = next.length - CHAT_MAX_MESSAGES_PER_PEER
+	if (overflow <= 0) return next
+	return next.filter((m, i) => {
+		const pending =
+			m.direction === 'send' &&
+			(m.status === 'queued' || m.status === 'sending')
+		if (overflow > 0 && !pending && i < next.length - 1) {
+			overflow--
+			return false
+		}
+		return true
+	})
+}
+
+export function filterGroupMessageList(
+	existing: ChatGroupMessageRecord[],
+	messageId: string,
+	direction?: ChatDirection
+): ChatGroupMessageRecord[] {
+	return existing.filter((m) =>
+		direction
+			? !(m.id === messageId && m.direction === direction)
+			: m.id !== messageId
+	)
+}
+
+export function applyIncomingGroupChatUpdate(params: {
+	groupId: string
+	fallbackGroupName?: string
+	rawMessage: ChatGroupMessageRecord
+	existingMessages: ChatGroupMessageRecord[]
+	prevSummary?: ChatGroupSummary
+	isGroupLoaded: boolean
+	markReadImmediately: boolean
+	isUpdate?: boolean
+}): {
+	messages: ChatGroupMessageRecord[]
+	summary: ChatGroupSummary
+} {
+	const {
+		groupId,
+		fallbackGroupName,
+		rawMessage,
+		existingMessages,
+		prevSummary,
+		isGroupLoaded,
+		markReadImmediately,
+		isUpdate = false,
+	} = params
+	const message: ChatGroupMessageRecord = {
+		...rawMessage,
+		groupId,
+		unread: markReadImmediately ? false : rawMessage.unread,
+	}
+	const alreadyExists = existingMessages.some(
+		(m) => m.id === message.id && m.direction === message.direction
+	)
+	const isKnownUpdate = alreadyExists || isUpdate
+	const messages = upsertGroupMessageList(existingMessages, message)
+	const nextUnread = markReadImmediately
+		? 0
+		: (prevSummary?.unreadCount ?? 0) +
+			(message.direction === 'receive' && !isKnownUpdate ? 1 : 0)
+	const isSameAsLast =
+		prevSummary?.lastMessage?.id === message.id &&
+		prevSummary?.lastMessage?.direction === message.direction
+	const nextLastMessage =
+		isKnownUpdate && prevSummary?.lastMessage && !isSameAsLast
+			? prevSummary.lastMessage
+			: message
+	const group: ChatGroupRecord = prevSummary?.group ?? {
+		id: groupId,
+		name: fallbackGroupName?.trim() || groupId.slice(0, 8),
+		createdBy: rawMessage.senderEndpointId,
+		createdAt: rawMessage.createdAt,
+		updatedAt: rawMessage.createdAt,
+		version: 0,
+		members: [],
+		left: false,
+	}
+	const summary: ChatGroupSummary = isGroupLoaded
+		? buildGroupSummaryFromMessages(group, messages)
+		: {
+				group,
+				lastMessage: nextLastMessage,
+				unreadCount: nextUnread,
+				totalCount: (prevSummary?.totalCount ?? 0) + (isKnownUpdate ? 0 : 1),
+			}
+	return { messages, summary }
+}
+
+export interface GroupDeliveryCounts {
+	total: number
+	delivered: number
+	queued: number
+	sending: number
+	failed: number
+	unpaired: number
+}
+
+export function getGroupDeliveryCounts(
+	deliveries: GroupMemberDelivery[]
+): GroupDeliveryCounts {
+	const counts: GroupDeliveryCounts = {
+		total: deliveries.length,
+		delivered: 0,
+		queued: 0,
+		sending: 0,
+		failed: 0,
+		unpaired: 0,
+	}
+	for (const d of deliveries) {
+		switch (d.status) {
+			case 'delivered':
+				counts.delivered += 1
+				break
+			case 'queued':
+				counts.queued += 1
+				break
+			case 'sending':
+				counts.sending += 1
+				break
+			case 'failed':
+				counts.failed += 1
+				break
+			case 'unpaired':
+				counts.unpaired += 1
+				break
+		}
+	}
+	return counts
 }
