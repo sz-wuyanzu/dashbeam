@@ -397,7 +397,7 @@ jobs:
     needs: prepare-release
     permissions:
       contents: write
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
