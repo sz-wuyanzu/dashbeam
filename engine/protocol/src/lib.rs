@@ -24,8 +24,9 @@ pub use kvm::{
     read_kvm_message, sha256_hex, write_kvm_message, KvmClipboardPayload, KvmControlMessage,
     KvmEdge, KvmInputEvent, KvmMouseButton, KvmOs, KvmScreenMetrics, KvmTransportPath, KVM_ALPN,
     KVM_KEEPALIVE_INTERVAL_MS, KVM_MAX_CLIPBOARD_BYTES, KVM_MAX_CONTROL_FRAME_BYTES,
-    KVM_MAX_FRAME_BYTES, KVM_MAX_INPUT_BATCH_LEN, KVM_MAX_TEXT_FIELD_BYTES,
-    KVM_MAX_TEXT_INPUT_BYTES, KVM_PROTOCOL_VERSION, KVM_WATCHDOG_TIMEOUT_MS,
+    KVM_MAX_FRAME_BYTES, KVM_MAX_IMAGE_CLIPBOARD_BYTES, KVM_MAX_INPUT_BATCH_LEN,
+    KVM_MAX_TEXT_FIELD_BYTES, KVM_MAX_TEXT_INPUT_BYTES, KVM_PROTOCOL_VERSION,
+    KVM_WATCHDOG_TIMEOUT_MS,
 };
 pub use identity::{
     default_device_type, default_display_name, detect_os, device_type_from_chassis,

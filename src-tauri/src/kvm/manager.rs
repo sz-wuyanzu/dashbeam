@@ -35,6 +35,13 @@ use super::{current_kvm_os, current_kvm_platform_name, is_kvm_platform_supported
 
 const CONTROLLED_AUTH_TIMEOUT_SECS: u64 = 45;
 const EDGE_TRIGGER_THRESHOLD_PX: f64 = 2.0;
+const KVM_DISCONNECT_REASON_HOST_MANUAL: &str = "host_manual_disconnect";
+const KVM_DISCONNECT_REASON_SCREEN_LOCKED: &str = "host_screen_locked";
+const EDGE_REENTRY_COOLDOWN_MS: u64 = 160;
+const HOST_MANUAL_DISCONNECT_COOLDOWN_MS: u64 = 5_000;
+const SCREEN_LOCKED_COOLDOWN_MS: u64 = 2_000;
+const REMOTE_DROP_COOLDOWN_MS: u64 = 800;
+const CONNECT_ERROR_COOLDOWN_MS: u64 = 1_500;
 
 #[derive(Debug, Clone, Copy)]
 struct AuthDecision {
@@ -87,6 +94,8 @@ struct CaptureRuntimeState {
     held_local_keys: HashSet<u16>,
     edge_dwell: Option<EdgeDwellState>,
     crossing_pending: Option<Instant>,
+    reentry_cooldown_until: Option<Instant>,
+    peer_reentry_cooldowns: HashMap<String, Instant>,
     active_remote: Option<ActiveRemoteTrack>,
 }
 
@@ -104,6 +113,8 @@ impl CaptureRuntimeState {
             held_local_keys: HashSet::new(),
             edge_dwell: None,
             crossing_pending: None,
+            reentry_cooldown_until: None,
+            peer_reentry_cooldowns: HashMap::new(),
             active_remote: None,
         }
     }
@@ -137,6 +148,13 @@ enum ControllerSignal {
         remote_id: String,
     },
     ManualRelease,
+    RemoteDisconnected {
+        remote_id: String,
+    },
+    RemoteMetricsUpdated {
+        remote_id: String,
+        metrics: KvmScreenMetrics,
+    },
     ReleaseAndAck(oneshot::Sender<()>),
 }
 
@@ -164,7 +182,7 @@ impl ActiveControllerLink {
 struct ControlledSessionHandle {
     peer_id: String,
     peer_os: KvmOs,
-    cancel_tx: Option<oneshot::Sender<()>>,
+    cancel_tx: Option<oneshot::Sender<String>>,
     connection: iroh::endpoint::Connection,
 }
 
@@ -525,7 +543,7 @@ impl KvmManager {
 
         if let Some(mut handle) = disconnect_handle {
             if let Some(cancel) = handle.cancel_tx.take() {
-                let _ = cancel.send(());
+                let _ = cancel.send("kvm trust revoked".to_string());
             }
             handle.connection.close(403u32.into(), b"kvm trust revoked");
         }
@@ -553,17 +571,37 @@ impl KvmManager {
 
     pub async fn release_control(self: &Arc<Self>) -> Result<KvmStateSnapshot, String> {
         // Controller side: send release signal & immediately drop local cursor suppression.
-        let (controller_tx, controlled_handle) = {
+        // Controlled side (Option A): explicitly notify the controller and pause
+        // Controlled receiving so the remote controller cannot silently auto-reconnect.
+        let (controller_tx, controlled_handle, updated_prefs, paused_controlled_mode) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cap) = st.capture_handle.as_ref() {
                 cap.set_suppressed(false, None);
             }
             let controlled = st.active_controlled.take();
-            (st.controller_signal_tx.clone(), controlled)
+            let mut updated_prefs = None;
+            let mut paused_controlled_mode = false;
+            if let Some(ref handle) = controlled {
+                let was_controlled_role = st.config.preferences.role == KvmRole::Controlled;
+                if apply_host_manual_disconnect_policy(&mut st.config.preferences, handle.peer_os) {
+                    let _ = self.store.save(&st.config);
+                    updated_prefs = Some(st.config.preferences.clone());
+                    paused_controlled_mode = was_controlled_role;
+                }
+            }
+            (
+                st.controller_signal_tx.clone(),
+                controlled,
+                updated_prefs,
+                paused_controlled_mode,
+            )
         };
 
         {
             let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(prefs) = updated_prefs {
+                cap.update_preferences(prefs);
+            }
             cap.active_remote = None;
             cap.edge_dwell = None;
             cap.crossing_pending = None;
@@ -575,16 +613,26 @@ impl KvmManager {
 
         if let Some(mut handle) = controlled_handle {
             if let Some(cancel) = handle.cancel_tx.take() {
-                let _ = cancel.send(());
+                let _ = cancel.send(KVM_DISCONNECT_REASON_HOST_MANUAL.to_string());
             }
-            handle
-                .connection
-                .close(0u32.into(), b"kvm released by host");
+            // Allow the inbound handler a brief window to flush Disconnect over QUIC
+            // before forcing the transport closed as a fallback.
+            let conn = handle.connection.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                if conn.close_reason().is_none() {
+                    conn.close(0u32.into(), KVM_DISCONNECT_REASON_HOST_MANUAL.as_bytes());
+                }
+            });
+        }
+
+        if paused_controlled_mode {
+            self.reconcile_runtime().await;
         }
 
         self.set_session_status(KvmActiveSessionStatus::default())
             .await;
-        Ok(self.get_state_snapshot().await)
+        Ok(self.broadcast_state().await)
     }
 
     pub fn preview_edge_glow(&self, edge: KvmEdge, anchor_percent: f64, target_name: String) {
@@ -684,6 +732,19 @@ impl KvmManager {
         let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
         cap.local_rect = local_rect;
         cap.remotes = entries;
+        let updated_active = cap.active_remote.as_ref().and_then(|active| {
+            cap.remotes
+                .iter()
+                .find(|r| r.id == active.remote_id)
+                .map(|r| (r.edge, r.remote_rect.clone()))
+        });
+        if let (Some(active), Some((edge, new_rect))) = (cap.active_remote.as_mut(), updated_active)
+        {
+            active.edge_on_local = edge;
+            if active.remote_rect != new_rect {
+                remap_active_remote_for_rect(active, new_rect);
+            }
+        }
     }
 
     async fn reconcile_runtime(self: &Arc<Self>) {
@@ -801,7 +862,7 @@ impl KvmManager {
         };
         if let Some(mut h) = handle {
             if let Some(cancel) = h.cancel_tx.take() {
-                let _ = cancel.send(());
+                let _ = cancel.send("kvm role switched".to_string());
             }
             h.connection.close(0u32.into(), b"kvm role switched");
         }
@@ -822,7 +883,7 @@ impl KvmManager {
         };
         if let Some(mut h) = handle {
             if let Some(cancel) = h.cancel_tx.take() {
-                let _ = cancel.send(());
+                let _ = cancel.send("mobile kvm disabled".to_string());
             }
             h.connection.close(0u32.into(), b"mobile kvm disabled");
         }
@@ -850,7 +911,12 @@ impl KvmManager {
         }
         let _ = self.app.emit("kvm-session-changed", &status);
         crate::tray::refresh_kvm_status(&self.app);
-        self.broadcast_state().await;
+        // Broadcast full state asynchronously so rapid screen crossings never stall
+        // waiting on `query_node_devices()` inside `run_controller_loop`.
+        let mgr = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            mgr.broadcast_state().await;
+        });
     }
 
     async fn refresh_active_session_link(self: &Arc<Self>, peer_id: &str, quality: KvmLinkQuality) {
@@ -971,7 +1037,9 @@ impl KvmManager {
             }
             ControllerSignal::ManualSwitch { remote_id } => {
                 let target_edge = {
-                    let cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+                    cap.peer_reentry_cooldowns.remove(&remote_id);
+                    cap.reentry_cooldown_until = None;
                     cap.remotes
                         .iter()
                         .find(|r| r.id == remote_id)
@@ -1004,11 +1072,17 @@ impl KvmManager {
                     .await;
                 } else {
                     let first_target = {
-                        let cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
-                        cap.remotes
+                        let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+                        cap.reentry_cooldown_until = None;
+                        let target = cap
+                            .remotes
                             .iter()
                             .find(|r| r.online && r.enabled)
-                            .map(|r| (r.id.clone(), r.edge))
+                            .map(|r| (r.id.clone(), r.edge));
+                        if let Some((ref id, _)) = target {
+                            cap.peer_reentry_cooldowns.remove(id);
+                        }
+                        target
                     };
                     if let Some((remote_id, edge)) = first_target {
                         self.enter_remote_screen(
@@ -1042,6 +1116,23 @@ impl KvmManager {
             }
             ControllerSignal::PanicRelease | ControllerSignal::ManualRelease => {
                 self.perform_controller_release(active_link).await;
+            }
+            ControllerSignal::RemoteDisconnected { remote_id } => {
+                if active_link
+                    .as_ref()
+                    .is_some_and(|link| link.peer_id == remote_id)
+                {
+                    if let Some(link) = active_link.take() {
+                        link.abort_all();
+                    }
+                }
+            }
+            ControllerSignal::RemoteMetricsUpdated { remote_id, metrics } => {
+                if let Some(link) = active_link.as_mut() {
+                    if link.peer_id == remote_id {
+                        link.remote_metrics = metrics.sanitized();
+                    }
+                }
             }
             ControllerSignal::ReleaseAndAck(ack) => {
                 self.perform_controller_release(active_link).await;
@@ -1137,7 +1228,15 @@ impl KvmManager {
                 }
                 Err(err) => {
                     tracing::warn!(%err, remote_id, "failed to establish KVM controller session");
-                    self.clear_crossing_pending();
+                    {
+                        let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+                        cap.crossing_pending = None;
+                        cap.edge_dwell = None;
+                        cap.peer_reentry_cooldowns.insert(
+                            remote_id.to_string(),
+                            Instant::now() + Duration::from_millis(CONNECT_ERROR_COOLDOWN_MS),
+                        );
+                    }
                     self.set_runtime_error(Some(err));
                     self.set_session_status(KvmActiveSessionStatus::default())
                         .await;
@@ -1230,12 +1329,13 @@ impl KvmManager {
         let virtual_y = remote_rect.y as f64
             + entry_norm_y.clamp(0.0, 1.0) * (remote_rect.height as f64 - 1.0).max(1.0);
 
-        self.set_local_suppression(true, Some(anchor));
-
+        // Publish active_remote BEFORE enabling local suppression so the hook
+        // thread can never observe `suppressed == true` with `active_remote == None`.
         {
             let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
             cap.edge_dwell = None;
             cap.crossing_pending = None;
+            cap.reentry_cooldown_until = None;
             cap.active_remote = Some(ActiveRemoteTrack {
                 remote_id: link.peer_id.clone(),
                 remote_os: link.peer_os,
@@ -1245,6 +1345,8 @@ impl KvmManager {
                 virtual_y,
             });
         }
+
+        self.set_local_suppression(true, Some(anchor));
 
         if prefs.edge_feedback_mode == KvmEdgeFeedbackMode::Glow {
             edge_glow::trigger_edge_glow(
@@ -1286,6 +1388,8 @@ impl KvmManager {
             cap.active_remote = None;
             cap.edge_dwell = None;
             cap.crossing_pending = None;
+            cap.reentry_cooldown_until =
+                Some(Instant::now() + Duration::from_millis(EDGE_REENTRY_COOLDOWN_MS));
         }
         self.set_local_suppression(false, Some(local_return));
 
@@ -1441,6 +1545,8 @@ impl KvmManager {
 
         let mgr_reader = Arc::clone(self);
         let peer_id_for_reader = remote_id.to_string();
+        let peer_name_for_reader = peer_name.clone();
+        let reader_conn = conn.clone();
         let reader_task = tauri::async_runtime::spawn(async move {
             loop {
                 match read_kvm_message(&mut recv).await {
@@ -1455,42 +1561,91 @@ impl KvmManager {
                         }
                     }
                     Ok(KvmControlMessage::ScreenMetricsUpdate { screen }) => {
-                        {
+                        let sanitized = screen.sanitized();
+                        let (layout_edge_offset, signal_tx) = {
                             let mut st = mgr_reader.state.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(entry) =
+                            let edge_offset = if let Some(entry) =
                                 st.config.remote_layouts.get_mut(&peer_id_for_reader)
                             {
-                                entry.screen = screen.sanitized();
+                                entry.screen = sanitized;
+                                Some((entry.edge, entry.offset))
+                            } else {
+                                None
+                            };
+                            if edge_offset.is_some() {
                                 let _ = mgr_reader.store.save(&st.config);
                             }
+                            (edge_offset, st.controller_signal_tx.clone())
+                        };
+                        if let Some(tx) = signal_tx {
+                            let _ = tx.send(ControllerSignal::RemoteMetricsUpdated {
+                                remote_id: peer_id_for_reader.clone(),
+                                metrics: sanitized,
+                            });
                         }
-                        mgr_reader.broadcast_state().await;
-                    }
-                    Ok(KvmControlMessage::Pong { .. }) => {}
-                    Ok(KvmControlMessage::Disconnect { .. }) | Err(_) => {
-                        // Peer disconnected: release local cursor suppression immediately!
-                        let was_controlling_this_peer = {
+                        {
                             let mut cap = mgr_reader
                                 .capture_state
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
-                            if cap
-                                .active_remote
-                                .as_ref()
-                                .is_some_and(|a| a.remote_id == peer_id_for_reader)
+                            let local_size = LogicalSize {
+                                width: cap.local_rect.width,
+                                height: cap.local_rect.height,
+                            };
+                            let updated_rect = if let Some(remote) =
+                                cap.remotes.iter_mut().find(|r| r.id == peer_id_for_reader)
                             {
-                                cap.active_remote = None;
-                                true
+                                let (edge, offset) = layout_edge_offset.unwrap_or_else(|| {
+                                    let off = if layout::is_vertical_edge(remote.edge) {
+                                        remote.remote_rect.y
+                                    } else {
+                                        remote.remote_rect.x
+                                    };
+                                    (remote.edge, off)
+                                });
+                                let new_rect = layout::compute_remote_rect(
+                                    local_size, &remote.id, sanitized, edge, offset,
+                                );
+                                remote.edge = edge;
+                                remote.remote_rect = new_rect.clone();
+                                Some((edge, new_rect))
                             } else {
-                                false
+                                None
+                            };
+                            if let Some((edge, new_rect)) = updated_rect {
+                                if let Some(active) = cap.active_remote.as_mut() {
+                                    if active.remote_id == peer_id_for_reader {
+                                        active.edge_on_local = edge;
+                                        remap_active_remote_for_rect(active, new_rect);
+                                    }
+                                }
                             }
-                        };
-                        if was_controlling_this_peer {
-                            mgr_reader.set_local_suppression(false, None);
-                            mgr_reader
-                                .set_session_status(KvmActiveSessionStatus::default())
-                                .await;
                         }
+                        let mgr_broadcast = Arc::clone(&mgr_reader);
+                        tauri::async_runtime::spawn(async move {
+                            mgr_broadcast.broadcast_state().await;
+                        });
+                    }
+                    Ok(KvmControlMessage::Pong { .. }) => {}
+                    Ok(KvmControlMessage::Disconnect { reason }) => {
+                        mgr_reader
+                            .handle_remote_peer_disconnected(
+                                &peer_id_for_reader,
+                                &peer_name_for_reader,
+                                Some(reason),
+                            )
+                            .await;
+                        break;
+                    }
+                    Err(_) => {
+                        let close_reason = reader_conn.close_reason().map(|r| r.to_string());
+                        mgr_reader
+                            .handle_remote_peer_disconnected(
+                                &peer_id_for_reader,
+                                &peer_name_for_reader,
+                                close_reason,
+                            )
+                            .await;
                         break;
                     }
                     Ok(_) => {}
@@ -1519,11 +1674,19 @@ impl KvmManager {
                         reason: "relay disabled by kvm policy".to_string(),
                     });
                     keepalive_conn.close(403u32.into(), b"relay disabled by kvm policy");
-                    let was_controlling = {
+                    let (was_controlling, safe_center) = {
                         let mut cap = mgr_keepalive
                             .capture_state
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
+                        let center = (
+                            (cap.local_rect.width as f64 / 2.0).max(16.0),
+                            (cap.local_rect.height as f64 / 2.0).max(16.0),
+                        );
+                        cap.peer_reentry_cooldowns.insert(
+                            peer_id_for_keepalive.clone(),
+                            Instant::now() + Duration::from_millis(REMOTE_DROP_COOLDOWN_MS),
+                        );
                         if cap
                             .active_remote
                             .as_ref()
@@ -1532,13 +1695,13 @@ impl KvmManager {
                             cap.active_remote = None;
                             cap.edge_dwell = None;
                             cap.crossing_pending = None;
-                            true
+                            (true, center)
                         } else {
-                            false
+                            (false, center)
                         }
                     };
                     if was_controlling {
-                        mgr_keepalive.set_local_suppression(false, None);
+                        mgr_keepalive.set_local_suppression(false, Some(safe_center));
                         mgr_keepalive.set_runtime_error(Some(
                             "LAN direct path lost (connection fell back to Relay while 'Allow Relay Connection' is disabled)"
                                 .to_string(),
@@ -1547,6 +1710,7 @@ impl KvmManager {
                             .set_session_status(KvmActiveSessionStatus::default())
                             .await;
                     }
+                    mgr_keepalive.notify_remote_disconnected(&peer_id_for_keepalive);
                     break;
                 }
                 mgr_keepalive
@@ -1580,6 +1744,97 @@ impl KvmManager {
             writer_task,
             keepalive_task,
         })
+    }
+
+    fn notify_remote_disconnected(&self, peer_id: &str) {
+        let tx = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.controller_signal_tx.clone()
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(ControllerSignal::RemoteDisconnected {
+                remote_id: peer_id.to_string(),
+            });
+        }
+    }
+
+    async fn handle_remote_peer_disconnected(
+        self: &Arc<Self>,
+        peer_id: &str,
+        peer_name: &str,
+        reason: Option<String>,
+    ) {
+        let is_host_manual = reason
+            .as_deref()
+            .is_some_and(|r| r.contains(KVM_DISCONNECT_REASON_HOST_MANUAL));
+        let is_screen_locked = reason
+            .as_deref()
+            .is_some_and(|r| r.contains(KVM_DISCONNECT_REASON_SCREEN_LOCKED));
+        let cooldown_ms = if is_host_manual {
+            HOST_MANUAL_DISCONNECT_COOLDOWN_MS
+        } else if is_screen_locked {
+            SCREEN_LOCKED_COOLDOWN_MS
+        } else {
+            REMOTE_DROP_COOLDOWN_MS
+        };
+
+        let (was_controlling_this_peer, safe_center) = {
+            let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+            let center = (
+                (cap.local_rect.width as f64 / 2.0).max(16.0),
+                (cap.local_rect.height as f64 / 2.0).max(16.0),
+            );
+            cap.peer_reentry_cooldowns.insert(
+                peer_id.to_string(),
+                Instant::now() + Duration::from_millis(cooldown_ms),
+            );
+            if cap
+                .active_remote
+                .as_ref()
+                .is_some_and(|a| a.remote_id == peer_id)
+            {
+                cap.active_remote = None;
+                cap.edge_dwell = None;
+                cap.crossing_pending = None;
+                (true, center)
+            } else {
+                (false, center)
+            }
+        };
+
+        let label = if peer_name.trim().is_empty() {
+            "Controlled device"
+        } else {
+            peer_name
+        };
+        let disconnect_notice = if is_host_manual {
+            Some(format!(
+                "{label} disconnected the KVM session and paused Controlled mode"
+            ))
+        } else if is_screen_locked {
+            Some(format!("{label} locked its screen; KVM session paused"))
+        } else {
+            None
+        };
+
+        if was_controlling_this_peer {
+            // Move local cursor to screen center so it never sits on the edge
+            // and immediately bounces back into the disconnected peer.
+            self.set_local_suppression(false, Some(safe_center));
+            if let Some(notice) = disconnect_notice {
+                self.set_runtime_error(Some(notice));
+            }
+            self.set_session_status(KvmActiveSessionStatus::default())
+                .await;
+        } else if let Some(notice) = disconnect_notice {
+            self.set_runtime_error(Some(notice));
+            let mgr = Arc::clone(self);
+            tauri::async_runtime::spawn(async move {
+                mgr.broadcast_state().await;
+            });
+        }
+
+        self.notify_remote_disconnected(peer_id);
     }
 
     // ---- Controlled (被控端) Inbound Handler ----
@@ -1812,7 +2067,7 @@ impl KvmManager {
         let is_mobile_controller = controller_os == KvmOs::Android;
 
         // Register this active controlled session (replacing any previous one).
-        let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+        let (cancel_tx, mut cancel_rx) = oneshot::channel::<String>();
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut prev) = st.active_controlled.replace(ControlledSessionHandle {
@@ -1822,7 +2077,7 @@ impl KvmManager {
                 connection: incoming.connection.clone(),
             }) {
                 if let Some(c) = prev.cancel_tx.take() {
-                    let _ = c.send(());
+                    let _ = c.send("replaced by newer kvm session".to_string());
                 }
                 prev.connection
                     .close(0u32.into(), b"replaced by newer kvm session");
@@ -1830,7 +2085,8 @@ impl KvmManager {
         }
 
         let mut held = HeldInputState::default();
-        backend::sync_cursor_from_os(local_metrics, &mut held);
+        let mut last_reported_metrics = local_metrics;
+        backend::sync_cursor_from_os(last_reported_metrics, &mut held);
         let mut screen_active = false;
         let mut last_activity = Instant::now();
         let mut last_entry_edge = KvmEdge::Left;
@@ -1839,14 +2095,68 @@ impl KvmManager {
 
         loop {
             tokio::select! {
-                _ = &mut cancel_rx => {
+                cancel_res = &mut cancel_rx => {
+                    let reason = cancel_res
+                        .unwrap_or_else(|_| KVM_DISCONNECT_REASON_HOST_MANUAL.to_string());
+                    let live_metrics = backend::primary_screen_metrics();
+                    backend::release_all_held(live_metrics, &mut held);
+                    let _ = write_kvm_message(
+                        &mut send,
+                        &KvmControlMessage::Disconnect {
+                            reason: reason.clone(),
+                        },
+                    )
+                    .await;
+                    let _ = send.finish();
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    incoming.connection.close(0u32.into(), reason.as_bytes());
                     break;
                 }
                 _ = watchdog.tick() => {
+                    if backend::is_screen_locked() {
+                        tracing::info!(
+                            peer = %incoming.peer_endpoint_id,
+                            "Controlled screen locked; releasing held keys and pausing KVM session"
+                        );
+                        backend::release_all_held(last_reported_metrics, &mut held);
+                        let _ = write_kvm_message(
+                            &mut send,
+                            &KvmControlMessage::Disconnect {
+                                reason: KVM_DISCONNECT_REASON_SCREEN_LOCKED.to_string(),
+                            },
+                        )
+                        .await;
+                        let _ = send.finish();
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        incoming
+                            .connection
+                            .close(0u32.into(), KVM_DISCONNECT_REASON_SCREEN_LOCKED.as_bytes());
+                        break;
+                    }
+                    let live_metrics = backend::primary_screen_metrics();
+                    if screen_metrics_changed(last_reported_metrics, live_metrics) {
+                        remap_held_pointer_for_metrics(&mut held, last_reported_metrics, live_metrics);
+                        last_reported_metrics = live_metrics;
+                        if write_kvm_message(
+                            &mut send,
+                            &KvmControlMessage::ScreenMetricsUpdate {
+                                screen: live_metrics,
+                            },
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
+                        let mgr_broadcast = Arc::clone(&self);
+                        tauri::async_runtime::spawn(async move {
+                            mgr_broadcast.broadcast_state().await;
+                        });
+                    }
                     let quality = inspect_connection_link(&incoming.connection);
                     let current_prefs = self.current_preferences();
                     if should_disconnect_for_relay_policy(quality.path, current_prefs.allow_relay) {
-                        backend::release_all_held(local_metrics, &mut held);
+                        backend::release_all_held(last_reported_metrics, &mut held);
                         let _ = write_kvm_message(
                             &mut send,
                             &KvmControlMessage::Disconnect {
@@ -1876,7 +2186,7 @@ impl KvmManager {
                             peer = %incoming.peer_endpoint_id,
                             "KVM watchdog timeout reached; releasing all held keys and buttons"
                         );
-                        backend::release_all_held(local_metrics, &mut held);
+                        backend::release_all_held(last_reported_metrics, &mut held);
                         screen_active = false;
                         self.set_session_status(KvmActiveSessionStatus::default()).await;
                     }
@@ -1910,7 +2220,7 @@ impl KvmManager {
                                 quality.path,
                                 current_prefs.allow_relay,
                             ) {
-                                backend::release_all_held(local_metrics, &mut held);
+                                backend::release_all_held(last_reported_metrics, &mut held);
                                 let _ = write_kvm_message(
                                     &mut send,
                                     &KvmControlMessage::Disconnect {
@@ -1927,10 +2237,50 @@ impl KvmManager {
                                 ));
                                 break;
                             }
+                            if backend::is_screen_locked() {
+                                backend::release_all_held(last_reported_metrics, &mut held);
+                                let _ = write_kvm_message(
+                                    &mut send,
+                                    &KvmControlMessage::Disconnect {
+                                        reason: KVM_DISCONNECT_REASON_SCREEN_LOCKED.to_string(),
+                                    },
+                                )
+                                .await;
+                                let _ = send.finish();
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                                incoming.connection.close(
+                                    0u32.into(),
+                                    KVM_DISCONNECT_REASON_SCREEN_LOCKED.as_bytes(),
+                                );
+                                break;
+                            }
                             last_activity = Instant::now();
                             screen_active = true;
                             last_entry_edge = entry_edge;
                             let live_metrics = backend::primary_screen_metrics();
+                            if screen_metrics_changed(last_reported_metrics, live_metrics) {
+                                remap_held_pointer_for_metrics(
+                                    &mut held,
+                                    last_reported_metrics,
+                                    live_metrics,
+                                );
+                                last_reported_metrics = live_metrics;
+                                if write_kvm_message(
+                                    &mut send,
+                                    &KvmControlMessage::ScreenMetricsUpdate {
+                                        screen: live_metrics,
+                                    },
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    break;
+                                }
+                                let mgr_broadcast = Arc::clone(&self);
+                                tauri::async_runtime::spawn(async move {
+                                    mgr_broadcast.broadcast_state().await;
+                                });
+                            }
 
                             if current_prefs.clipboard_sync {
                                 if let Some(payload) = clipboard {
@@ -1985,6 +2335,29 @@ impl KvmManager {
                         Ok(KvmControlMessage::InputBatch { events, .. }) => {
                             last_activity = Instant::now();
                             let live_metrics = backend::primary_screen_metrics();
+                            if screen_metrics_changed(last_reported_metrics, live_metrics) {
+                                remap_held_pointer_for_metrics(
+                                    &mut held,
+                                    last_reported_metrics,
+                                    live_metrics,
+                                );
+                                last_reported_metrics = live_metrics;
+                                if write_kvm_message(
+                                    &mut send,
+                                    &KvmControlMessage::ScreenMetricsUpdate {
+                                        screen: live_metrics,
+                                    },
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    break;
+                                }
+                                let mgr_broadcast = Arc::clone(&self);
+                                tauri::async_runtime::spawn(async move {
+                                    mgr_broadcast.broadcast_state().await;
+                                });
+                            }
                             for ev in &events {
                                 backend::inject_event(ev, live_metrics, &mut held);
                             }
@@ -2062,7 +2435,10 @@ impl KvmManager {
                                         .clipboard_guard
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner());
-                                    guard.capture_on_demand(current_prefs.clipboard_max_bytes())
+                                    guard.capture_on_demand(
+                                        current_prefs.clipboard_max_bytes(),
+                                        !is_mobile_controller,
+                                    )
                                 };
                                 if let Some(clip) = outbound {
                                     if write_kvm_message(
@@ -2214,6 +2590,10 @@ fn handle_captured_event(
                         state.preferences.corner_dead_zone_px,
                     );
                     if result.allowed {
+                        state.edge_dwell = None;
+                        state.crossing_pending = Some(Instant::now());
+                        state.reentry_cooldown_until =
+                            Some(Instant::now() + Duration::from_millis(EDGE_REENTRY_COOLDOWN_MS));
                         drop(state);
                         suppression.set_suppressed(false, None);
                         let _ = sig_tx.send(ControllerSignal::ReturnToLocal {
@@ -2287,12 +2667,23 @@ fn handle_captured_event(
 
     // Branch B: Controlling local screen -> monitor boundary edges for smooth crossing!
     if let KvmCapturedEvent::PointerMove { x, y, .. } = event {
-        // Avoid duplicate crossing triggers while a handshake is already in flight.
+        // Avoid duplicate crossing triggers while a handshake or return warp is in flight.
         if let Some(pending_since) = state.crossing_pending {
             if pending_since.elapsed() < Duration::from_secs(5) {
                 return false;
             }
             state.crossing_pending = None;
+        }
+
+        // Enforce a brief anti-bounce cooldown right after returning to local screen so
+        // sliding inside the edge glow cannot oscillate rapidly between screens.
+        let now = Instant::now();
+        if let Some(until) = state.reentry_cooldown_until {
+            if now < until {
+                state.edge_dwell = None;
+                return false;
+            }
+            state.reentry_cooldown_until = None;
         }
 
         let local_w = state.local_rect.width as f64;
@@ -2315,9 +2706,17 @@ fn handle_captured_event(
             return false;
         };
 
-        // Find an online, enabled remote docked on this edge whose active seam accepts `axis_pos`.
+        // Find an online, enabled remote docked on this edge whose active seam accepts `axis_pos`
+        // and is not currently in a post-disconnect re-entry cooldown.
         let candidate = state.remotes.iter().find_map(|remote| {
             if !remote.online || !remote.enabled || remote.edge != edge {
+                return None;
+            }
+            if state
+                .peer_reentry_cooldowns
+                .get(&remote.id)
+                .is_some_and(|until| now < *until)
+            {
                 return None;
             }
             let crossing = layout::evaluate_edge_crossing(
@@ -2435,6 +2834,83 @@ fn should_admit_inbound_controller(
         return Err("Peer is not enabled in Controlled mode");
     }
     Ok(())
+}
+
+/// Applies Bug 1 Option A disconnect policy when the local host manually clicks
+/// "Disconnect" while being controlled by a remote peer.
+///
+/// - In `Controlled` mode: pauses KVM receiving (`enabled = false`) so the remote
+///   controller cannot silently auto-reconnect by brushing the edge again.
+/// - In `Controller` mode receiving an Android touchpad: disables
+///   `allow_mobile_controller` while keeping desktop controller mode enabled.
+///
+/// Returns `true` if `prefs` was modified.
+fn apply_host_manual_disconnect_policy(
+    prefs: &mut KvmPreferences,
+    disconnected_peer_os: KvmOs,
+) -> bool {
+    if !prefs.enabled {
+        return false;
+    }
+    if prefs.role == KvmRole::Controlled {
+        prefs.enabled = false;
+        return true;
+    }
+    if disconnected_peer_os == KvmOs::Android && prefs.allow_mobile_controller {
+        prefs.allow_mobile_controller = false;
+        return true;
+    }
+    false
+}
+
+/// Returns `true` when the active primary display resolution or HiDPI scale
+/// meaningfully changed (e.g. MacBook clamshell lid-close switching to an
+/// external monitor, or changing display scaling).
+fn screen_metrics_changed(prev: KvmScreenMetrics, next: KvmScreenMetrics) -> bool {
+    let a = prev.sanitized();
+    let b = next.sanitized();
+    a.width_px != b.width_px
+        || a.height_px != b.height_px
+        || (a.scale_factor - b.scale_factor).abs() > 0.005
+}
+
+/// Proportionally remaps an active remote virtual cursor into `new_rect` when
+/// the controlled host changes resolution/display mid-session so edge-crossing
+/// coordinates stay aligned with the real screen bounds.
+fn remap_active_remote_for_rect(active: &mut ActiveRemoteTrack, new_rect: ScreenRect) {
+    let old_w = (active.remote_rect.width as f64 - 1.0).max(1.0);
+    let old_h = (active.remote_rect.height as f64 - 1.0).max(1.0);
+    let norm_x = ((active.virtual_x - active.remote_rect.x as f64) / old_w).clamp(0.0, 1.0);
+    let norm_y = ((active.virtual_y - active.remote_rect.y as f64) / old_h).clamp(0.0, 1.0);
+
+    let new_min_x = new_rect.x as f64;
+    let new_min_y = new_rect.y as f64;
+    let new_max_x = (new_rect.x + new_rect.width) as f64 - 1.0;
+    let new_max_y = (new_rect.y + new_rect.height) as f64 - 1.0;
+
+    active.virtual_x = (new_min_x + norm_x * (new_max_x - new_min_x).max(0.0))
+        .clamp(new_min_x, new_max_x.max(new_min_x));
+    active.virtual_y = (new_min_y + norm_y * (new_max_y - new_min_y).max(0.0))
+        .clamp(new_min_y, new_max_y.max(new_min_y));
+    active.remote_rect = new_rect;
+}
+
+/// Remaps the controlled host's tracked injected cursor into the new display's
+/// logical bounds after a display switch (e.g. MacBook lid close -> external monitor).
+fn remap_held_pointer_for_metrics(
+    held: &mut HeldInputState,
+    old_metrics: KvmScreenMetrics,
+    new_metrics: KvmScreenMetrics,
+) {
+    let old_w = (old_metrics.logical_width() - 1.0).max(1.0);
+    let old_h = (old_metrics.logical_height() - 1.0).max(1.0);
+    let new_w = (new_metrics.logical_width() - 1.0).max(1.0);
+    let new_h = (new_metrics.logical_height() - 1.0).max(1.0);
+
+    let norm_x = (held.last_pointer_x / old_w).clamp(0.0, 1.0);
+    let norm_y = (held.last_pointer_y / old_h).clamp(0.0, 1.0);
+    held.last_pointer_x = (norm_x * new_w).clamp(0.0, new_w);
+    held.last_pointer_y = (norm_y * new_h).clamp(0.0, new_h);
 }
 
 fn parse_paired_kvm_os(raw: &str) -> Option<KvmOs> {
@@ -2764,5 +3240,252 @@ mod tests {
         assert!(should_admit_inbound_controller(&prefs, KvmOs::Android).is_ok());
         assert!(parse_paired_kvm_os("android").is_none());
         assert_eq!(default_screen_for_os(KvmOs::Android).scale_factor, 3.0);
+    }
+
+    #[test]
+    fn host_manual_disconnect_pauses_controlled_mode() {
+        // Controlled host manually disconnects Windows controller -> disables KVM receiving
+        let mut prefs = KvmPreferences {
+            enabled: true,
+            role: KvmRole::Controlled,
+            allow_mobile_controller: true,
+            ..KvmPreferences::default()
+        };
+        assert!(apply_host_manual_disconnect_policy(
+            &mut prefs,
+            KvmOs::Windows
+        ));
+        assert!(!prefs.enabled);
+        assert!(should_admit_inbound_controller(&prefs, KvmOs::Windows).is_err());
+        // Already disabled -> idempotent false
+        assert!(!apply_host_manual_disconnect_policy(
+            &mut prefs,
+            KvmOs::Windows
+        ));
+
+        // Controller host manually disconnects Android touchpad -> only disables mobile controller
+        let mut controller_prefs = KvmPreferences {
+            enabled: true,
+            role: KvmRole::Controller,
+            allow_mobile_controller: true,
+            ..KvmPreferences::default()
+        };
+        assert!(apply_host_manual_disconnect_policy(
+            &mut controller_prefs,
+            KvmOs::Android
+        ));
+        assert!(controller_prefs.enabled);
+        assert!(!controller_prefs.allow_mobile_controller);
+        assert!(should_admit_inbound_controller(&controller_prefs, KvmOs::Android).is_err());
+    }
+
+    #[test]
+    fn reentry_and_peer_cooldowns_block_immediate_edge_retrigger() {
+        let mut cap = CaptureRuntimeState::new();
+        cap.update_preferences(KvmPreferences {
+            enabled: true,
+            role: KvmRole::Controller,
+            edge_dwell_ms: 0,
+            corner_dead_zone_px: 0,
+            ..KvmPreferences::default()
+        });
+        cap.local_rect = ScreenRect {
+            id: "local".to_string(),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let remote_rect = ScreenRect {
+            id: "mac-peer".to_string(),
+            x: 1920,
+            y: 0,
+            width: 1440,
+            height: 900,
+        };
+        cap.remotes = vec![RemoteCanvasSnapshot {
+            id: "mac-peer".to_string(),
+            name: "MacBook".to_string(),
+            os: KvmOs::Macos,
+            edge: KvmEdge::Right,
+            remote_rect: remote_rect.clone(),
+            online: true,
+            enabled: true,
+        }];
+        cap.active_remote = Some(ActiveRemoteTrack {
+            remote_id: "mac-peer".to_string(),
+            remote_os: KvmOs::Macos,
+            edge_on_local: KvmEdge::Right,
+            remote_rect,
+            virtual_x: 1922.0,
+            virtual_y: 450.0,
+        });
+
+        let state = Arc::new(std::sync::Mutex::new(cap));
+        let suppression = Arc::new(backend::CaptureSuppressionState::new());
+        suppression.set_suppressed(true, Some((960.0, 540.0)));
+        let (sig_tx, mut sig_rx) = mpsc::unbounded_channel();
+
+        // 1. Moving left across remote left seam returns to local and arms pending + anti-bounce.
+        let swallowed = handle_captured_event(
+            &state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::PointerMove {
+                x: 960.0,
+                y: 540.0,
+                dx: -10.0,
+                dy: 0.0,
+            },
+        );
+        assert!(swallowed);
+        assert!(!suppression.is_suppressed());
+        assert!(matches!(
+            sig_rx.try_recv(),
+            Ok(ControllerSignal::ReturnToLocal { .. })
+        ));
+        {
+            let guard = state.lock().unwrap();
+            assert!(guard.active_remote.is_none());
+            assert!(guard.crossing_pending.is_some());
+            assert!(guard.reentry_cooldown_until.is_some());
+        }
+
+        // 2. While crossing_pending is active, touching the right edge must NOT re-trigger.
+        let swallowed = handle_captured_event(
+            &state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::PointerMove {
+                x: 1919.0,
+                y: 450.0,
+                dx: 2.0,
+                dy: 0.0,
+            },
+        );
+        assert!(!swallowed);
+        assert!(sig_rx.try_recv().is_err());
+
+        // 3. Even after crossing_pending clears, reentry_cooldown_until blocks immediate oscillation.
+        {
+            let mut guard = state.lock().unwrap();
+            guard.crossing_pending = None;
+        }
+        let _ = handle_captured_event(
+            &state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::PointerMove {
+                x: 1919.0,
+                y: 450.0,
+                dx: 2.0,
+                dy: 0.0,
+            },
+        );
+        assert!(sig_rx.try_recv().is_err());
+
+        // 4. After anti-bounce expires, per-peer disconnect cooldown still blocks that peer.
+        {
+            let mut guard = state.lock().unwrap();
+            guard.reentry_cooldown_until = None;
+            guard.peer_reentry_cooldowns.insert(
+                "mac-peer".to_string(),
+                Instant::now() + Duration::from_secs(5),
+            );
+        }
+        let _ = handle_captured_event(
+            &state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::PointerMove {
+                x: 1919.0,
+                y: 450.0,
+                dx: 2.0,
+                dy: 0.0,
+            },
+        );
+        assert!(sig_rx.try_recv().is_err());
+
+        // 5. Once peer cooldown expires, edge crossing works normally again.
+        {
+            let mut guard = state.lock().unwrap();
+            guard.peer_reentry_cooldowns.clear();
+        }
+        let _ = handle_captured_event(
+            &state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::PointerMove {
+                x: 1919.0,
+                y: 450.0,
+                dx: 2.0,
+                dy: 0.0,
+            },
+        );
+        assert!(matches!(
+            sig_rx.try_recv(),
+            Ok(ControllerSignal::CrossToRemote { .. })
+        ));
+    }
+
+    #[test]
+    fn screen_metrics_change_and_clamshell_pointer_remapping() {
+        let builtin_retina = KvmScreenMetrics {
+            width_px: 3024,
+            height_px: 1964,
+            scale_factor: 2.0,
+        };
+        let external_2k = KvmScreenMetrics {
+            width_px: 2560,
+            height_px: 1440,
+            scale_factor: 1.0,
+        };
+
+        assert!(!screen_metrics_changed(builtin_retina, builtin_retina));
+        assert!(screen_metrics_changed(builtin_retina, external_2k));
+        assert!(screen_metrics_changed(
+            external_2k,
+            KvmScreenMetrics {
+                scale_factor: 1.5,
+                ..external_2k
+            }
+        ));
+
+        // Controller active_remote remaps proportionally when Mac switches from built-in to external
+        let mut active = ActiveRemoteTrack {
+            remote_id: "mac-peer".to_string(),
+            remote_os: KvmOs::Macos,
+            edge_on_local: KvmEdge::Right,
+            remote_rect: ScreenRect {
+                id: "mac-peer".to_string(),
+                x: 1920,
+                y: 0,
+                width: 1512,
+                height: 982,
+            },
+            virtual_x: 1920.0 + 755.5,
+            virtual_y: 490.5,
+        };
+        let new_rect = ScreenRect {
+            id: "mac-peer".to_string(),
+            x: 1920,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+        remap_active_remote_for_rect(&mut active, new_rect.clone());
+        assert_eq!(active.remote_rect, new_rect);
+        assert!((active.virtual_x - (1920.0 + 1279.5)).abs() < 1.0);
+        assert!((active.virtual_y - 719.5).abs() < 1.0);
+
+        // Controlled host HeldInputState remaps cleanly when switching from larger external to smaller display
+        let mut held = HeldInputState {
+            last_pointer_x: 2559.0,
+            last_pointer_y: 1439.0,
+            ..HeldInputState::default()
+        };
+        remap_held_pointer_for_metrics(&mut held, external_2k, builtin_retina);
+        assert!((held.last_pointer_x - 1511.0).abs() < 1.0);
+        assert!((held.last_pointer_y - 981.0).abs() < 1.0);
     }
 }

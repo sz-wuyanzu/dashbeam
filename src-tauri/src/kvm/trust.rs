@@ -154,7 +154,7 @@ mod tests {
 
         cfg.preferences.enabled = true;
         cfg.preferences.role = KvmRole::Controlled;
-        cfg.preferences.edge_dwell_ms = 999; // clamped to 300
+        cfg.preferences.edge_dwell_ms = 999; // fixed to 0 ms (not user-configurable)
         upsert_trusted_controller(
             &mut cfg,
             "peer-1",
@@ -168,7 +168,7 @@ mod tests {
         let reloaded = store.load();
         assert!(reloaded.preferences.enabled);
         assert_eq!(reloaded.preferences.role, KvmRole::Controlled);
-        assert_eq!(reloaded.preferences.edge_dwell_ms, 300);
+        assert_eq!(reloaded.preferences.edge_dwell_ms, 0);
         assert!(is_trusted_controller(&reloaded, "PEER-1"));
 
         let mut updated = reloaded;

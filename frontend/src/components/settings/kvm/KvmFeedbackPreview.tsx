@@ -9,6 +9,7 @@ import {
 	Unplug,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
+import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -53,11 +54,12 @@ export function KvmFeedbackPreview({
 	onSimulateBallState,
 }: KvmFeedbackPreviewProps) {
 	const { t } = useTranslation()
+	const [ballHovered, setBallHovered] = useState(false)
 	const isSilent = edgeFeedbackMode === 'silent'
 	const effectiveBallState: KvmBallPreviewState = syncFloatingBall
 		? ballState
 		: 'idle'
-	const isExpanded = effectiveBallState !== 'idle'
+	const isExpanded = effectiveBallState !== 'idle' && ballHovered
 
 	const peerDisplay =
 		activePeerName ??
@@ -159,6 +161,8 @@ export function KvmFeedbackPreview({
 										: 'border-slate-400/25'
 							)}
 							layout
+							onPointerEnter={() => setBallHovered(true)}
+							onPointerLeave={() => setBallHovered(false)}
 							transition={{ type: 'spring', stiffness: 420, damping: 32 }}
 						>
 							{/* 52px Floating Ball Orb */}

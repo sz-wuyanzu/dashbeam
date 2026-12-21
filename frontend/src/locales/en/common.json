@@ -702,7 +702,7 @@
 		},
 		"kvm": {
 			"title": "Cross-Screen KVM",
-			"description": "Share one keyboard, mouse, and plain-text clipboard seamlessly across paired macOS and Windows desktops over end-to-end encrypted Iroh QUIC.",
+			"description": "Share one keyboard, mouse, and clipboard (text & PNG images) seamlessly across paired macOS and Windows desktops over end-to-end encrypted Iroh QUIC.",
 			"unsupported": {
 				"title": "Not supported on this platform",
 				"description": "Cross-Screen KVM is currently supported on macOS and Windows desktop builds only."
@@ -728,7 +728,7 @@
 				"controllerDescription": "Glide your cursor across screen edges to control nearby paired and authorized computers.",
 				"controlledTitle": "Controlled (Accept remote input)",
 				"controlledBadge": "Receives input",
-				"controlledDescription": "Accept pointer, keyboard, and plain-text clipboard only from trusted controllers, with zero reverse-triggering."
+				"controlledDescription": "Accept pointer, keyboard, and clipboard (text & PNG images) only from trusted controllers, with zero reverse-triggering."
 			},
 			"permissions": {
 				"grantedTitle": "Accessibility & Input Monitoring ready",
@@ -743,7 +743,8 @@
 				"recheck": "Re-check",
 				"restartHint": "After granting access, fully quit and reopen DashBeam so macOS applies it.",
 				"macosDetail": "Accessibility: {{accessibility}} · Input Monitoring: {{inputMonitoring}}",
-				"windowsUipiNote": "Windows cannot inject input into windows running as administrator unless DashBeam is also elevated.",
+				"windowsElevatedNote": "Running as Administrator: input injection works across elevated Windows apps as well.",
+				"windowsUipiNote": "Running as standard user: Windows UIPI blocks input into elevated (Administrator) windows unless DashBeam is also run as Administrator.",
 				"statusGranted": "Granted",
 				"statusMissing": "Not granted"
 			},
@@ -802,7 +803,7 @@
 				"modeSilent": "Silent mode",
 				"ballPreviewTitle": "Floating Ball & Status Capsule Preview",
 				"ballSyncPaused": "Sync paused",
-				"ballPreviewHint": "Matches DashBeam's desktop Floating Ball so you can spot active control at a glance and release with one click.",
+				"ballPreviewHint": "Stays compact as a glowing Floating Ball during cross-screen control; hover to expand the status capsule and release with one click.",
 				"stateIdle": "Idle",
 				"stateControlling": "Controlling",
 				"stateControlled": "Controlled",
@@ -815,19 +816,13 @@
 				"edgeGlowLabel": "300ms subtle edge glow ripple",
 				"edgeGlowDescription": "Click-through luminous pulse along the crossing edge without obstructing content.",
 				"syncBallLabel": "Sync Floating Ball & tray icon",
-				"syncBallDescription": "Show active controlling or controlled status on the Floating Ball capsule and tray.",
+				"syncBallDescription": "Keep the Floating Ball glowing during cross-screen control, expanding its capsule on hover and syncing the tray icon.",
 				"silentPreviewHint": "Silent mode is active. Enable edge glow above to preview the 4-way ripple.",
 				"triggerHint": "Preview the real 300ms soft ripple along this window's edges:"
 			},
 			"crossing": {
 				"title": "Edge Crossing Feel, Residual Cursor & Hotkeys",
 				"description": "Balanced for smooth transitions without accidental triggers, backed by an always-on panic escape shortcut.",
-				"dwellLabel": "Edge dwell delay",
-				"dwellDescription": "Wait briefly at the shared border before crossing. 0 ms crosses immediately; 60 ms balances speed and safety.",
-				"dwellInstant": "0 ms · Instant",
-				"dwellMin": "Instant",
-				"dwellRecommended": "Recommended",
-				"dwellMax": "Steady",
 				"deadZoneLabel": "48px corner dead-zone",
 				"deadZoneDescription": "Keeps all 4 corners safe for window close buttons, menu bars, and hot corners.",
 				"residualLabel": "Remote cursor after returning",
@@ -850,10 +845,10 @@
 				"scrollSpeedDescription": "Tune scroll sensitivity between Mac trackpads and Windows wheels (0.5× – 3.0×)."
 			},
 			"clipboard": {
-				"title": "Plain-Text Clipboard Sync",
-				"controlledDescription": "Choose whether trusted controllers can sync plain-text clipboard entries when entering this screen.",
-				"label": "Sync plain-text clipboard on screen switch",
-				"description": "Plain text only (up to {{kb}} KB per sync) with hash deduplication to prevent loops.",
+				"title": "Clipboard Sync (Text & Images)",
+				"controlledDescription": "Choose whether trusted controllers can sync plain-text and PNG image clipboard entries when entering this screen.",
+				"label": "Sync text & image clipboard on screen switch",
+				"description": "Supports plain text (up to {{kb}} KB) and screenshots / PNG images (up to 4 MB), with hash deduplication to prevent loops.",
 				"privacyNote": "Privacy guard: automatically skips password manager concealed/transient items (macOS ConcealedType & Windows ExcludeClipboardContent)."
 			},
 			"controlled": {
@@ -877,7 +872,7 @@
 			},
 			"authDialog": {
 				"title": "Incoming keyboard & mouse control request",
-				"subtitle": "This paired device wants to control your pointer, keyboard, and plain-text clipboard.",
+				"subtitle": "This paired device wants to control your pointer, keyboard, and clipboard (text & images).",
 				"scopeNotice": "Once allowed, its cursor can enter this screen and send input. You can disconnect anytime via the Floating Ball or the panic shortcut.",
 				"rememberLabel": "Remember this device and allow automatically",
 				"rememberDescription": "Adds it to your trusted whitelist for zero-prompt connections; revocable anytime in settings.",
@@ -941,7 +936,7 @@
 		"cancel": "Cancel",
 		"dismiss": "Dismiss",
 		"download": "Download",
-		"sideloadHint": "Installs by downloading the new APK from the release page.",
+		"sideloadHint": "Download the latest installer from the GitHub release page.",
 		"restartToUpdate": "Restart to update",
 		"updateFailedReason": "Update failed: {{reason}}",
 		"downloadManually": "Download manually",

@@ -4,7 +4,7 @@ use engine::{KvmEdge, KvmOs, KvmScreenMetrics, KvmTransportPath};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_CORNER_DEAD_ZONE_PX: u32 = 48;
-pub const DEFAULT_EDGE_DWELL_MS: u32 = 60;
+pub const DEFAULT_EDGE_DWELL_MS: u32 = 0;
 pub const DEFAULT_CLIPBOARD_MAX_KB: u32 = 256;
 pub const DEFAULT_QUICK_SWITCH_HOTKEY: &str = "Ctrl+Alt+S";
 pub const DEFAULT_PANIC_HOTKEY: &str = "Ctrl+Alt+Shift+Esc";
@@ -95,7 +95,7 @@ impl KvmPreferences {
     pub fn sanitized(mut self) -> Self {
         self.clipboard_max_kb = self.clipboard_max_kb.clamp(16, DEFAULT_CLIPBOARD_MAX_KB);
         self.corner_dead_zone_px = self.corner_dead_zone_px.clamp(0, 160);
-        self.edge_dwell_ms = self.edge_dwell_ms.clamp(0, 300);
+        self.edge_dwell_ms = DEFAULT_EDGE_DWELL_MS;
         self.scroll_speed = if self.scroll_speed.is_finite() {
             ((self.scroll_speed.clamp(0.5, 3.0)) * 100.0).round() / 100.0
         } else {
@@ -220,6 +220,8 @@ pub struct KvmPermissionStatus {
     pub accessibility_granted: bool,
     pub input_monitoring_granted: bool,
     pub needs_restart_hint: bool,
+    #[serde(default)]
+    pub elevated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

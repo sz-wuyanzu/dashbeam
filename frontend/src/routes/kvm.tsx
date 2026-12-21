@@ -156,7 +156,7 @@ const INITIAL_PREFS: KvmPreferences = {
 	edgeFeedbackMode: 'glow',
 	syncFloatingBall: true,
 	cornerDeadZonePx: 48,
-	edgeDwellMs: 60,
+	edgeDwellMs: 0,
 	quickSwitchHotkey: 'Ctrl+Alt+S',
 	panicHotkey: 'Ctrl+Alt+Shift+Esc',
 	residualCursorMode: 'park',
@@ -1102,8 +1102,17 @@ export function KvmPage() {
 												</div>
 											)}
 										{isLiveMode && !IS_MACOS && (
-											<div className="mt-0.5 text-muted-foreground">
-												{t('settings.kvm.permissions.windowsUipiNote')}
+											<div
+												className={cn(
+													'mt-0.5',
+													permissions?.elevated
+														? 'text-emerald-600 dark:text-emerald-400'
+														: 'text-amber-600 dark:text-amber-400'
+												)}
+											>
+												{permissions?.elevated
+													? t('settings.kvm.permissions.windowsElevatedNote')
+													: t('settings.kvm.permissions.windowsUipiNote')}
 											</div>
 										)}
 									</div>
@@ -1198,7 +1207,7 @@ export function KvmPage() {
 								allowRelay={prefs.allowRelay}
 								clipboardSync={prefs.clipboardSync}
 								cornerDeadZonePx={prefs.cornerDeadZonePx}
-								edgeDwellMs={prefs.edgeDwellMs}
+								edgeDwellMs={0}
 								localScreen={localScreen}
 								onPanicReturn={handlePanicReturn}
 								onQuickSwitchNext={handleQuickSwitchNext}
@@ -1268,46 +1277,8 @@ export function KvmPage() {
 									</FrameDescription>
 								</FrameHeader>
 								<FramePanel className="space-y-5">
-									{/* Edge Dwell Delay Slider (0–300ms) */}
-									<div className="space-y-2.5">
-										<div className="flex items-center justify-between gap-2">
-											<div>
-												<div className="font-medium text-sm">
-													{t('settings.kvm.crossing.dwellLabel')}
-												</div>
-												<div className="text-muted-foreground text-xs">
-													{t('settings.kvm.crossing.dwellDescription')}
-												</div>
-											</div>
-											<Badge size="sm" variant="secondary">
-												{prefs.edgeDwellMs === 0
-													? t('settings.kvm.crossing.dwellInstant')
-													: `${prefs.edgeDwellMs} ms`}
-											</Badge>
-										</div>
-										<Slider
-											max={300}
-											min={0}
-											onValueChange={(value) => {
-												const next = Array.isArray(value) ? value[0] : value
-												setPrefs((prev) => ({ ...prev, edgeDwellMs: next }))
-											}}
-											step={10}
-											value={prefs.edgeDwellMs}
-										/>
-										<div className="flex justify-between text-[11px] text-muted-foreground">
-											<span>0 ms ({t('settings.kvm.crossing.dwellMin')})</span>
-											<span>
-												60 ms ({t('settings.kvm.crossing.dwellRecommended')})
-											</span>
-											<span>
-												300 ms ({t('settings.kvm.crossing.dwellMax')})
-											</span>
-										</div>
-									</div>
-
 									{/* 48px Corner Dead Zone & Residual Cursor Mode */}
-									<div className="grid gap-3 border-t pt-4 sm:grid-cols-2">
+									<div className="grid gap-3 sm:grid-cols-2">
 										<div className="flex items-center justify-between gap-3 rounded-xl border bg-muted/25 px-3.5 py-3">
 											<div className="space-y-0.5">
 												<div className="font-medium text-sm">

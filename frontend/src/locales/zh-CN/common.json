@@ -702,7 +702,7 @@
 		},
 		"kvm": {
 			"title": "跨屏键鼠共享",
-			"description": "在已配对的 macOS 与 Windows 桌面设备之间无缝共享一套键盘、鼠标与纯文本剪贴板，全程基于 Iroh QUIC 端到端加密。",
+			"description": "在已配对的 macOS 与 Windows 桌面设备之间无缝共享一套键盘、鼠标与剪贴板（纯文本与 PNG 图片），全程基于 Iroh QUIC 端到端加密。",
 			"unsupported": {
 				"title": "当前系统暂不支持",
 				"description": "跨屏键鼠共享目前仅支持 macOS 与 Windows 桌面版。"
@@ -728,7 +728,7 @@
 				"controllerDescription": "用本机键盘与鼠标，顺滑跨越屏幕边缘控制周围已配对并授权的电脑。",
 				"controlledTitle": "被控端（接受他人控制）",
 				"controlledBadge": "接收输入",
-				"controlledDescription": "仅接受信任列表内主控设备的光标、键盘与文本剪贴板，不反向触发跨屏。"
+				"controlledDescription": "仅接受信任列表内主控设备的光标、键盘与剪贴板（文本与 PNG 图片），不反向触发跨屏。"
 			},
 			"permissions": {
 				"grantedTitle": "系统辅助功能与输入监听权限已就绪",
@@ -743,7 +743,8 @@
 				"recheck": "重新检测",
 				"restartHint": "授权后请完全退出并重新打开 DashBeam，macOS 才会生效。",
 				"macosDetail": "辅助功能：{{accessibility}} · 输入监听：{{inputMonitoring}}",
-				"windowsUipiNote": "Windows 无法向以管理员身份运行的窗口注入键鼠操作，除非 DashBeam 也以管理员身份运行。",
+				"windowsElevatedNote": "当前已以管理员身份运行：可向管理员权限窗口正常注入键鼠操作。",
+				"windowsUipiNote": "当前为普通用户权限：受 Windows UIPI 限制，无法向管理员权限窗口注入键鼠操作（如需控制请以管理员身份运行 DashBeam）。",
 				"statusGranted": "已授权",
 				"statusMissing": "未授权"
 			},
@@ -802,7 +803,7 @@
 				"modeSilent": "静默模式",
 				"ballPreviewTitle": "悬浮球与状态胶囊联动预览",
 				"ballSyncPaused": "联动已关闭",
-				"ballPreviewHint": "与 DashBeam 桌面悬浮球保持同一视觉语言，一眼感知控制归属并可随时一键回归。",
+				"ballPreviewHint": "跨屏时保持悬浮球形态并亮起状态光环，鼠标悬停时展开状态胶囊，可随时一键回归或断开。",
 				"stateIdle": "待机",
 				"stateControlling": "主控中",
 				"stateControlled": "被控中",
@@ -815,19 +816,13 @@
 				"edgeGlowLabel": "跨越边缘 300ms 微光涟漪",
 				"edgeGlowDescription": "仅在跨越边轻闪柔光，不遮挡内容且完全穿透点击。",
 				"syncBallLabel": "同步悬浮球与托盘状态",
-				"syncBallDescription": "跨屏时在悬浮球胶囊与托盘图标提示当前控制状态。",
+				"syncBallDescription": "跨屏时保持悬浮球状态光环，鼠标悬停展开控制胶囊并同步托盘图标。",
 				"silentPreviewHint": "当前为静默模式，开启上方边缘微光后可预览四向柔光效果。",
 				"triggerHint": "点击立即在当前窗口真实边缘预览 300ms 柔光涟漪："
 			},
 			"crossing": {
 				"title": "穿越手感、残留光标与快捷键",
 				"description": "兼顾丝滑直觉与防误触保护，并提供最高优先级的紧急回归保障。",
-				"dwellLabel": "边缘停留延迟",
-				"dwellDescription": "光标贴住共享边停留该时长后再跨越；0 ms 为撞边即穿，60 ms 兼顾丝滑与防误触。",
-				"dwellInstant": "0 ms · 立即穿越",
-				"dwellMin": "立即",
-				"dwellRecommended": "推荐",
-				"dwellMax": "稳健",
 				"deadZoneLabel": "四角 48px 防误触死区",
 				"deadZoneDescription": "保护窗口关闭按钮、菜单栏角落与 macOS 触发角不被误穿。",
 				"residualLabel": "切回本机后被控端光标",
@@ -850,10 +845,10 @@
 				"scrollSpeedDescription": "微调 Mac 触控板控 Windows（或鼠标跨端）时的滚动阻尼（0.5× – 3.0×）。"
 			},
 			"clipboard": {
-				"title": "纯文本剪贴板同步",
-				"controlledDescription": "控制主控设备切入本机时是否允许同步纯文本剪贴板。",
-				"label": "切屏时自动同步纯文本剪贴板",
-				"description": "仅同步纯文本（单次上限 {{kb}} KB），内置内容哈希去重防止死循环。",
+				"title": "剪贴板同步（文本与图片）",
+				"controlledDescription": "控制主控设备切入本机时是否允许同步纯文本与 PNG 图片剪贴板。",
+				"label": "切屏时自动同步文本与图片剪贴板",
+				"description": "支持纯文本（上限 {{kb}} KB）与截图 / PNG 图片（上限 4 MB），内置内容哈希去重防止死循环。",
 				"privacyNote": "隐私保护：自动跳过密码管理器标记的私密与临时条目（macOS ConcealedType / TransientType 与 Windows ExcludeClipboardContent）。"
 			},
 			"controlled": {
@@ -877,7 +872,7 @@
 			},
 			"authDialog": {
 				"title": "收到跨屏键鼠控制请求",
-				"subtitle": "以下已配对设备请求接管本机的鼠标、键盘与纯文本剪贴板。",
+				"subtitle": "以下已配对设备请求接管本机的鼠标、键盘与剪贴板（文本与图片）。",
 				"scopeNotice": "允许后，对方光标可滑入本机屏幕并输入按键。你随时可点击悬浮球或按下紧急快捷键立即收回控制权。",
 				"rememberLabel": "记住该设备，以后自动允许",
 				"rememberDescription": "加入被控端信任列表，后续日常秒连无打扰，随时可在设置页一键撤销。",
@@ -941,7 +936,7 @@
 		"cancel": "取消",
 		"dismiss": "关闭",
 		"download": "下载",
-		"sideloadHint": "将从发布页面下载新版 APK 进行安装。",
+		"sideloadHint": "将前往 GitHub 发布页面下载最新版本安装包。",
 		"restartToUpdate": "重启以更新",
 		"updateFailedReason": "更新失败：{{reason}}",
 		"downloadManually": "手动下载",

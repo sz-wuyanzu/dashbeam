@@ -11,11 +11,17 @@ pub const KVM_PROTOCOL_VERSION: u16 = 1;
 /// Maximum UTF-8 byte length for a single plain-text clipboard sync payload (256 KiB).
 pub const KVM_MAX_CLIPBOARD_BYTES: usize = 256 * 1024;
 
+/// Maximum raw PNG byte length for a single image clipboard sync payload (4 MiB).
+pub const KVM_MAX_IMAGE_CLIPBOARD_BYTES: usize = 4 * 1024 * 1024;
+
 /// Maximum encoded frame size for non-clipboard control/input messages (16 KiB).
 pub const KVM_MAX_CONTROL_FRAME_BYTES: usize = 16 * 1024;
 
-/// Hard upper bound for any single KVM wire frame (256 KiB clipboard + JSON envelope).
-pub const KVM_MAX_FRAME_BYTES: usize = 272 * 1024;
+/// Hard upper bound for any single KVM wire frame (4 MiB base64 PNG clipboard + JSON envelope).
+pub const KVM_MAX_FRAME_BYTES: usize = 6 * 1024 * 1024;
+
+/// Standard 8-byte PNG file signature.
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 /// Maximum number of input events permitted in a single `InputBatch` frame.
 pub const KVM_MAX_INPUT_BATCH_LEN: usize = 128;
@@ -108,9 +114,10 @@ impl Default for KvmScreenMetrics {
 
 impl KvmScreenMetrics {
     /// Sanitizes screen dimensions and scale factor against hostile/corrupt values.
+    /// Allows up to 32,768 px to span multi-monitor extended desktops (e.g. dual/triple Retina).
     pub fn sanitized(self) -> Self {
-        let width_px = self.width_px.clamp(320, 16_384);
-        let height_px = self.height_px.clamp(240, 16_384);
+        let width_px = self.width_px.clamp(320, 32_768);
+        let height_px = self.height_px.clamp(240, 32_768);
         let scale_factor = if self.scale_factor.is_finite() {
             self.scale_factor.clamp(0.5, 4.0)
         } else {
@@ -147,9 +154,15 @@ pub enum KvmMouseButton {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KvmClipboardPayload {
-    /// Lowercase hex SHA-256 of `text` UTF-8 bytes for loop-free deduplication.
+    /// Lowercase hex SHA-256 of `text` UTF-8 bytes (or decoded PNG bytes when
+    /// `image_png_base64` is `Some`) for loop-free deduplication.
     pub sha256: String,
+    #[serde(default)]
     pub text: String,
+    /// Optional base64-encoded PNG image payload for cross-screen image sync.
+    /// Omitted on plain-text syncs to keep wire frames backwards-compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_png_base64: Option<String>,
 }
 
 impl KvmClipboardPayload {
@@ -161,7 +174,60 @@ impl KvmClipboardPayload {
             KVM_MAX_CLIPBOARD_BYTES
         );
         let sha256 = sha256_hex(text.as_bytes());
-        Ok(Self { sha256, text })
+        Ok(Self {
+            sha256,
+            text,
+            image_png_base64: None,
+        })
+    }
+
+    /// Constructs a validated PNG image clipboard payload enforcing the 4 MiB raw cap.
+    pub fn from_png_bytes(png_bytes: &[u8]) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !png_bytes.is_empty() && png_bytes.len() <= KVM_MAX_IMAGE_CLIPBOARD_BYTES,
+            "clipboard image empty or exceeds {} bytes limit",
+            KVM_MAX_IMAGE_CLIPBOARD_BYTES
+        );
+        anyhow::ensure!(
+            png_bytes.starts_with(PNG_MAGIC),
+            "clipboard image payload is not valid PNG"
+        );
+        let sha256 = sha256_hex(png_bytes);
+        let encoded = data_encoding::BASE64.encode(png_bytes);
+        Ok(Self {
+            sha256,
+            text: String::new(),
+            image_png_base64: Some(encoded),
+        })
+    }
+
+    pub fn is_image(&self) -> bool {
+        self.image_png_base64.is_some()
+    }
+
+    /// Decodes and validates the embedded PNG image bytes if present.
+    pub fn decode_png_bytes(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        let Some(b64) = self.image_png_base64.as_deref() else {
+            return Ok(None);
+        };
+        let max_b64_len = (KVM_MAX_IMAGE_CLIPBOARD_BYTES / 3 + 2) * 4;
+        anyhow::ensure!(
+            !b64.is_empty() && b64.len() <= max_b64_len,
+            "clipboard base64 image exceeds encoded limit"
+        );
+        let bytes = data_encoding::BASE64
+            .decode(b64.as_bytes())
+            .map_err(|e| anyhow::anyhow!("invalid base64 image payload: {e}"))?;
+        anyhow::ensure!(
+            !bytes.is_empty() && bytes.len() <= KVM_MAX_IMAGE_CLIPBOARD_BYTES,
+            "clipboard image exceeds {} bytes limit",
+            KVM_MAX_IMAGE_CLIPBOARD_BYTES
+        );
+        anyhow::ensure!(
+            bytes.starts_with(PNG_MAGIC),
+            "clipboard image payload is not valid PNG"
+        );
+        Ok(Some(bytes))
     }
 
     /// Validates byte cap and SHA-256 digest integrity.
@@ -171,6 +237,14 @@ impl KvmClipboardPayload {
             "clipboard payload exceeds {} bytes limit",
             KVM_MAX_CLIPBOARD_BYTES
         );
+        if let Some(png_bytes) = self.decode_png_bytes()? {
+            let expected = sha256_hex(&png_bytes);
+            anyhow::ensure!(
+                self.sha256.eq_ignore_ascii_case(&expected),
+                "clipboard image payload sha256 mismatch"
+            );
+            return Ok(());
+        }
         let expected = sha256_hex(self.text.as_bytes());
         anyhow::ensure!(
             self.sha256.eq_ignore_ascii_case(&expected),
@@ -588,8 +662,29 @@ mod tests {
         let tampered = KvmClipboardPayload {
             sha256: ok.sha256.clone(),
             text: "tampered".to_string(),
+            image_png_base64: None,
         };
         assert!(tampered.validate().is_err());
+
+        // PNG image clipboard payload round-trip + validation
+        let mut fake_png = PNG_MAGIC.to_vec();
+        fake_png.extend_from_slice(&[0u8; 32]);
+        let img = KvmClipboardPayload::from_png_bytes(&fake_png).unwrap();
+        assert!(img.is_image());
+        assert!(img.validate().is_ok());
+        assert_eq!(img.decode_png_bytes().unwrap().as_deref(), Some(fake_png.as_slice()));
+
+        // Reject non-PNG bytes and oversized PNGs
+        assert!(KvmClipboardPayload::from_png_bytes(b"not-a-png").is_err());
+        let mut huge_png = PNG_MAGIC.to_vec();
+        huge_png.resize(KVM_MAX_IMAGE_CLIPBOARD_BYTES + 1, 0);
+        assert!(KvmClipboardPayload::from_png_bytes(&huge_png).is_err());
+
+        // Backwards compatibility: legacy JSON without imagePngBase64 field still parses cleanly
+        let legacy_json = format!(r#"{{"sha256":"{}","text":"hello dashbeam"}}"#, ok.sha256);
+        let parsed: KvmClipboardPayload = serde_json::from_str(&legacy_json).unwrap();
+        assert_eq!(parsed, ok);
+        assert!(parsed.validate().is_ok());
     }
 
     #[tokio::test]

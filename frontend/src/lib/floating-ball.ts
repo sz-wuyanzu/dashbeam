@@ -74,12 +74,17 @@ export function selectCapsule(
 	const transfer = s.transfer
 	if (transfer) {
 		const duration = transfer.done ? COMPLETION_CAPSULE_MS : TRANSFER_INTRO_MS
-		if (hover || (!mainFocused && now < transfer.startedAt + duration)) {
+		const withinWindow = now < transfer.startedAt + duration
+		if (
+			(!mainFocused && withinWindow) ||
+			(hover && (!transfer.done || withinWindow || !s.kvm))
+		) {
 			return transfer.done ? 'done' : 'transfer'
 		}
 	}
-	// An active KVM session stays visible (with its one-click release) until it ends.
-	if (s.kvm) return 'kvm'
+	// Active KVM stays in floating-ball form by default and expands to the
+	// status capsule only when hovered so it doesn't obstruct the screen.
+	if (s.kvm && hover) return 'kvm'
 	return null
 }
 

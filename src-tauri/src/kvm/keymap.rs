@@ -17,6 +17,8 @@ pub const HID_RSHIFT: u16 = 0xE5;
 pub const HID_RALT: u16 = 0xE6;
 pub const HID_RGUI: u16 = 0xE7;
 pub const HID_ESCAPE: u16 = 0x29;
+#[allow(dead_code)]
+pub const HID_CAPSLOCK: u16 = 0x39;
 
 /// Table row: `(hid_usage, macos_keycode, win_scancode, win_extended)`.
 const KEYMAP_TABLE: &[(u16, u16, u16, bool)] = &[
@@ -148,10 +150,42 @@ pub fn hid_to_macos_keycode(hid: u16) -> Option<u16> {
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn windows_scancode_to_hid(scancode: u16, extended: bool) -> Option<u16> {
+    // Windows WH_KEYBOARD_LL frequently sets LLKHF_EXTENDED on Right Shift
+    // (scancode 0x36) even though PS/2 Set-1 encodes it without an E0 prefix.
+    if scancode == 0x36 {
+        return Some(HID_RSHIFT);
+    }
     KEYMAP_TABLE
         .iter()
         .find(|(_, _, sc, ext)| *sc == scancode && *ext == extended)
         .map(|(hid, _, _, _)| *hid)
+}
+
+/// Fallback mapping from Win32 `KBDLLHOOKSTRUCT.vkCode` when a keyboard driver,
+/// IME, or virtual input omits a standard PS/2 scancode.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn windows_vk_fallback_to_hid(vk_code: u32) -> Option<u16> {
+    match vk_code {
+        0xA0 | 0x10 => Some(HID_LSHIFT), // VK_LSHIFT / VK_SHIFT
+        0xA1 => Some(HID_RSHIFT),        // VK_RSHIFT
+        0xA2 | 0x11 => Some(HID_LCTRL),  // VK_LCONTROL / VK_CONTROL
+        0xA3 => Some(HID_RCTRL),         // VK_RCONTROL
+        0xA4 | 0x12 => Some(HID_LALT),   // VK_LMENU / VK_MENU
+        0xA5 => Some(HID_RALT),          // VK_RMENU
+        0x5B => Some(HID_LGUI),          // VK_LWIN
+        0x5C => Some(HID_RGUI),          // VK_RWIN
+        0x0D => Some(0x28),              // VK_RETURN
+        _ => None,
+    }
+}
+
+/// Returns true if the USB HID usage represents a left/right modifier key.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn is_modifier_hid(hid: u16) -> bool {
+    matches!(
+        hid,
+        HID_LCTRL | HID_LSHIFT | HID_LALT | HID_LGUI | HID_RCTRL | HID_RSHIFT | HID_RALT | HID_RGUI
+    )
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -405,5 +439,19 @@ mod tests {
         let (_, inv_dy) =
             normalize_scroll(0.0, 10.0, true, KvmOs::Macos, KvmOs::Windows, true, 1.0);
         assert!((inv_dy + 45.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn maps_windows_right_shift_regardless_of_extended_flag_and_vk_fallback() {
+        assert_eq!(windows_scancode_to_hid(0x36, false), Some(HID_RSHIFT));
+        assert_eq!(windows_scancode_to_hid(0x36, true), Some(HID_RSHIFT));
+        assert_eq!(windows_vk_fallback_to_hid(0xA0), Some(HID_LSHIFT));
+        assert_eq!(windows_vk_fallback_to_hid(0xA1), Some(HID_RSHIFT));
+        assert_eq!(windows_vk_fallback_to_hid(0x0D), Some(0x28));
+        assert!(is_modifier_hid(HID_LSHIFT));
+        assert!(is_modifier_hid(HID_RSHIFT));
+        assert!(is_modifier_hid(HID_LCTRL));
+        assert!(is_modifier_hid(HID_RGUI));
+        assert!(!is_modifier_hid(0x28)); // Enter
     }
 }

@@ -659,6 +659,17 @@ impl MobileKvmManager {
     }
 
     fn handle_inbound_clipboard(&self, payload: KvmClipboardPayload) {
+        if payload.is_image() && payload.text.is_empty() {
+            let waiter = {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard.last_inbound_sha256 = Some(payload.sha256);
+                guard.pending_clipboard.take()
+            };
+            if let Some(tx) = waiter {
+                let _ = tx.send(None);
+            }
+            return;
+        }
         let text = payload.text.clone();
         let event = MobileKvmClipboardEvent {
             byte_len: payload.text.len(),

@@ -3,7 +3,8 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use engine::KvmEdge;
 use tauri::{
@@ -16,8 +17,11 @@ use super::types::KvmEdgeGlowEventDto;
 pub const KVM_EDGE_GLOW_LABEL: &str = "kvm-edge-glow";
 const EDGE_STRIP_THICKNESS_LOGICAL: f64 = 38.0;
 const EDGE_GLOW_HIDE_DELAY_MS: u64 = 520;
+const EDGE_GLOW_MIN_INTERVAL_MS: u64 = 90;
 
 static GLOW_SEQ: AtomicU64 = AtomicU64::new(0);
+static LAST_GLOW_TIME: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_OVERLAY_GEOMETRY: Mutex<Option<(KvmEdge, i32, i32, u32, u32)>> = Mutex::new(None);
 
 #[cfg(target_os = "macos")]
 fn apply_macos_overlay_behavior(window: &WebviewWindow) {
@@ -80,6 +84,9 @@ fn ensure_overlay_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 
     let _ = window.set_ignore_cursor_events(true);
     apply_macos_overlay_behavior(&window);
+    *LAST_OVERLAY_GEOMETRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
     Ok(window)
 }
 
@@ -110,8 +117,21 @@ fn position_overlay_for_edge(app: &AppHandle, window: &WebviewWindow, edge: KvmE
             KvmEdge::Top => (origin_x, origin_y, width, strip),
             KvmEdge::Bottom => (origin_x, origin_y + height - strip, width, strip),
         };
-        let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
-        let _ = window.set_position(Position::Logical(LogicalPosition::new(x, y)));
+        let geom = (
+            edge,
+            x.round() as i32,
+            y.round() as i32,
+            w.max(1.0).round() as u32,
+            h.max(1.0).round() as u32,
+        );
+        let mut last = LAST_OVERLAY_GEOMETRY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *last != Some(geom) {
+            let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
+            let _ = window.set_position(Position::Logical(LogicalPosition::new(x, y)));
+            *last = Some(geom);
+        }
     } else {
         let origin_x = pos.x;
         let origin_y = pos.y;
@@ -125,11 +145,17 @@ fn position_overlay_for_edge(app: &AppHandle, window: &WebviewWindow, edge: KvmE
             KvmEdge::Top => (origin_x, origin_y, width, strip),
             KvmEdge::Bottom => (origin_x, origin_y + height - strip, width, strip),
         };
-        let _ = window.set_size(Size::Physical(PhysicalSize::new(
-            w.max(1) as u32,
-            h.max(1) as u32,
-        )));
-        let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+        let pw = w.max(1) as u32;
+        let ph = h.max(1) as u32;
+        let geom = (edge, x, y, pw, ph);
+        let mut last = LAST_OVERLAY_GEOMETRY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *last != Some(geom) {
+            let _ = window.set_size(Size::Physical(PhysicalSize::new(pw, ph)));
+            let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+            *last = Some(geom);
+        }
     }
 }
 
@@ -151,6 +177,17 @@ pub fn trigger_edge_glow(
     target_name: impl Into<String>,
     direction: impl Into<String>,
 ) {
+    {
+        let now = Instant::now();
+        let mut last = LAST_GLOW_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| {
+            now.duration_since(t) < Duration::from_millis(EDGE_GLOW_MIN_INTERVAL_MS)
+        }) {
+            return;
+        }
+        *last = Some(now);
+    }
+
     let seq = GLOW_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let payload = KvmEdgeGlowEventDto {
         id: seq,
@@ -171,7 +208,9 @@ pub fn trigger_edge_glow(
         };
         position_overlay_for_edge(&handle, &window, payload_for_main.edge);
         let _ = window.set_ignore_cursor_events(true);
-        let _ = window.show();
+        if !window.is_visible().unwrap_or(false) {
+            let _ = window.show();
+        }
         let _ = window.emit("kvm-edge-glow", &payload_for_main);
     });
 

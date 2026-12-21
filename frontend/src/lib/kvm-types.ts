@@ -146,6 +146,7 @@ export interface KvmPermissionStatus {
 	accessibilityGranted: boolean
 	inputMonitoringGranted: boolean
 	needsRestartHint: boolean
+	elevated?: boolean
 }
 
 export type KvmSessionPhase =

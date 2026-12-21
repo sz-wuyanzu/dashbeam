@@ -124,8 +124,13 @@ impl CaptureSuppressionState {
     }
 
     pub fn set_suppressed(&self, suppressed: bool, anchor: Option<(f64, f64)>) {
-        if let Some(pos) = anchor {
-            *self.anchor.lock().unwrap_or_else(|e| e.into_inner()) = pos;
+        // Only update the capture anchor when entering suppression; passing a
+        // return coordinate while unsuppressing must never overwrite the center
+        // capture anchor with an edge coordinate.
+        if suppressed {
+            if let Some(pos) = anchor {
+                *self.anchor.lock().unwrap_or_else(|e| e.into_inner()) = pos;
+            }
         }
         if self.apply_platform {
             platform_impl::apply_cursor_capture_mode(suppressed, anchor);
@@ -174,6 +179,10 @@ pub fn primary_screen_metrics() -> KvmScreenMetrics {
 
 pub fn current_cursor_logical() -> Option<(f64, f64)> {
     platform_impl::current_cursor_logical()
+}
+
+pub fn is_screen_locked() -> bool {
+    platform_impl::is_screen_locked()
 }
 
 /// Anchors `HeldInputState` to the current OS pointer coordinates so relative
@@ -245,4 +254,23 @@ pub fn park_cursor_bottom_right(screen: KvmScreenMetrics, held: &mut HeldInputSt
     held.last_pointer_x = parked.x;
     held.last_pointer_y = parked.y;
     platform_impl::warp_cursor_logical(parked.x, parked.y);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CaptureSuppressionState;
+
+    #[test]
+    fn unsuppressing_with_return_point_preserves_capture_anchor() {
+        let state = CaptureSuppressionState::new_for_test(false);
+        state.set_suppressed(true, Some((960.0, 540.0)));
+        assert!(state.is_suppressed());
+        assert_eq!(state.anchor(), (960.0, 540.0));
+
+        // Returning to a point near the screen edge must not overwrite the
+        // center capture anchor.
+        state.set_suppressed(false, Some((1898.0, 540.0)));
+        assert!(!state.is_suppressed());
+        assert_eq!(state.anchor(), (960.0, 540.0));
+    }
 }

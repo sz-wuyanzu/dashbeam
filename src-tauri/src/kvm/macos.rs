@@ -3,15 +3,17 @@
 //! with zero C++ dependencies.
 
 use std::ffi::c_void;
+use std::os::raw::c_char;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
+use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
-use core_foundation::dictionary::CFDictionary;
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use core_graphics::geometry::{CGPoint, CGRect};
 use engine::{KvmInputEvent, KvmMouseButton, KvmScreenMetrics};
@@ -42,9 +44,12 @@ const K_CG_SESSION_EVENT_TAP: u32 = 1;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
 const K_CG_HID_EVENT_TAP: u32 = 0;
-const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM: i32 = 1;
+const K_CG_EVENT_SOURCE_STATE_PRIVATE: i32 = -1;
+const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: i32 = 1;
 const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
 const K_CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
+const K_IO_HID_CAPS_LOCK_STATE: u32 = 1;
+const K_IO_HID_PARAM_CONNECT_TYPE: u32 = 1;
 
 // CGEventType constants
 const EV_LEFT_MOUSE_DOWN: CGEventType = 1;
@@ -79,6 +84,7 @@ const FIELD_SCROLL_FIXED_PT_DELTA_X: u32 = 94;
 const FIELD_EVENT_SOURCE_USER_DATA: u32 = 42;
 
 // CGEventFlags constants
+const FLAG_NON_COALESCED: CGEventFlags = 0x0000_0100;
 const FLAG_ALPHA_SHIFT: CGEventFlags = 0x0001_0000;
 const FLAG_SHIFT: CGEventFlags = 0x0002_0000;
 const FLAG_CONTROL: CGEventFlags = 0x0004_0000;
@@ -114,11 +120,17 @@ extern "C" {
     fn CGRequestListenEventAccess() -> bool;
 
     fn CGMainDisplayID() -> CGDirectDisplayID;
+    fn CGGetActiveDisplayList(
+        max_displays: u32,
+        active_displays: *mut CGDirectDisplayID,
+        display_count: *mut u32,
+    ) -> i32;
     fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;
     fn CGDisplayCopyDisplayMode(display: CGDirectDisplayID) -> CGDisplayModeRef;
     fn CGDisplayModeGetPixelWidth(mode: CGDisplayModeRef) -> usize;
     fn CGDisplayModeGetPixelHeight(mode: CGDisplayModeRef) -> usize;
     fn CGDisplayModeRelease(mode: CGDisplayModeRef);
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
 
     fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;
     fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
@@ -134,6 +146,7 @@ extern "C" {
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
 
     fn CGEventSourceCreate(state_id: i32) -> CGEventSourceRef;
+    fn CGEventSourceFlagsState(state_id: i32) -> CGEventFlags;
     fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     fn CGEventCreateMouseEvent(
         source: CGEventSourceRef,
@@ -160,6 +173,7 @@ extern "C" {
         wheel3: i32,
     ) -> CGEventRef;
     fn CGEventPost(tap: u32, event: CGEventRef);
+    fn CGEventSetType(event: CGEventRef, event_type: CGEventType);
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     fn CGEventGetFlags(event: CGEventRef) -> CGEventFlags;
     fn CGEventSetFlags(event: CGEventRef, flags: CGEventFlags);
@@ -191,6 +205,21 @@ extern "C" {
     fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
 }
 
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+    fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
+    fn IOServiceOpen(service: u32, owning_task: u32, conn_type: u32, connect: *mut u32) -> i32;
+    fn IOServiceClose(connect: u32) -> i32;
+    fn IOObjectRelease(object: u32) -> i32;
+    fn IOHIDGetModifierLockState(handle: u32, selector: u32, state: *mut bool) -> i32;
+    fn IOHIDSetModifierLockState(handle: u32, selector: u32, state: bool) -> i32;
+}
+
+extern "C" {
+    static mach_task_self_: u32;
+}
+
 pub fn check_permissions() -> KvmPermissionStatus {
     let accessibility_granted = unsafe { AXIsProcessTrusted() };
     let input_monitoring_granted = unsafe { CGPreflightListenEventAccess() };
@@ -200,6 +229,40 @@ pub fn check_permissions() -> KvmPermissionStatus {
         accessibility_granted,
         input_monitoring_granted,
         needs_restart_hint: !(accessibility_granted && input_monitoring_granted),
+        elevated: false,
+    }
+}
+
+fn cf_type_as_bool(val: &CFType) -> Option<bool> {
+    if let Some(b) = val.downcast::<CFBoolean>() {
+        return Some(bool::from(b));
+    }
+    if let Some(n) = val.downcast::<CFNumber>() {
+        return n.to_i64().map(|v| v != 0);
+    }
+    None
+}
+
+pub fn is_screen_locked() -> bool {
+    unsafe {
+        let dict_ref = CGSessionCopyCurrentDictionary();
+        if dict_ref.is_null() {
+            return false;
+        }
+        let dict: CFDictionary<CFString, CFType> = CFDictionary::wrap_under_create_rule(dict_ref);
+        let locked_key = CFString::new("CGSSessionScreenIsLocked");
+        if let Some(val) = dict.find(&locked_key) {
+            if cf_type_as_bool(&val) == Some(true) {
+                return true;
+            }
+        }
+        let console_key = CFString::new("kCGSessionOnConsoleKey");
+        if let Some(val) = dict.find(&console_key) {
+            if cf_type_as_bool(&val) == Some(false) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -228,45 +291,123 @@ pub fn open_permission_settings(kind: &str) -> Result<(), String> {
     Ok(())
 }
 
+static VIRTUAL_ORIGIN_X_BITS: AtomicU64 = AtomicU64::new(0);
+static VIRTUAL_ORIGIN_Y_BITS: AtomicU64 = AtomicU64::new(0);
+
+fn store_virtual_origin(x: f64, y: f64) {
+    let sx = if x.is_finite() { x } else { 0.0 };
+    let sy = if y.is_finite() { y } else { 0.0 };
+    VIRTUAL_ORIGIN_X_BITS.store(sx.to_bits(), Ordering::Relaxed);
+    VIRTUAL_ORIGIN_Y_BITS.store(sy.to_bits(), Ordering::Relaxed);
+}
+
+fn load_virtual_origin() -> (f64, f64) {
+    let x = f64::from_bits(VIRTUAL_ORIGIN_X_BITS.load(Ordering::Relaxed));
+    let y = f64::from_bits(VIRTUAL_ORIGIN_Y_BITS.load(Ordering::Relaxed));
+    (
+        if x.is_finite() { x } else { 0.0 },
+        if y.is_finite() { y } else { 0.0 },
+    )
+}
+
+fn union_rects(rects: &[CGRect]) -> Option<CGRect> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut found = false;
+
+    for r in rects {
+        if !r.origin.x.is_finite()
+            || !r.origin.y.is_finite()
+            || !r.size.width.is_finite()
+            || !r.size.height.is_finite()
+            || r.size.width <= 0.0
+            || r.size.height <= 0.0
+        {
+            continue;
+        }
+        min_x = min_x.min(r.origin.x);
+        min_y = min_y.min(r.origin.y);
+        max_x = max_x.max(r.origin.x + r.size.width);
+        max_y = max_y.max(r.origin.y + r.size.height);
+        found = true;
+    }
+
+    if !found {
+        return None;
+    }
+
+    Some(CGRect::new(
+        &CGPoint::new(min_x, min_y),
+        &core_graphics::geometry::CGSize::new((max_x - min_x).max(1.0), (max_y - min_y).max(1.0)),
+    ))
+}
+
 pub fn primary_screen_metrics() -> KvmScreenMetrics {
     unsafe {
-        let display_id = CGMainDisplayID();
-        let bounds = CGDisplayBounds(display_id);
-        let logical_w = bounds.size.width.max(320.0);
-        let logical_h = bounds.size.height.max(240.0);
+        let main_id = CGMainDisplayID();
+        let main_bounds = CGDisplayBounds(main_id);
+        let main_logical_w = main_bounds.size.width.max(320.0);
 
-        let mode = CGDisplayCopyDisplayMode(display_id);
-        let (pixel_w, pixel_h) = if !mode.is_null() {
+        let mut displays = [0 as CGDirectDisplayID; 16];
+        let mut display_count: u32 = 0;
+        let mut bounds_list = Vec::new();
+        if CGGetActiveDisplayList(
+            displays.len() as u32,
+            displays.as_mut_ptr(),
+            &mut display_count,
+        ) == 0
+            && display_count > 0
+        {
+            let count = (display_count as usize).min(displays.len());
+            for &id in &displays[..count] {
+                bounds_list.push(CGDisplayBounds(id));
+            }
+        }
+        let union = union_rects(&bounds_list).unwrap_or(main_bounds);
+        store_virtual_origin(union.origin.x, union.origin.y);
+
+        let logical_w = union.size.width.max(320.0);
+        let logical_h = union.size.height.max(240.0);
+
+        let mode = CGDisplayCopyDisplayMode(main_id);
+        let main_pixel_w = if !mode.is_null() {
             let pw = CGDisplayModeGetPixelWidth(mode) as u32;
-            let ph = CGDisplayModeGetPixelHeight(mode) as u32;
+            let _ = CGDisplayModeGetPixelHeight(mode);
             CGDisplayModeRelease(mode);
-            (pw, ph)
+            pw
         } else {
-            (logical_w.round() as u32, logical_h.round() as u32)
+            main_logical_w.round() as u32
         };
 
-        let scale = if logical_w > 0.0 && pixel_w > 0 {
-            ((pixel_w as f64) / logical_w).clamp(1.0, 4.0)
+        let scale = if main_logical_w > 0.0 && main_pixel_w > 0 {
+            ((main_pixel_w as f64) / main_logical_w).clamp(1.0, 4.0)
         } else {
             1.0
         };
+        let rounded_scale = (scale * 100.0).round() / 100.0;
+        let pixel_w = (logical_w * rounded_scale).round().max(320.0) as u32;
+        let pixel_h = (logical_h * rounded_scale).round().max(240.0) as u32;
 
         KvmScreenMetrics {
-            width_px: pixel_w.max(320),
-            height_px: pixel_h.max(240),
-            scale_factor: (scale * 100.0).round() / 100.0,
+            width_px: pixel_w,
+            height_px: pixel_h,
+            scale_factor: rounded_scale,
         }
         .sanitized()
     }
 }
 
 pub fn warp_cursor_logical(x: f64, y: f64) {
+    let (ox, oy) = load_virtual_origin();
     unsafe {
-        let _ = CGWarpMouseCursorPosition(CGPoint::new(x, y));
+        let _ = CGWarpMouseCursorPosition(CGPoint::new(x + ox, y + oy));
     }
 }
 
 pub fn current_cursor_logical() -> Option<(f64, f64)> {
+    let (ox, oy) = load_virtual_origin();
     unsafe {
         let ev = CGEventCreate(ptr::null_mut());
         if ev.is_null() {
@@ -275,7 +416,7 @@ pub fn current_cursor_logical() -> Option<(f64, f64)> {
         let pt = CGEventGetLocation(ev);
         CFRelease(ev as CFTypeRef);
         if pt.x.is_finite() && pt.y.is_finite() {
-            Some((pt.x, pt.y))
+            Some((pt.x - ox, pt.y - oy))
         } else {
             None
         }
@@ -283,16 +424,18 @@ pub fn current_cursor_logical() -> Option<(f64, f64)> {
 }
 
 pub fn apply_cursor_capture_mode(suppressed: bool, anchor: Option<(f64, f64)>) {
+    let _ = primary_screen_metrics();
+    let (ox, oy) = load_virtual_origin();
     unsafe {
         if suppressed {
             if let Some((x, y)) = anchor {
-                let _ = CGWarpMouseCursorPosition(CGPoint::new(x, y));
+                let _ = CGWarpMouseCursorPosition(CGPoint::new(x + ox, y + oy));
             }
             let _ = CGAssociateMouseAndMouseCursorPosition(0);
         } else {
             let _ = CGAssociateMouseAndMouseCursorPosition(1);
             if let Some((x, y)) = anchor {
-                let _ = CGWarpMouseCursorPosition(CGPoint::new(x, y));
+                let _ = CGWarpMouseCursorPosition(CGPoint::new(x + ox, y + oy));
             }
         }
     }
@@ -338,11 +481,12 @@ extern "C" fn event_tap_callback(
         | EV_RIGHT_MOUSE_DRAGGED
         | EV_OTHER_MOUSE_DRAGGED => {
             let loc = unsafe { CGEventGetLocation(event) };
+            let (ox, oy) = load_virtual_origin();
             let dx = unsafe { CGEventGetDoubleValueField(event, FIELD_MOUSE_EVENT_DELTA_X) };
             let dy = unsafe { CGEventGetDoubleValueField(event, FIELD_MOUSE_EVENT_DELTA_Y) };
             Some(KvmCapturedEvent::PointerMove {
-                x: loc.x,
-                y: loc.y,
+                x: loc.x - ox,
+                y: loc.y - oy,
                 dx,
                 dy,
             })
@@ -411,6 +555,25 @@ extern "C" fn event_tap_callback(
         EV_FLAGS_CHANGED => {
             let keycode =
                 unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_EVENT_KEYCODE) } as u16;
+            if keycode == 0x39 {
+                // macOS emits a single EV_FLAGS_CHANGED per CapsLock toggle.
+                // When controlling a remote machine, forward a clean press+release tap
+                // and swallow the local event so the local Mac's CapsLock/IME does not flip.
+                if ctx.suppression.is_suppressed() {
+                    let _ = (ctx.callback)(KvmCapturedEvent::Key {
+                        hid_usage: keymap::HID_CAPSLOCK,
+                        pressed: true,
+                        repeat: false,
+                    });
+                    let _ = (ctx.callback)(KvmCapturedEvent::Key {
+                        hid_usage: keymap::HID_CAPSLOCK,
+                        pressed: false,
+                        repeat: false,
+                    });
+                    return ptr::null_mut();
+                }
+                return event;
+            }
             let flags = unsafe { CGEventGetFlags(event) };
             keymap::macos_keycode_to_hid(keycode).map(|hid_usage| {
                 let pressed = modifier_is_pressed_for_keycode(keycode, flags);
@@ -492,6 +655,7 @@ pub fn start_capture(
                 .to_string(),
         );
     }
+    let _ = primary_screen_metrics();
 
     let (ready_tx, ready_rx) = mpsc::channel::<Result<usize, String>>();
     let stop_requested = Arc::new(AtomicBool::new(false));
@@ -627,17 +791,32 @@ fn next_click_count(button: KvmMouseButton, x: f64, y: f64, pressed: bool) -> i6
 
 fn flags_from_held_keys(held: &HeldInputState) -> CGEventFlags {
     let mut flags: CGEventFlags = 0;
-    if held.keys.contains(&keymap::HID_LCTRL) || held.keys.contains(&keymap::HID_RCTRL) {
-        flags |= FLAG_CONTROL;
+    if held.keys.contains(&keymap::HID_LCTRL) {
+        flags |= FLAG_CONTROL | DEV_LCTL;
     }
-    if held.keys.contains(&keymap::HID_LSHIFT) || held.keys.contains(&keymap::HID_RSHIFT) {
-        flags |= FLAG_SHIFT;
+    if held.keys.contains(&keymap::HID_RCTRL) {
+        flags |= FLAG_CONTROL | DEV_RCTL;
     }
-    if held.keys.contains(&keymap::HID_LALT) || held.keys.contains(&keymap::HID_RALT) {
-        flags |= FLAG_ALTERNATE;
+    if held.keys.contains(&keymap::HID_LSHIFT) {
+        flags |= FLAG_SHIFT | DEV_LSHIFT;
     }
-    if held.keys.contains(&keymap::HID_LGUI) || held.keys.contains(&keymap::HID_RGUI) {
-        flags |= FLAG_COMMAND;
+    if held.keys.contains(&keymap::HID_RSHIFT) {
+        flags |= FLAG_SHIFT | DEV_RSHIFT;
+    }
+    if held.keys.contains(&keymap::HID_LALT) {
+        flags |= FLAG_ALTERNATE | DEV_LALT;
+    }
+    if held.keys.contains(&keymap::HID_RALT) {
+        flags |= FLAG_ALTERNATE | DEV_RALT;
+    }
+    if held.keys.contains(&keymap::HID_LGUI) {
+        flags |= FLAG_COMMAND | DEV_LCMD;
+    }
+    if held.keys.contains(&keymap::HID_RGUI) {
+        flags |= FLAG_COMMAND | DEV_RCMD;
+    }
+    if flags != 0 {
+        flags |= FLAG_NON_COALESCED;
     }
     flags
 }
@@ -653,10 +832,64 @@ fn post_tagged_event(event: CGEventRef) {
     }
 }
 
+struct ScopedEventSource(CGEventSourceRef);
+
+impl Drop for ScopedEventSource {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CFRelease(self.0 as CFTypeRef);
+            }
+        }
+    }
+}
+
+fn is_hardware_caps_lock_on() -> bool {
+    unsafe {
+        (CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE) & FLAG_ALPHA_SHIFT) != 0
+    }
+}
+
+fn toggle_macos_caps_lock_state() -> bool {
+    unsafe {
+        let mut current = is_hardware_caps_lock_on();
+        let matching = IOServiceMatching(c"IOHIDSystem".as_ptr());
+        if matching.is_null() {
+            return !current;
+        }
+        let service = IOServiceGetMatchingService(0, matching);
+        if service == 0 {
+            return !current;
+        }
+        let mut connect: u32 = 0;
+        let open_kr = IOServiceOpen(
+            service,
+            mach_task_self_,
+            K_IO_HID_PARAM_CONNECT_TYPE,
+            &mut connect,
+        );
+        let _ = IOObjectRelease(service);
+        if open_kr != 0 || connect == 0 {
+            return !current;
+        }
+        let mut hid_state = current;
+        if IOHIDGetModifierLockState(connect, K_IO_HID_CAPS_LOCK_STATE, &mut hid_state) == 0 {
+            current = hid_state;
+        }
+        let next = !current;
+        let _ = IOHIDSetModifierLockState(connect, K_IO_HID_CAPS_LOCK_STATE, next);
+        let _ = IOServiceClose(connect);
+        next
+    }
+}
+
 pub fn inject_event(event: &KvmInputEvent, screen: KvmScreenMetrics, held: &mut HeldInputState) {
     let logical_w = screen.logical_width().max(320.0);
     let logical_h = screen.logical_height().max(240.0);
-    let source = unsafe { CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM) };
+    let (ox, oy) = load_virtual_origin();
+    let scoped_source =
+        ScopedEventSource(unsafe { CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE) });
+    let source = scoped_source.0;
 
     match event {
         &KvmInputEvent::PointerDelta { dx, dy } => {
@@ -676,9 +909,15 @@ pub fn inject_event(event: &KvmInputEvent, screen: KvmScreenMetrics, held: &mut 
             };
 
             unsafe {
-                let ev =
-                    CGEventCreateMouseEvent(source, ev_type, CGPoint::new(next_x, next_y), btn_num);
+                let ev = CGEventCreateMouseEvent(
+                    source,
+                    ev_type,
+                    CGPoint::new(next_x + ox, next_y + oy),
+                    btn_num,
+                );
                 if !ev.is_null() {
+                    CGEventSetIntegerValueField(ev, FIELD_MOUSE_EVENT_DELTA_X, dx.round() as i64);
+                    CGEventSetIntegerValueField(ev, FIELD_MOUSE_EVENT_DELTA_Y, dy.round() as i64);
                     CGEventSetFlags(ev, flags_from_held_keys(held));
                     post_tagged_event(ev);
                 }
@@ -694,7 +933,7 @@ pub fn inject_event(event: &KvmInputEvent, screen: KvmScreenMetrics, held: &mut 
                 let ev = CGEventCreateMouseEvent(
                     source,
                     EV_MOUSE_MOVED,
-                    CGPoint::new(next_x, next_y),
+                    CGPoint::new(next_x + ox, next_y + oy),
                     0,
                 );
                 if !ev.is_null() {
@@ -705,7 +944,7 @@ pub fn inject_event(event: &KvmInputEvent, screen: KvmScreenMetrics, held: &mut 
         }
         &KvmInputEvent::MouseButton { button, pressed } => {
             held.record_button(button, pressed);
-            let pos = CGPoint::new(held.last_pointer_x, held.last_pointer_y);
+            let pos = CGPoint::new(held.last_pointer_x + ox, held.last_pointer_y + oy);
             let (ev_type, btn_num) = match (button, pressed) {
                 (KvmMouseButton::Left, true) => (EV_LEFT_MOUSE_DOWN, 0),
                 (KvmMouseButton::Left, false) => (EV_LEFT_MOUSE_UP, 0),
@@ -756,14 +995,57 @@ pub fn inject_event(event: &KvmInputEvent, screen: KvmScreenMetrics, held: &mut 
         &KvmInputEvent::Key {
             hid_usage,
             pressed,
-            repeat: _,
+            repeat,
         } => {
+            if hid_usage == keymap::HID_CAPSLOCK {
+                // Toggle macOS CapsLock via IOKit AND post an EV_FLAGS_CHANGED event
+                // so both Chinese/English IME switching and uppercase locking respond
+                // immediately. Never store HID_CAPSLOCK in `held.keys` so disconnect
+                // cleanup will not spuriously flip CapsLock.
+                if pressed && !repeat {
+                    let next = toggle_macos_caps_lock_state();
+                    unsafe {
+                        let ev = CGEventCreateKeyboardEvent(source, 0x39, true);
+                        if !ev.is_null() {
+                            CGEventSetType(ev, EV_FLAGS_CHANGED);
+                            let mut flags = flags_from_held_keys(held) | FLAG_NON_COALESCED;
+                            if next {
+                                flags |= FLAG_ALPHA_SHIFT;
+                            }
+                            CGEventSetFlags(ev, flags);
+                            post_tagged_event(ev);
+                        }
+                    }
+                }
+                return;
+            }
+            let is_modifier = keymap::is_modifier_hid(hid_usage);
+            let was_held = held.keys.contains(&hid_usage);
             held.record_key(hid_usage, pressed);
+            if is_modifier && pressed && was_held {
+                // Ignore auto-repeated modifier press events (e.g. from Windows
+                // WH_KEYBOARD_LL) so macOS apps and IMEs only see real transitions.
+                return;
+            }
             if let Some(keycode) = keymap::hid_to_macos_keycode(hid_usage) {
                 unsafe {
                     let ev = CGEventCreateKeyboardEvent(source, keycode, pressed);
                     if !ev.is_null() {
-                        CGEventSetFlags(ev, flags_from_held_keys(held));
+                        let mut flags = flags_from_held_keys(held);
+                        if is_modifier {
+                            CGEventSetType(ev, EV_FLAGS_CHANGED);
+                            CGEventSetFlags(ev, flags | FLAG_NON_COALESCED);
+                        } else {
+                            if is_hardware_caps_lock_on() {
+                                flags |= FLAG_ALPHA_SHIFT | FLAG_NON_COALESCED;
+                            }
+                            CGEventSetIntegerValueField(
+                                ev,
+                                FIELD_KEYBOARD_EVENT_AUTOREPEAT,
+                                if repeat { 1 } else { 0 },
+                            );
+                            CGEventSetFlags(ev, flags);
+                        }
                         post_tagged_event(ev);
                     }
                 }
@@ -791,8 +1073,50 @@ pub fn inject_event(event: &KvmInputEvent, screen: KvmScreenMetrics, held: &mut 
         KvmInputEvent::ReleaseAll => {}
     }
 
-    if !source.is_null() {
-        unsafe { CFRelease(source as CFTypeRef) };
-    }
     let _ = AtomicU32::new(0); // keeps AtomicU32 warning-free if refactored
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_from_held_keys_sets_device_dependent_shift_flags_and_non_coalesced() {
+        let mut held = HeldInputState::default();
+        assert_eq!(flags_from_held_keys(&held), 0);
+
+        held.record_key(keymap::HID_LSHIFT, true);
+        let lshift_flags = flags_from_held_keys(&held);
+        assert_ne!(lshift_flags & FLAG_SHIFT, 0);
+        assert_ne!(lshift_flags & DEV_LSHIFT, 0);
+        assert_eq!(lshift_flags & DEV_RSHIFT, 0);
+        assert_ne!(lshift_flags & FLAG_NON_COALESCED, 0);
+
+        // Recording Enter while Left Shift is held preserves Shift flags for Shift+Enter
+        held.record_key(0x28, true);
+        assert_eq!(flags_from_held_keys(&held), lshift_flags);
+
+        held.record_key(0x28, false);
+        held.record_key(keymap::HID_LSHIFT, false);
+        assert_eq!(flags_from_held_keys(&held), 0);
+
+        held.record_key(keymap::HID_RSHIFT, true);
+        let rshift_flags = flags_from_held_keys(&held);
+        assert_ne!(rshift_flags & FLAG_SHIFT, 0);
+        assert_ne!(rshift_flags & DEV_RSHIFT, 0);
+        assert_eq!(rshift_flags & DEV_LSHIFT, 0);
+        assert_ne!(rshift_flags & FLAG_NON_COALESCED, 0);
+    }
+
+    #[test]
+    fn union_rects_combines_multi_monitor_bounds_with_negative_origin() {
+        use core_graphics::geometry::CGSize;
+        let left = CGRect::new(&CGPoint::new(-1920.0, -120.0), &CGSize::new(1920.0, 1080.0));
+        let main = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(2560.0, 1440.0));
+        let union = union_rects(&[left, main]).expect("union should exist");
+        assert!((union.origin.x - (-1920.0)).abs() < 1e-6);
+        assert!((union.origin.y - (-120.0)).abs() < 1e-6);
+        assert!((union.size.width - 4480.0).abs() < 1e-6);
+        assert!((union.size.height - 1560.0).abs() < 1e-6);
+    }
 }

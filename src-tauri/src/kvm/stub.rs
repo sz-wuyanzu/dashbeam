@@ -16,6 +16,7 @@ pub fn check_permissions() -> KvmPermissionStatus {
         accessibility_granted: false,
         input_monitoring_granted: false,
         needs_restart_hint: false,
+        elevated: false,
     }
 }
 
@@ -33,6 +34,10 @@ pub fn primary_screen_metrics() -> KvmScreenMetrics {
 
 pub fn current_cursor_logical() -> Option<(f64, f64)> {
     None
+}
+
+pub fn is_screen_locked() -> bool {
+    false
 }
 
 pub fn warp_cursor_logical(_x: f64, _y: f64) {}

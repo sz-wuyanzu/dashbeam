@@ -94,24 +94,27 @@ const kvmControlled: NonNullable<Snapshot['kvm']> = {
 	peerName: 'MacBook Pro 14"',
 }
 
-test('an active KVM session keeps its capsule in both foreground and background', () => {
+test('an active KVM session stays in floating-ball form and expands to capsule only on hover', () => {
 	for (const kvm of [kvmControlling, kvmControlled]) {
 		const s = { ...emptySnapshot, kvm }
-		assert.equal(selectCapsule(s, false, false, now), 'kvm')
-		assert.equal(selectCapsule(s, true, false, now), 'kvm')
+		assert.equal(selectCapsule(s, false, false, now), null)
+		assert.equal(selectCapsule(s, true, false, now), null)
+		assert.equal(selectCapsule(s, false, true, now), 'kvm')
 		assert.equal(selectCapsule(s, true, true, now + 60000), 'kvm')
 	}
 	assert.equal(selectCapsule(emptySnapshot, false, false, now), null)
+	assert.equal(selectCapsule(emptySnapshot, false, true, now), null)
 })
 
-test('KVM capsule yields to errors, invites, and an active transfer but outlasts finished ones', () => {
+test('KVM hover capsule yields to errors, invites, and an active transfer but outlasts finished ones', () => {
 	const s = { ...emptySnapshot, kvm: kvmControlling }
 	const withError = {
 		...s,
 		feedback: { text: 'Busy', until: now + 100, actionError: true },
 	}
 	assert.equal(selectCapsule(withError, false, false, now), 'feedback')
-	assert.equal(selectCapsule(withError, false, false, now + 100), 'kvm')
+	assert.equal(selectCapsule(withError, false, false, now + 100), null)
+	assert.equal(selectCapsule(withError, false, true, now + 100), 'kvm')
 	assert.equal(
 		selectCapsule(
 			{ ...s, invite: { id: 'i', sender: 'Peer', count: 1, size: 2 } },
@@ -125,7 +128,7 @@ test('KVM capsule yields to errors, invites, and an active transfer but outlasts
 	assert.equal(selectCapsule(withTransfer, false, false, now), 'transfer')
 	assert.equal(
 		selectCapsule(withTransfer, false, false, now + TRANSFER_INTRO_MS),
-		'kvm'
+		null
 	)
 	assert.equal(
 		selectCapsule(withTransfer, false, true, now + 60000),
@@ -134,6 +137,10 @@ test('KVM capsule yields to errors, invites, and an active transfer but outlasts
 	const done = { ...s, transfer: { ...transfer, done: true } }
 	assert.equal(
 		selectCapsule(done, false, false, now + COMPLETION_CAPSULE_MS),
+		null
+	)
+	assert.equal(
+		selectCapsule(done, false, true, now + COMPLETION_CAPSULE_MS),
 		'kvm'
 	)
 })
