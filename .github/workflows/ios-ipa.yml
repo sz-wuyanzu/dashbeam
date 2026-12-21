@@ -7,6 +7,9 @@ on:
         description: 'Optional existing GitHub Release tag (e.g. v1.0.0) to upload the built IPA to'
         required: false
         default: ''
+  push:
+    tags:
+      - 'ios-build-v*.*.*'
 
 jobs:
   ios-unsigned-ipa:
@@ -51,9 +54,15 @@ jobs:
       - name: Resolve version
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          RELEASE_TAG="$INPUT_RELEASE_TAG"
+          if [ -z "$RELEASE_TAG" ] && [ "$EVENT_NAME" = "push" ] && [[ "$REF_NAME" == ios-build-* ]]; then
+            RELEASE_TAG="${REF_NAME#ios-build-}"
+          fi
           if [ -n "$RELEASE_TAG" ]; then
             VERSION="${RELEASE_TAG#v}"
             pnpm pkg set version="$VERSION"
@@ -64,6 +73,7 @@ jobs:
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "TAG=${RELEASE_TAG:-v$VERSION}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -79,12 +89,11 @@ jobs:
           path: build/ios/DashBeam-${{ env.TAG }}-ios-unsigned.ipa
           if-no-files-found: error
 
-      - name: Upload IPA to GitHub release (if release_tag provided)
-        if: ${{ inputs.release_tag != '' }}
+      - name: Upload IPA to GitHub release (if release_tag resolved)
+        if: ${{ env.RELEASE_TAG != '' }}
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           IPA="build/ios/DashBeam-${RELEASE_TAG}-ios-unsigned.ipa"
