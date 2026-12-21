@@ -2,7 +2,7 @@ import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from '@/i18n'
-import { formatChatMessagePreview } from '@/lib/chat'
+import { formatChatMessagePreview, isChatConversationMuted } from '@/lib/chat'
 import {
 	emptySnapshot,
 	type FloatingAction,
@@ -54,6 +54,9 @@ export function FloatingBallBridge() {
 	const enabled = useAppSettingStore((s) => s.floatingBallEnabled)
 	const notifications = useAppSettingStore((s) => s.enableNotifications)
 	const otpNotices = useAppSettingStore((s) => s.otpShowSystemNotification)
+	const mutedChatConversations = useAppSettingStore(
+		(s) => s.mutedChatConversations
+	)
 	const invite = usePairedInviteStore((s) => s.invite)
 	const otp = useOtpStore((s) => s.items[0])
 	const otpOverlay = useOtpStore((s) => s.overlayItem)
@@ -127,10 +130,18 @@ export function FloatingBallBridge() {
 	const chat = useMemo<Snapshot['chat']>(() => {
 		if (!notifications) return null
 		const unreadDirect = Object.values(summaries).filter(
-			(s) => s.unreadCount > 0
+			(s) =>
+				s.unreadCount > 0 &&
+				!isChatConversationMuted(
+					mutedChatConversations,
+					'direct',
+					s.peerEndpointId
+				)
 		)
 		const unreadGroups = Object.values(groupsById).filter(
-			(g) => g.unreadCount > 0
+			(g) =>
+				g.unreadCount > 0 &&
+				!isChatConversationMuted(mutedChatConversations, 'group', g.group.id)
 		)
 		const totalUnreadCount =
 			unreadDirect.reduce((n, s) => n + s.unreadCount, 0) +
@@ -192,7 +203,7 @@ export function FloatingBallBridge() {
 							count: latestDirect.unreadCount,
 						}),
 		}
-	}, [devices, groupsById, notifications, summaries, t])
+	}, [devices, groupsById, mutedChatConversations, notifications, summaries, t])
 	const direction =
 		(receiver.isReceiving || receiver.isTransporting) && !receiver.isCompleted
 			? 'receive'

@@ -1,4 +1,4 @@
-import { Loader2, LogOut, Trash2, UserPlus, Users } from 'lucide-react'
+import { BellOff, Loader2, LogOut, Trash2, UserPlus, Users } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -12,6 +12,7 @@ import {
 	DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { toastManager } from '@/components/ui/toast'
 import { useTranslation } from '@/i18n'
 import type { ChatGroupRecord } from '@/lib/chat-api'
@@ -198,6 +199,8 @@ interface ManageGroupDialogProps {
 	group: ChatGroupRecord | null
 	selfEndpointId: string
 	activeDevices: PairedDevice[]
+	isMuted: boolean
+	onSetMuted: (muted: boolean) => void
 	onRenameGroup: (groupId: string, name: string) => Promise<ChatGroupRecord>
 	onAddMembers: (
 		groupId: string,
@@ -214,6 +217,8 @@ export function ManageGroupDialog({
 	group,
 	selfEndpointId,
 	activeDevices,
+	isMuted,
+	onSetMuted,
 	onRenameGroup,
 	onAddMembers,
 	onLeaveGroup,
@@ -408,6 +413,26 @@ export function ManageGroupDialog({
 								{t('common:chat.renameGroupButton')}
 							</Button>
 						</div>
+					</div>
+
+					{/* Do Not Disturb */}
+					<div className="flex items-center justify-between gap-3 rounded-lg border border-border/80 bg-muted/25 px-3 py-2.5">
+						<div className="flex items-start gap-2.5 min-w-0">
+							<BellOff className="h-4 w-4 mt-0.5 shrink-0 text-muted-foreground" />
+							<div className="min-w-0">
+								<div className="text-xs font-medium text-foreground">
+									{t('common:chat.dndLabel')}
+								</div>
+								<p className="text-[11px] text-muted-foreground leading-snug">
+									{t('common:chat.dndDesc')}
+								</p>
+							</div>
+						</div>
+						<Switch
+							checked={isMuted}
+							onCheckedChange={(checked) => onSetMuted(Boolean(checked))}
+							aria-label={t('common:chat.dndLabel')}
+						/>
 					</div>
 
 					{/* Members */}

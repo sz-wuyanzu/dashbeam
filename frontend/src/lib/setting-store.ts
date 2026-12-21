@@ -35,6 +35,7 @@ export const defaultAppSettings: AppSettingsState = {
 	floatingBallMode: 'orb',
 	floatingBallPrivacy: false,
 	workbenchNavOrder: [...DEFAULT_WORKBENCH_NAV_ORDER],
+	mutedChatConversations: [],
 }
 
 const webSettingStorage: StateStorage = {

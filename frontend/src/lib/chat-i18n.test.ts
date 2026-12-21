@@ -10,6 +10,7 @@ const CHAT_SOURCE_FILES = [
 	'frontend/src/routes/chat.tsx',
 	'frontend/src/routes/overview.tsx',
 	'frontend/src/components/chat/GroupChatDialogs.tsx',
+	'frontend/src/components/chat/ForwardMessagesDialog.tsx',
 	'frontend/src/components/chat/ChatGlobalSync.tsx',
 	'frontend/src/components/pairing/PairedInviteDialog.tsx',
 	'frontend/src/components/floating/useFloatingDelivery.ts',

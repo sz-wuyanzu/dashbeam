@@ -1,4 +1,5 @@
 import {
+	BellOff,
 	Check,
 	Copy,
 	Loader2,
@@ -36,8 +37,10 @@ import {
 import { toastManager } from '@/components/ui/toast'
 import { useTranslation } from '@/i18n'
 import {
+	computeAlertableChatTotalUnread,
 	formatChatMessagePreview,
 	formatChatTimestamp,
+	isChatConversationMuted,
 	shouldSendOnKeyDown,
 	validateChatDraft,
 } from '@/lib/chat'
@@ -53,6 +56,7 @@ import {
 import { openDialog } from '@/lib/platform-api'
 import { copyTextToClipboard } from '@/lib/utils'
 import { selectSendDocument } from '@/plugins/nativeUtils'
+import { useAppSettingStore } from '@/store/app-setting'
 import { useChatStore } from '@/store/chat-store'
 import { useOtpStore } from '@/store/otp-store'
 import { usePairingDataStore } from '@/store/pairing-data-store'
@@ -105,7 +109,18 @@ export function OverviewPage() {
 	const pairedDevices = usePairingDataStore((s) => s.devices)
 	const summariesByPeer = useChatStore((s) => s.summariesByPeer)
 	const groupsById = useChatStore((s) => s.groupsById)
-	const totalUnread = useChatStore((s) => s.totalUnread)
+	const mutedChatConversations = useAppSettingStore(
+		(s) => s.mutedChatConversations
+	)
+	const totalUnread = useMemo(
+		() =>
+			computeAlertableChatTotalUnread(
+				summariesByPeer,
+				groupsById,
+				mutedChatConversations
+			),
+		[groupsById, mutedChatConversations, summariesByPeer]
+	)
 	const selectChatPeer = useChatStore((s) => s.selectPeer)
 	const selectChatGroup = useChatStore((s) => s.selectGroup)
 	const sendChat = useChatStore((s) => s.sendMessage)
@@ -670,6 +685,17 @@ export function OverviewPage() {
 											}),
 									})
 									const isGroup = item.kind === 'group'
+									const isMuted = isGroup
+										? isChatConversationMuted(
+												mutedChatConversations,
+												'group',
+												item.groupId
+											)
+										: isChatConversationMuted(
+												mutedChatConversations,
+												'direct',
+												item.peerEndpointId
+											)
 									const peer = !isGroup
 										? deviceById.get(item.peerEndpointId)
 										: undefined
@@ -720,8 +746,20 @@ export function OverviewPage() {
 															})}
 														</span>
 													) : null}
+													{isMuted ? (
+														<BellOff
+															className="h-3 w-3 shrink-0 text-muted-foreground/75"
+															aria-label={t('common:chat.dndActiveBadge')}
+														/>
+													) : null}
 													{item.unreadCount > 0 ? (
-														<span className="rounded-full bg-[#ff3b30] dark:bg-[#ff453a] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white tabular-nums">
+														<span
+															className={
+																isMuted
+																	? 'rounded-full bg-muted-foreground/25 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-muted-foreground tabular-nums'
+																	: 'rounded-full bg-[#ff3b30] dark:bg-[#ff453a] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white tabular-nums'
+															}
+														>
 															{item.unreadCount}
 														</span>
 													) : null}

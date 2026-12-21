@@ -20,6 +20,7 @@ import {
 } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from '@/i18n'
+import { computeAlertableChatTotalUnread } from '@/lib/chat'
 import {
 	IS_DESKTOP,
 	IS_HOSTS_SUPPORTED,
@@ -183,7 +184,20 @@ export function DesktopWorkbenchRail() {
 	const { t } = useTranslation()
 	const location = useLocation()
 	const otpCount = useOtpStore((s) => s.items.length)
-	const chatUnread = useChatStore((s) => s.totalUnread)
+	const summariesByPeer = useChatStore((s) => s.summariesByPeer)
+	const groupsById = useChatStore((s) => s.groupsById)
+	const mutedChatConversations = useAppSettingStore(
+		(s) => s.mutedChatConversations
+	)
+	const chatUnread = useMemo(
+		() =>
+			computeAlertableChatTotalUnread(
+				summariesByPeer,
+				groupsById,
+				mutedChatConversations
+			),
+		[groupsById, mutedChatConversations, summariesByPeer]
+	)
 	const workbenchNavOrder = useAppSettingStore((s) => s.workbenchNavOrder)
 	const setWorkbenchNavOrder = useAppSettingStore((s) => s.setWorkbenchNavOrder)
 
@@ -593,7 +607,20 @@ export function DesktopWorkbenchRail() {
 export function MobileWorkbenchBottomNav() {
 	const { t } = useTranslation()
 	const location = useLocation()
-	const chatUnread = useChatStore((s) => s.totalUnread)
+	const summariesByPeer = useChatStore((s) => s.summariesByPeer)
+	const groupsById = useChatStore((s) => s.groupsById)
+	const mutedChatConversations = useAppSettingStore(
+		(s) => s.mutedChatConversations
+	)
+	const chatUnread = useMemo(
+		() =>
+			computeAlertableChatTotalUnread(
+				summariesByPeer,
+				groupsById,
+				mutedChatConversations
+			),
+		[groupsById, mutedChatConversations, summariesByPeer]
+	)
 	const otpCount = useOtpStore((s) => s.items.length)
 
 	if (!IS_TAURI || !IS_MOBILE) return null

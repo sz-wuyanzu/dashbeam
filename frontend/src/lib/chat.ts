@@ -447,3 +447,195 @@ export function getGroupDeliveryCounts(
 	}
 	return counts
 }
+
+export type ChatConversationKind = 'direct' | 'group'
+
+export function chatConversationKey(
+	kind: ChatConversationKind,
+	id: string
+): string {
+	const trimmed = id.trim()
+	if (!trimmed) return ''
+	return kind === 'direct'
+		? `direct:${trimmed.toLowerCase()}`
+		: `group:${trimmed}`
+}
+
+export function normalizeMutedChatConversations(input: unknown): string[] {
+	if (!Array.isArray(input)) return []
+	const seen = new Set<string>()
+	const out: string[] = []
+	for (const raw of input) {
+		if (typeof raw !== 'string') continue
+		const trimmed = raw.trim()
+		let canonical = ''
+		if (trimmed.startsWith('direct:')) {
+			canonical = chatConversationKey('direct', trimmed.slice('direct:'.length))
+		} else if (trimmed.startsWith('group:')) {
+			canonical = chatConversationKey('group', trimmed.slice('group:'.length))
+		}
+		if (!canonical || seen.has(canonical)) continue
+		seen.add(canonical)
+		out.push(canonical)
+	}
+	return out
+}
+
+export function isChatConversationMuted(
+	mutedKeys: readonly string[],
+	kind: ChatConversationKind,
+	id: string
+): boolean {
+	const key = chatConversationKey(kind, id)
+	if (!key) return false
+	return mutedKeys.includes(key)
+}
+
+export function toggleMutedChatConversation(
+	mutedKeys: readonly string[],
+	kind: ChatConversationKind,
+	id: string,
+	muted?: boolean
+): string[] {
+	const key = chatConversationKey(kind, id)
+	const normalized = normalizeMutedChatConversations(mutedKeys)
+	if (!key) return normalized
+	const currentlyMuted = normalized.includes(key)
+	const nextMuted = muted ?? !currentlyMuted
+	if (nextMuted) {
+		return currentlyMuted ? normalized : [...normalized, key]
+	}
+	return normalized.filter((item) => item !== key)
+}
+
+export function computeAlertableChatTotalUnread(
+	summariesByPeer: Record<string, ChatConversationSummary>,
+	groupsById: Record<string, ChatGroupSummary>,
+	mutedKeys: readonly string[]
+): number {
+	const mutedSet = new Set(normalizeMutedChatConversations(mutedKeys))
+	let sum = 0
+	for (const summary of Object.values(summariesByPeer)) {
+		const key = chatConversationKey('direct', summary.peerEndpointId)
+		if (!mutedSet.has(key)) {
+			sum += summary.unreadCount
+		}
+	}
+	for (const summary of Object.values(groupsById)) {
+		const key = chatConversationKey('group', summary.group.id)
+		if (!mutedSet.has(key)) {
+			sum += summary.unreadCount
+		}
+	}
+	return sum
+}
+
+export function chatMessageSelectionKey(
+	msg: Pick<ChatMessageRecord | ChatGroupMessageRecord, 'id' | 'direction'>
+): string {
+	return `${msg.direction}:${msg.id}`
+}
+
+export interface ForwardTranscriptEntry {
+	sender: string
+	timeLabel: string
+	body: string
+}
+
+function truncateToUtf8Bytes(text: string, maxBytes: number): string {
+	if (maxBytes <= 0) return ''
+	if (getUtf8ByteLength(text) <= maxBytes) return text
+	const ellipsis = '…'
+	const ellipsisBytes = getUtf8ByteLength(ellipsis)
+	const budget = Math.max(0, maxBytes - ellipsisBytes)
+	let out = ''
+	let used = 0
+	for (const ch of text) {
+		const chBytes = getUtf8ByteLength(ch)
+		if (used + chBytes > budget) break
+		out += ch
+		used += chBytes
+	}
+	return out ? `${out}${ellipsis}` : ''
+}
+
+export function buildSelectedMessagesCopyText(
+	entries: readonly ForwardTranscriptEntry[]
+): string {
+	if (entries.length === 0) return ''
+	if (entries.length === 1) return entries[0].body
+	return entries
+		.map((entry) => {
+			const prefix = entry.timeLabel
+				? `${entry.sender} (${entry.timeLabel})`
+				: entry.sender
+			return `${prefix}:\n${entry.body}`
+		})
+		.join('\n\n')
+}
+
+export function buildMergedForwardChunks(params: {
+	header: string
+	entries: readonly ForwardTranscriptEntry[]
+	maxBytes?: number
+}): string[] {
+	const { header, entries, maxBytes = CHAT_MAX_TEXT_BYTES } = params
+	if (entries.length === 0) return []
+
+	const safeHeader = truncateToUtf8Bytes(header.trim(), Math.min(maxBytes, 512))
+	const formattedBlocks = entries.map((entry) => {
+		const prefix = entry.timeLabel
+			? `${entry.sender} (${entry.timeLabel})`
+			: entry.sender
+		const body = entry.body.trim()
+		return body.includes('\n') ? `${prefix}:\n${body}` : `${prefix}: ${body}`
+	})
+
+	const singleCombined = safeHeader
+		? `${safeHeader}\n${formattedBlocks.join('\n')}`
+		: formattedBlocks.join('\n')
+	if (getUtf8ByteLength(singleCombined) <= maxBytes) {
+		return [singleCombined]
+	}
+
+	// Reserve room for part suffix like " (10/10)\n"
+	const partOverhead = 24
+	const bodyBudget = Math.max(
+		64,
+		maxBytes - getUtf8ByteLength(safeHeader) - partOverhead
+	)
+
+	const rawParts: string[] = []
+	let current = ''
+	for (const rawBlock of formattedBlocks) {
+		const block =
+			getUtf8ByteLength(rawBlock) > bodyBudget
+				? truncateToUtf8Bytes(rawBlock, bodyBudget)
+				: rawBlock
+		const candidate = current ? `${current}\n${block}` : block
+		if (getUtf8ByteLength(candidate) <= bodyBudget) {
+			current = candidate
+		} else {
+			if (current) rawParts.push(current)
+			current = block
+		}
+	}
+	if (current) rawParts.push(current)
+
+	if (rawParts.length === 1) {
+		return [
+			truncateToUtf8Bytes(
+				safeHeader ? `${safeHeader}\n${rawParts[0]}` : rawParts[0],
+				maxBytes
+			),
+		]
+	}
+
+	const total = rawParts.length
+	return rawParts.map((part, idx) => {
+		const partHeader = safeHeader
+			? `${safeHeader} (${idx + 1}/${total})`
+			: `(${idx + 1}/${total})`
+		return truncateToUtf8Bytes(`${partHeader}\n${part}`, maxBytes)
+	})
+}

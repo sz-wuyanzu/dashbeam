@@ -1,7 +1,7 @@
 import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import { useEffect } from 'react'
 import { useTranslation } from '@/i18n'
-import { formatChatMessagePreview } from '@/lib/chat'
+import { formatChatMessagePreview, isChatConversationMuted } from '@/lib/chat'
 import type {
 	ChatGroupReceivedEventPayload,
 	ChatGroupUpdatedEventPayload,
@@ -10,6 +10,7 @@ import type {
 import { IS_DESKTOP, IS_PAIRING_CAPABLE } from '@/lib/platform'
 import { listen } from '@/lib/platform-api'
 import { sendSystemNotification } from '@/lib/systemNotification'
+import { useAppSettingStore } from '@/store/app-setting'
 import { useChatStore } from '@/store/chat-store'
 import { useNodeCapabilityStore } from '@/store/node-capability-store'
 import { usePairingDataStore } from '@/store/pairing-data-store'
@@ -74,8 +75,14 @@ export function ChatGlobalSync() {
 			)
 
 			// Outgoing outbox status updates (queued -> sending -> delivered/failed)
-			// must not trigger OS notifications.
-			if (!isIncoming || floatingNotificationsAvailable()) {
+			// and muted conversations must not trigger OS notifications.
+			const mutedConversations =
+				useAppSettingStore.getState().mutedChatConversations
+			if (
+				!isIncoming ||
+				floatingNotificationsAvailable() ||
+				isChatConversationMuted(mutedConversations, 'direct', peerKey)
+			) {
 				return
 			}
 
@@ -154,7 +161,13 @@ export function ChatGlobalSync() {
 				payload.group_name
 			)
 
-			if (!isIncoming || floatingNotificationsAvailable()) {
+			const mutedConversations =
+				useAppSettingStore.getState().mutedChatConversations
+			if (
+				!isIncoming ||
+				floatingNotificationsAvailable() ||
+				isChatConversationMuted(mutedConversations, 'group', groupId)
+			) {
 				return
 			}
 

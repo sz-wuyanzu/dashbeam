@@ -2,6 +2,11 @@ import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 import {
+	type ChatConversationKind,
+	normalizeMutedChatConversations,
+	toggleMutedChatConversation,
+} from '../lib/chat'
+import {
 	MEDIA_STORE_DEFAULT_VERSION,
 	migrateDownloadFolder,
 } from '../lib/download-folder-migration'
@@ -83,6 +88,11 @@ export type AppSettingsState = {
 	floatingBallPrivacy: boolean
 	/** Custom order of reorderable top-level entries in the desktop left rail. */
 	workbenchNavOrder: string[]
+	/**
+	 * Canonical keys (`direct:<peer>` / `group:<id>`) for chat conversations
+	 * and groups with Do Not Disturb enabled.
+	 */
+	mutedChatConversations: string[]
 }
 
 export type FloatingBallMode = 'orb' | 'strip'
@@ -118,6 +128,12 @@ export type AppSettingsActions = {
 	setFloatingBallPrivacy: (value: boolean) => void
 	setWorkbenchNavOrder: (order: string[]) => void
 	resetWorkbenchNavOrder: () => void
+	setChatConversationMuted: (
+		kind: ChatConversationKind,
+		id: string,
+		muted: boolean
+	) => void
+	toggleChatConversationMuted: (kind: ChatConversationKind, id: string) => void
 }
 
 export type AppSettings = AppSettingsState & AppSettingsActions
@@ -227,6 +243,27 @@ export const useAppSettingStore = create<AppSettings>()(
 				set({ workbenchNavOrder: normalizeWorkbenchNavOrder(order) }),
 			resetWorkbenchNavOrder: () =>
 				set({ workbenchNavOrder: [...DEFAULT_WORKBENCH_NAV_ORDER] }),
+			setChatConversationMuted: (
+				kind: ChatConversationKind,
+				id: string,
+				muted: boolean
+			) =>
+				set((state) => ({
+					mutedChatConversations: toggleMutedChatConversation(
+						state.mutedChatConversations,
+						kind,
+						id,
+						muted
+					),
+				})),
+			toggleChatConversationMuted: (kind: ChatConversationKind, id: string) =>
+				set((state) => ({
+					mutedChatConversations: toggleMutedChatConversation(
+						state.mutedChatConversations,
+						kind,
+						id
+					),
+				})),
 		}),
 		{
 			name: AppSettingsKey,
@@ -242,6 +279,9 @@ export const useAppSettingStore = create<AppSettings>()(
 					...persisted,
 					workbenchNavOrder: normalizeWorkbenchNavOrder(
 						persisted.workbenchNavOrder
+					),
+					mutedChatConversations: normalizeMutedChatConversations(
+						persisted.mutedChatConversations
 					),
 				}
 			},

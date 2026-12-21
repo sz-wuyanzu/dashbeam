@@ -4,8 +4,13 @@ import {
 	applyIncomingChatUpdate,
 	applyIncomingGroupChatUpdate,
 	buildGroupSummaryFromMessages,
+	buildMergedForwardChunks,
+	buildSelectedMessagesCopyText,
 	CHAT_MAX_MESSAGES_PER_PEER,
 	CHAT_MAX_TEXT_BYTES,
+	chatConversationKey,
+	chatMessageSelectionKey,
+	computeAlertableChatTotalUnread,
 	computeAllChatTotalUnread,
 	computeChatTotalUnread,
 	filterChatMessageList,
@@ -15,8 +20,11 @@ import {
 	formatChatTimestamp,
 	getGroupDeliveryCounts,
 	getUtf8ByteLength,
+	isChatConversationMuted,
+	normalizeMutedChatConversations,
 	shouldSendOnKeyDown,
 	splitTextSegments,
+	toggleMutedChatConversation,
 	upsertGroupMessageList,
 	validateChatDraft,
 } from './chat.js'
@@ -500,5 +508,150 @@ describe('group chat helpers', () => {
 		assert.equal(summary.totalCount, 1)
 		assert.equal(summary.unreadCount, 0)
 		assert.equal(summary.lastMessage?.id, 'dup-id')
+	})
+
+	it('normalizes, checks, and toggles per-conversation DND keys cleanly', () => {
+		assert.equal(chatConversationKey('direct', 'Peer-ABC'), 'direct:peer-abc')
+		assert.equal(chatConversationKey('group', 'Grp-01'), 'group:Grp-01')
+
+		const normalized = normalizeMutedChatConversations([
+			'DIRECT:Peer-A',
+			'direct:peer-a',
+			'group:grp-1',
+			'group:grp-1',
+			'invalid:foo',
+			'direct:   ',
+			42,
+			null,
+		])
+		assert.deepEqual(normalized, ['direct:peer-a', 'group:grp-1'])
+
+		assert.equal(isChatConversationMuted(normalized, 'direct', 'PEER-A'), true)
+		assert.equal(isChatConversationMuted(normalized, 'direct', 'peer-b'), false)
+		assert.equal(isChatConversationMuted(normalized, 'group', 'grp-1'), true)
+		assert.equal(isChatConversationMuted(normalized, 'group', 'grp-2'), false)
+
+		const afterMute = toggleMutedChatConversation(
+			normalized,
+			'direct',
+			'Peer-B',
+			true
+		)
+		assert.deepEqual(afterMute, [
+			'direct:peer-a',
+			'group:grp-1',
+			'direct:peer-b',
+		])
+
+		const afterUnmute = toggleMutedChatConversation(
+			afterMute,
+			'group',
+			'grp-1',
+			false
+		)
+		assert.deepEqual(afterUnmute, ['direct:peer-a', 'direct:peer-b'])
+
+		const toggledOff = toggleMutedChatConversation(
+			afterUnmute,
+			'direct',
+			'PEER-A'
+		)
+		assert.deepEqual(toggledOff, ['direct:peer-b'])
+	})
+
+	it('excludes muted direct and group conversations from alertable unread totals', () => {
+		const summariesByPeer = {
+			'peer-a': {
+				peerEndpointId: 'peer-a',
+				lastMessage: null,
+				unreadCount: 4,
+				totalCount: 4,
+			},
+			'peer-b': {
+				peerEndpointId: 'peer-b',
+				lastMessage: null,
+				unreadCount: 2,
+				totalCount: 2,
+			},
+		}
+		const groupsById = {
+			'grp-1': {
+				group: sampleGroup,
+				lastMessage: null,
+				unreadCount: 5,
+				totalCount: 5,
+			},
+			'grp-2': {
+				group: { ...sampleGroup, id: 'grp-2', name: 'Ops' },
+				lastMessage: null,
+				unreadCount: 3,
+				totalCount: 3,
+			},
+		}
+
+		assert.equal(
+			computeAlertableChatTotalUnread(summariesByPeer, groupsById, []),
+			14
+		)
+		assert.equal(
+			computeAlertableChatTotalUnread(summariesByPeer, groupsById, [
+				'direct:peer-a',
+				'group:grp-1',
+			]),
+			5
+		)
+	})
+
+	it('generates direction-scoped selection keys and formats batch copy text', () => {
+		assert.equal(
+			chatMessageSelectionKey({ id: 'm1', direction: 'send' }),
+			'send:m1'
+		)
+		assert.equal(
+			chatMessageSelectionKey({ id: 'm1', direction: 'receive' }),
+			'receive:m1'
+		)
+
+		const copyText = buildSelectedMessagesCopyText([
+			{ sender: 'MacBook', timeLabel: '10:00:01', body: 'Hello team' },
+			{ sender: 'Phone', timeLabel: '10:00:05', body: '[Image] shot.png' },
+		])
+		assert.equal(
+			copyText,
+			'MacBook (10:00:01):\nHello team\n\nPhone (10:00:05):\n[Image] shot.png'
+		)
+	})
+
+	it('builds merged forward transcripts and splits oversized transcripts within UTF-8 byte limits', () => {
+		const small = buildMergedForwardChunks({
+			header: '[Forwarded from Team · 2 messages]',
+			entries: [
+				{ sender: 'Alice', timeLabel: '09:00:00', body: 'First line' },
+				{ sender: 'Bob', timeLabel: '09:01:00', body: 'Line 1\nLine 2' },
+			],
+		})
+		assert.equal(small.length, 1)
+		assert.ok(small[0].startsWith('[Forwarded from Team · 2 messages]\n'))
+		assert.ok(small[0].includes('Alice (09:00:00): First line'))
+		assert.ok(small[0].includes('Bob (09:01:00):\nLine 1\nLine 2'))
+
+		// Force multi-chunk splitting with a tight maxBytes cap
+		const chunked = buildMergedForwardChunks({
+			header: '[Merged]',
+			entries: [
+				{ sender: 'A', timeLabel: '10:00:00', body: '你好世界'.repeat(12) },
+				{ sender: 'B', timeLabel: '10:01:00', body: '测试消息'.repeat(12) },
+				{ sender: 'C', timeLabel: '10:02:00', body: '最后一条'.repeat(12) },
+			],
+			maxBytes: 220,
+		})
+		assert.ok(chunked.length >= 3)
+		for (const [idx, chunk] of chunked.entries()) {
+			assert.ok(
+				getUtf8ByteLength(chunk) <= 220,
+				`chunk ${idx} exceeded 220 bytes: ${getUtf8ByteLength(chunk)}`
+			)
+			assert.ok(chunk.startsWith(`[Merged] (${idx + 1}/${chunked.length})\n`))
+		}
 	})
 })
