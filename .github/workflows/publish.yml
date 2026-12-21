@@ -95,13 +95,13 @@ jobs:
             platform: 'macos-latest'
             arch: aarch64
             rust_target: aarch64-apple-darwin
-            args: '--target aarch64-apple-darwin'
+            args: '--target aarch64-apple-darwin --bundles dmg'
             cache_key: macos-aarch64
           - label: windows-x64
             platform: 'windows-latest'
             arch: x86_64
             rust_target: x86_64-pc-windows-msvc
-            args: '--target x86_64-pc-windows-msvc --bundles nsis,msi'
+            args: '--target x86_64-pc-windows-msvc --bundles nsis'
             cache_key: windows-x86_64
 
     runs-on: ${{ matrix.platform }}
@@ -137,30 +137,6 @@ jobs:
         run: |
           $env:Path = "C:\Program Files (x86)\NSIS;" + $env:Path
           echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      # WiX light.exe needs the VBSCRIPT optional feature (often missing on newer Windows images).
-      # Without it MSI bundling fails with a bare "failed to run ...\light.exe".
-      - name: Enable VBSCRIPT for WiX MSI (Windows x64 only)
-        if: matrix.platform == 'windows-latest' && matrix.arch == 'x86_64'
-        shell: pwsh
-        run: |
-          $caps = @(Get-WindowsCapability -Online | Where-Object { $_.Name -like 'VBSCRIPT*' })
-          if ($caps.Count -eq 0) {
-            Write-Host 'No VBSCRIPT* capability found; trying VBSCRIPT~~~~'
-            Add-WindowsCapability -Online -Name 'VBSCRIPT~~~~'
-          } else {
-            foreach ($cap in $caps) {
-              Write-Host ("{0} state={1}" -f $cap.Name, $cap.State)
-              if ($cap.State -ne 'Installed') {
-                Write-Host ("Installing {0}..." -f $cap.Name)
-                Add-WindowsCapability -Online -Name $cap.Name
-              }
-            }
-          }
-          Get-WindowsCapability -Online | Where-Object { $_.Name -like 'VBSCRIPT*' } | Format-Table Name, State
-          if (-not (Test-Path "$env:SystemRoot\System32\vbscript.dll") -and -not (Test-Path "$env:SystemRoot\SysWOW64\vbscript.dll")) {
-            Write-Warning 'vbscript.dll still missing after capability install — MSI light.exe may fail'
-          }
 
       - name: Rust cache
         uses: swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
@@ -275,19 +251,8 @@ jobs:
           uploadUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}
           retryAttempts: 2
 
-      - name: Package Windows portable ZIP
-        if: matrix.platform == 'windows-latest'
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
-          RUST_TARGET: ${{ matrix.rust_target }}
-          VERSION: ${{ needs.prepare-release.outputs.version }}
-        run: node scripts/package-windows-portable.js
-
   android-release-apks:
-    name: Android release APKs
+    name: Android release APK (arm64)
     needs: prepare-release
     permissions:
       contents: write
@@ -332,18 +297,17 @@ jobs:
           fi
           TOOLCHAIN_BIN="${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           "${TOOLCHAIN_BIN}/aarch64-linux-android24-clang" --version
-          "${TOOLCHAIN_BIN}/armv7a-linux-androideabi24-clang" --version
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
           echo "$TOOLCHAIN_BIN" >> "$GITHUB_PATH"
 
-      - name: Set Rust 1.91 and Android targets
+      - name: Set Rust 1.91 and Android target
         uses: dtolnay/rust-toolchain@3056ad9b1fc916cb9a55f7f72ae4a848b7d50249 # 1.91.0
         with:
           components: rustfmt
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android
 
       - name: Install WASM build dependencies
         run: |
@@ -370,13 +334,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build release APKs (universal + per-ABI)
+      - name: Build release APK (arm64)
         shell: bash
         env:
           ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_APK_PROFILES: universal,arm64,armv7
+          ANDROID_APK_PROFILES: arm64
           VITE_ANDROID_UPDATE_CHECK: 'true'
         run: |
           set -euo pipefail
@@ -397,7 +361,7 @@ jobs:
           fi
           pnpm run android:build:release
 
-      - name: Upload Android APKs to GitHub release
+      - name: Upload Android arm64 APK to GitHub release
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -409,31 +373,24 @@ jobs:
             echo "ERROR: release id missing (prepare-release should have created it)"
             exit 1
           fi
-          declare -A APKS=(
-            [universal]="build/android-apks/app-universal-release.apk"
-            [arm64]="build/android-apks/app-arm64-release.apk"
-            [armv7]="build/android-apks/app-armv7-release.apk"
-          )
-          for variant in universal arm64 armv7; do
-            APK="${APKS[$variant]}"
-            if [ ! -f "$APK" ]; then
-              echo "ERROR: expected signed APK at $APK (check keystore and apksigner log above)"
-              ls -la "$(dirname "$APK")" 2>&1 || true
-              exit 1
-            fi
-            RENAME="DashBeam-${TAG}-${variant}.apk"
-            cp "$APK" "$RENAME"
-            echo "Uploading $RENAME to release $TAG"
-            ASSET_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
-              --jq ".[] | select(.name == \"${RENAME}\") | .id // empty")
-            if [ -n "$ASSET_ID" ]; then
-              gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" >/dev/null
-            fi
-            gh api --method POST \
-              -H "Content-Type: application/vnd.android.package-archive" \
-              --input "$RENAME" \
-              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${RENAME}" >/dev/null
-          done
+          APK="build/android-apks/app-arm64-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: expected signed APK at $APK (check keystore and apksigner log above)"
+            ls -la "$(dirname "$APK")" 2>&1 || true
+            exit 1
+          fi
+          RENAME="DashBeam-${TAG}-arm64.apk"
+          cp "$APK" "$RENAME"
+          echo "Uploading $RENAME to release $TAG"
+          ASSET_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
+            --jq ".[] | select(.name == \"${RENAME}\") | .id // empty")
+          if [ -n "$ASSET_ID" ]; then
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" >/dev/null
+          fi
+          gh api --method POST \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --input "$RENAME" \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${RENAME}" >/dev/null
 
   deploy-web:
     name: Deploy web app (optional)
