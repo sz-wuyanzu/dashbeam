@@ -269,7 +269,6 @@ jobs:
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "HAS_UPDATER_KEY=true" >> "$GITHUB_ENV"
-            echo "TAURI_CONFIG_ARG=" >> "$GITHUB_ENV"
             {
               echo "TAURI_SIGNING_PRIVATE_KEY<<EOF"
               echo "$TAURI_SIGNING_PRIVATE_KEY"
@@ -280,8 +279,7 @@ jobs:
           else
             echo "TAURI_SIGNING_PRIVATE_KEY not set — disabling updater artifact signing for this release."
             echo "HAS_UPDATER_KEY=false" >> "$GITHUB_ENV"
-            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > src-tauri/tauri.ci-unsigned.conf.json
-            echo "TAURI_CONFIG_ARG=--config tauri.ci-unsigned.conf.json" >> "$GITHUB_ENV"
+            node -e 'const fs=require("fs");const p="src-tauri/tauri.conf.json";const c=JSON.parse(fs.readFileSync(p,"utf8"));c.bundle.createUpdaterArtifacts=false;fs.writeFileSync(p,JSON.stringify(c,null,2)+"\n");'
           fi
 
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
@@ -292,7 +290,7 @@ jobs:
           tauriScript: 'pnpm run tauri'
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           tagName: ${{ github.ref_name }}
-          args: ${{ matrix.args }} ${{ env.TAURI_CONFIG_ARG }}
+          args: ${{ matrix.args }}
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}
