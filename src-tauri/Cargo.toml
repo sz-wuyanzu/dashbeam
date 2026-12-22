@@ -1,6 +1,6 @@
 [package]
 name = "dashbeam"
-version = "1.0.2"
+version = "1.0.3"
 description = "P2P file sharing with NAT hole punching"
 authors = ["Tony Antony"]
 license = "AGPL-3.0-only"
