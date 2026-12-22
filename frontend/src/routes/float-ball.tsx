@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useTranslation } from '@/i18n'
 import {
 	COMPLETION_CAPSULE_MS,
+	NOTIFICATION_CAPSULE_MS,
 	TRANSFER_INTRO_MS,
 	selectCapsule,
 } from '@/lib/floating-ball'
@@ -177,6 +178,21 @@ export function FloatBallPage() {
 			: undefined
 	)
 	useDeadline(snapshot.otp?.expiresAt)
+	useDeadline(
+		snapshot.invite?.notifiedAt != null
+			? snapshot.invite.notifiedAt + NOTIFICATION_CAPSULE_MS
+			: undefined
+	)
+	useDeadline(
+		snapshot.otpActive && snapshot.otp?.notifiedAt != null
+			? snapshot.otp.notifiedAt + NOTIFICATION_CAPSULE_MS
+			: undefined
+	)
+	useDeadline(
+		snapshot.chat?.notifiedAt != null
+			? snapshot.chat.notifiedAt + NOTIFICATION_CAPSULE_MS
+			: undefined
+	)
 	useDeadline(snapshot.feedback?.until)
 	useEffect(() => () => window.clearTimeout(intent.current), [])
 	useNativeDrop((event) => {
@@ -206,6 +222,7 @@ export function FloatBallPage() {
 		}
 	})
 	const progress = transfer && !transfer.done ? percent(transfer.percent) : null
+	const { invite, otp, chat, feedback, kvm } = snapshot
 	const asleep =
 		!hover &&
 		!dragging &&
@@ -213,8 +230,8 @@ export function FloatBallPage() {
 		!expanded &&
 		!panelVisible &&
 		progress === null &&
-		!snapshot.kvm
-	const { invite, otp, chat, feedback, kvm } = snapshot
+		!kvm &&
+		!invite
 	const kvmTitle = kvm
 		? t(
 				kvm.role === 'controlling'
@@ -272,19 +289,30 @@ export function FloatBallPage() {
 				data-sleep={asleep ? placement.dockSide : 'none'}
 				data-drop={dropHover}
 				data-kvm={kvm?.role ?? 'none'}
+				data-invite={invite ? 'true' : 'false'}
 				onPointerEnter={() => setHover(true)}
 			>
 				<button
 					type="button"
 					{...props}
 					className="fb-trigger"
-					aria-label={t('settings.general.floatingBall.title')}
+					aria-label={
+						invite
+							? t('floatingBall.capsule.inviteTitle', {
+									sender: invite.sender,
+								})
+							: t('settings.general.floatingBall.title')
+					}
 					aria-expanded={panelVisible}
 					title={
 						progress == null
-							? kvm
-								? kvmTitle
-								: 'DashBeam'
+							? invite
+								? t('floatingBall.capsule.inviteTitle', {
+										sender: invite.sender,
+									})
+								: kvm
+									? kvmTitle
+									: 'DashBeam'
 							: `${transferTitle} · ${progress}%`
 					}
 				>
@@ -311,7 +339,11 @@ export function FloatBallPage() {
 							)}
 						</span>
 					)}
-					{snapshot.chat?.count ? (
+					{invite ? (
+						<span className="fb-unread fb-invite-badge" aria-hidden="true">
+							{Math.min(99, Math.max(1, invite.count))}
+						</span>
+					) : snapshot.chat?.count ? (
 						<span className="fb-unread">
 							{Math.min(99, snapshot.chat.count)}
 						</span>

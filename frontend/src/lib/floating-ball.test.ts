@@ -6,6 +6,7 @@ import {
 	floatingConfigWriter,
 	type FloatConfig,
 	maskOtpCode,
+	NOTIFICATION_CAPSULE_MS,
 	selectCapsule,
 	TRANSFER_INTRO_MS,
 	type Snapshot,
@@ -165,4 +166,80 @@ test('rapid style/privacy changes merge against acknowledged native state, inclu
 		{ enabled: true, mode: 'strip', privacy: false },
 		{ enabled: true, mode: 'strip', privacy: true },
 	])
+})
+
+test('invite, OTP, and chat capsules auto-collapse after 5 seconds and re-peek on hover', () => {
+	assert.equal(NOTIFICATION_CAPSULE_MS, 5000)
+	assert.equal(COMPLETION_CAPSULE_MS, 5000)
+
+	const chatSnap: Snapshot = {
+		...emptySnapshot,
+		chat: {
+			peer: 'p',
+			sender: 'Alice',
+			preview: 'Hello',
+			count: 1,
+			notifiedAt: now,
+		},
+	}
+	assert.equal(
+		selectCapsule(chatSnap, false, false, now + NOTIFICATION_CAPSULE_MS - 1),
+		'chat'
+	)
+	assert.equal(
+		selectCapsule(chatSnap, false, false, now + NOTIFICATION_CAPSULE_MS),
+		null
+	)
+	assert.equal(
+		selectCapsule(chatSnap, false, true, now + NOTIFICATION_CAPSULE_MS),
+		'chat'
+	)
+
+	const inviteSnap: Snapshot = {
+		...emptySnapshot,
+		invite: { id: 'i', sender: 'Peer', count: 1, size: 2, notifiedAt: now },
+	}
+	assert.equal(
+		selectCapsule(inviteSnap, false, false, now + NOTIFICATION_CAPSULE_MS - 1),
+		'invite'
+	)
+	assert.equal(
+		selectCapsule(inviteSnap, false, false, now + NOTIFICATION_CAPSULE_MS),
+		null
+	)
+	assert.equal(
+		selectCapsule(inviteSnap, false, true, now + NOTIFICATION_CAPSULE_MS),
+		'invite'
+	)
+
+	const otpSnap: Snapshot = {
+		...emptySnapshot,
+		otp: {
+			id: 'o',
+			code: '482910',
+			service: 'Mail',
+			expiresAt: now + 60_000,
+			notifiedAt: now,
+		},
+		otpActive: true,
+	}
+	assert.equal(
+		selectCapsule(otpSnap, false, false, now + NOTIFICATION_CAPSULE_MS - 1),
+		'otp'
+	)
+	assert.equal(
+		selectCapsule(otpSnap, false, false, now + NOTIFICATION_CAPSULE_MS),
+		null
+	)
+	assert.equal(
+		selectCapsule(otpSnap, false, true, now + NOTIFICATION_CAPSULE_MS),
+		'otp'
+	)
+
+	// Expired chat does not block hovering KVM disconnect control.
+	const chatWithKvm: Snapshot = { ...chatSnap, kvm: kvmControlling }
+	assert.equal(
+		selectCapsule(chatWithKvm, false, true, now + NOTIFICATION_CAPSULE_MS),
+		'kvm'
+	)
 })

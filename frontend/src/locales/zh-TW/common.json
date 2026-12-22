@@ -251,6 +251,18 @@
 				"choose": "選擇資料夾",
 				"reset": "恢復預設"
 			},
+			"dataStorage": {
+				"label": "應用程式資料儲存目錄",
+				"description": "儲存設定資訊、聊天紀錄、已配對裝置等軟體資料。",
+				"current": "目前儲存路徑",
+				"openFolder": "開啟目錄",
+				"openFailed": "無法開啟資料目錄",
+				"modeInstallData": "安裝目錄 data",
+				"modeFallback": "系統目錄回退",
+				"modeSystemStandard": "系統標準目錄",
+				"fallbackNote": "安裝目錄目前不可寫入（例如位於受保護的系統目錄），已自動回退至系統應用程式資料目錄。",
+				"migratedNote": "已從舊目錄 {{path}} 無損遷移資料（原目錄已保留）。"
+			},
 			"systembar": {
 				"title": "系統匣",
 				"minimizeToTray": {
@@ -1077,6 +1089,8 @@
 		"placeholderDesktop": "輸入文字或貼上連結（Enter 傳送，Shift+Enter 換行）…",
 		"placeholderMobile": "輸入要傳送的文字或連結…",
 		"placeholderOffline": "對方離線 — 輸入文字將暫存佇列，上線後自動傳送…",
+		"scrollToLatest": "回到最新",
+		"newMessagesBelow": "{{count}} 則新訊息",
 		"limitHint": "單則上限 {{limit}}",
 		"tooLongTitle": "文字超出長度限制",
 		"tooLongDesc": "單則文字最多支援 {{limit}}，更長內容請改用檔案傳輸。",

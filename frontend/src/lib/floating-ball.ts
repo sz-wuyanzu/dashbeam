@@ -2,8 +2,20 @@
  * mailbox credentials, full chat records or source paths in this snapshot. */
 export interface Snapshot {
 	devices: { id: string; name: string; online: boolean; queued: number }[]
-	invite: { id: string; sender: string; count: number; size: number } | null
-	otp: { id: string; code: string; service: string; expiresAt: number } | null
+	invite: {
+		id: string
+		sender: string
+		count: number
+		size: number
+		notifiedAt?: number
+	} | null
+	otp: {
+		id: string
+		code: string
+		service: string
+		expiresAt: number
+		notifiedAt?: number
+	} | null
 	otpActive: boolean
 	chat: {
 		peer: string
@@ -11,6 +23,7 @@ export interface Snapshot {
 		sender: string
 		preview: string
 		count: number
+		notifiedAt?: number
 	} | null
 	transfer: {
 		direction: 'send' | 'receive'
@@ -55,7 +68,17 @@ export type FloatingAction =
 	| { type: 'kvm-release' }
 
 export const TRANSFER_INTRO_MS = 2000
-export const COMPLETION_CAPSULE_MS = 6000
+export const NOTIFICATION_CAPSULE_MS = 5000
+export const COMPLETION_CAPSULE_MS = 5000
+
+function isWithinNotificationWindow(
+	notifiedAt: number | undefined,
+	now: number
+): boolean {
+	if (notifiedAt === undefined) return true
+	return now < notifiedAt + NOTIFICATION_CAPSULE_MS
+}
+
 export function selectCapsule(
 	s: Snapshot,
 	mainFocused: boolean,
@@ -66,9 +89,27 @@ export function selectCapsule(
 	// triggered it is still pending. The invite returns when the error expires.
 	if (s.feedback?.actionError && s.feedback.until > now) return 'feedback'
 	if (!mainFocused) {
-		if (s.invite) return 'invite'
-		if (s.otpActive && s.otp && s.otp.expiresAt > now) return 'otp'
-		if (s.chat && s.chat.count > 0) return 'chat'
+		if (
+			s.invite &&
+			(hover || isWithinNotificationWindow(s.invite.notifiedAt, now))
+		) {
+			return 'invite'
+		}
+		if (
+			s.otpActive &&
+			s.otp &&
+			s.otp.expiresAt > now &&
+			(hover || isWithinNotificationWindow(s.otp.notifiedAt, now))
+		) {
+			return 'otp'
+		}
+		if (
+			s.chat &&
+			s.chat.count > 0 &&
+			isWithinNotificationWindow(s.chat.notifiedAt, now)
+		) {
+			return 'chat'
+		}
 	}
 	if (s.feedback && s.feedback.until > now) return 'feedback'
 	const transfer = s.transfer
@@ -85,6 +126,10 @@ export function selectCapsule(
 	// Active KVM stays in floating-ball form by default and expands to the
 	// status capsule only when hovered so it doesn't obstruct the screen.
 	if (s.kvm && hover) return 'kvm'
+	// After the 5-second chat notification window expires, hovering the orb
+	// lets the user re-peek the unread message preview (without shadowing
+	// active transfers or KVM disconnect controls).
+	if (!mainFocused && hover && s.chat && s.chat.count > 0) return 'chat'
 	return null
 }
 

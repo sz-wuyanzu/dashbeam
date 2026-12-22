@@ -284,6 +284,18 @@
 				"choose": "选择文件夹",
 				"reset": "恢复默认"
 			},
+			"dataStorage": {
+				"label": "应用数据存储目录",
+				"description": "保存配置信息、聊天记录、已配对设备等软件数据。",
+				"current": "当前存储路径",
+				"openFolder": "打开目录",
+				"openFailed": "无法打开数据目录",
+				"modeInstallData": "安装目录 data",
+				"modeFallback": "系统目录回退",
+				"modeSystemStandard": "系统标准目录",
+				"fallbackNote": "安装目录当前不可写（例如位于受保护的系统目录），已自动回退到系统应用数据目录。",
+				"migratedNote": "已从旧目录 {{path}} 无损迁移数据（原目录已保留）。"
+			},
 			"systembar": {
 				"title": "系统托盘",
 				"runOnSystemStartup": {
@@ -1308,6 +1320,8 @@
 		"placeholderDesktop": "输入文本或粘贴链接（Enter 发送，Shift+Enter 换行）…",
 		"placeholderMobile": "输入要发送的文本或链接…",
 		"placeholderOffline": "对方不在线 — 输入文本将暂存队列，上线后自动发送…",
+		"scrollToLatest": "回到底部",
+		"newMessagesBelow": "{{count}} 条新消息",
 		"limitHint": "单条上限 {{limit}}",
 		"tooLongTitle": "文本超出长度限制",
 		"tooLongDesc": "单条文本最多支持 {{limit}}，更长内容请改用文件传输。",

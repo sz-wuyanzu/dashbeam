@@ -72,7 +72,12 @@ export const routers = createBrowserRouter(
 								Component: KvmPage,
 							},
 						]
-					: []),
+					: [
+							{
+								path: '/kvm',
+								element: <Navigate to="/" replace />,
+							},
+						]),
 				...(SHOW_KVM_TOUCHPAD
 					? [
 							{
@@ -80,7 +85,12 @@ export const routers = createBrowserRouter(
 								Component: TouchpadPage,
 							},
 						]
-					: []),
+					: [
+							{
+								path: '/touchpad',
+								element: <Navigate to="/" replace />,
+							},
+						]),
 				...(IS_DESKTOP
 					? [
 							{
@@ -88,7 +98,12 @@ export const routers = createBrowserRouter(
 								Component: HostsPage,
 							},
 						]
-					: []),
+					: [
+							{
+								path: '/hosts',
+								element: <Navigate to="/" replace />,
+							},
+						]),
 				{
 					path: '/history',
 					Component: HistoryPage,

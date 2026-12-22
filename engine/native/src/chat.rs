@@ -2,8 +2,10 @@
 //! desktop and mobile builds.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::Context;
 use iroh::endpoint::SendStream;
@@ -25,6 +27,9 @@ pub const MAX_MESSAGES_PER_PEER: usize = 200;
 pub const MAX_MESSAGES_PER_GROUP: usize = 200;
 
 pub const CHAT_FILE: &str = "chat-messages.json";
+
+/// Last known-good backup written before every atomic replace of `CHAT_FILE`.
+pub const BACKUP_CHAT_FILE: &str = "chat-messages.json.bak";
 
 /// An unparseable chat file is moved aside rather than overwritten, preserving
 /// user history on serialization bugs.
@@ -413,13 +418,65 @@ impl ChatStore {
         peer_endpoint_id.trim().to_lowercase()
     }
 
+    fn backup_path(&self) -> PathBuf {
+        self.path.with_file_name(BACKUP_CHAT_FILE)
+    }
+
+    fn try_load_backup_unlocked(&self) -> Option<ChatDocument> {
+        let bak_path = self.backup_path();
+        let raw = std::fs::read_to_string(&bak_path).ok()?;
+        if raw.trim().is_empty() {
+            return None;
+        }
+        serde_json::from_str::<ChatDocument>(&raw).ok()
+    }
+
+    fn replace_file_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+        let mut last_err = None;
+        for attempt in 0..5u32 {
+            match std::fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    let retryable = matches!(
+                        err.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
+                    );
+                    last_err = Some(err);
+                    if !retryable || attempt == 4 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10u64 << attempt));
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::Other, "failed to replace chat file")
+        }))
+    }
+
     fn load_unlocked(&self) -> anyhow::Result<ChatDocument> {
         if !self.path.exists() {
+            if let Some(recovered) = self.try_load_backup_unlocked() {
+                tracing::warn!(
+                    backup = %self.backup_path().display(),
+                    "primary chat history missing; recovered from backup"
+                );
+                let _ = self.write_unlocked(&recovered);
+                return Ok(recovered);
+            }
             return Ok(ChatDocument::default());
         }
         let raw = std::fs::read_to_string(&self.path)
             .with_context(|| format!("read chat history at {}", self.path.display()))?;
         if raw.trim().is_empty() {
+            if let Some(recovered) = self.try_load_backup_unlocked() {
+                tracing::warn!(
+                    backup = %self.backup_path().display(),
+                    "primary chat history empty/truncated; recovered from backup"
+                );
+                let _ = self.write_unlocked(&recovered);
+                return Ok(recovered);
+            }
             return Ok(ChatDocument::default());
         }
         match serde_json::from_str::<ChatDocument>(&raw) {
@@ -427,6 +484,16 @@ impl ChatStore {
             Err(err) => {
                 let corrupt_path = self.path.with_file_name(CORRUPT_CHAT_FILE);
                 let _ = std::fs::rename(&self.path, &corrupt_path);
+                if let Some(recovered) = self.try_load_backup_unlocked() {
+                    tracing::warn!(
+                        error = %err,
+                        quarantined = %corrupt_path.display(),
+                        backup = %self.backup_path().display(),
+                        "corrupt chat history moved aside; recovered from backup"
+                    );
+                    let _ = self.write_unlocked(&recovered);
+                    return Ok(recovered);
+                }
                 tracing::warn!(
                     error = %err,
                     quarantined = %corrupt_path.display(),
@@ -443,12 +510,40 @@ impl ChatStore {
         }
         let mut to_write = doc.clone();
         to_write.version = default_version();
-        let tmp_path = self.path.with_extension("tmp");
         let serialized = serde_json::to_string_pretty(&to_write)?;
-        std::fs::write(&tmp_path, serialized)
-            .with_context(|| format!("write temp chat history at {}", tmp_path.display()))?;
-        std::fs::rename(&tmp_path, &self.path)
-            .with_context(|| format!("commit chat history at {}", self.path.display()))?;
+
+        let unique_tmp = self.path.with_file_name(format!(
+            "{}.{}.tmp",
+            CHAT_FILE,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&unique_tmp)?;
+            file.write_all(serialized.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_file(&unique_tmp);
+            return Err(err).with_context(|| {
+                format!("write temp chat history at {}", unique_tmp.display())
+            });
+        }
+
+        // Snapshot the current valid file to `.bak` before replacing it.
+        if self.path.exists() {
+            if let Ok(meta) = std::fs::metadata(&self.path) {
+                if meta.len() > 2 {
+                    let _ = std::fs::copy(&self.path, self.backup_path());
+                }
+            }
+        }
+
+        if let Err(err) = Self::replace_file_with_retry(&unique_tmp, &self.path) {
+            let _ = std::fs::remove_file(&unique_tmp);
+            return Err(err)
+                .with_context(|| format!("commit chat history at {}", self.path.display()));
+        }
         Ok(())
     }
 
@@ -1230,6 +1325,15 @@ impl ChatStore {
                     self.write_unlocked(&doc)?;
                     Ok(Some((updated, true)))
                 } else {
+                    // Never resurrect a group whose local Leave sync is still pending delivery.
+                    let has_pending_leave = doc.pending_group_syncs.values().any(|entries| {
+                        entries.iter().any(|entry| {
+                            entry.group_id == gid && entry.action == GroupSyncAction::Leave
+                        })
+                    });
+                    if has_pending_leave {
+                        return Ok(None);
+                    }
                     let contains_self = sanitized_members.iter().any(|m| m.endpoint_id == self_id);
                     let contains_remote =
                         sanitized_members.iter().any(|m| m.endpoint_id == remote_id);
@@ -1285,6 +1389,28 @@ impl ChatStore {
                 Ok(Some((existing, true)))
             }
         }
+    }
+
+    /// Returns all active (not locally left) groups that include `peer_endpoint_id`
+    /// as a member. Used on peer reconnect to reconcile group rosters if either side
+    /// lost local metadata (e.g. after an installer upgrade).
+    pub fn list_active_groups_for_peer(
+        &self,
+        peer_endpoint_id: &str,
+    ) -> anyhow::Result<Vec<ChatGroupRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        let peer_id = Self::normalize_peer(peer_endpoint_id);
+        if peer_id.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut groups: Vec<ChatGroupRecord> = doc
+            .groups
+            .into_values()
+            .filter(|g| !g.left && g.members.iter().any(|m| m.endpoint_id == peer_id))
+            .collect();
+        groups.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(groups)
     }
 
     /// Ensures a placeholder (`version = 0`) group exists if an authorized group
@@ -2512,5 +2638,123 @@ mod tests {
             .find(|d| d.endpoint_id == bob)
             .unwrap();
         assert_eq!(bob_delivery.status, GroupMemberDeliveryStatus::Delivered);
+    }
+
+    #[test]
+    fn recovers_groups_from_backup_when_primary_file_is_corrupt_or_truncated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(tmp.path());
+        let alice = "a".repeat(64);
+        let bob = "b".repeat(64);
+
+        let group = store
+            .create_group(
+                "Release Team",
+                ChatGroupMember {
+                    endpoint_id: alice.clone(),
+                    display_name: "Alice".to_string(),
+                    device_type: "desktop".to_string(),
+                },
+                vec![ChatGroupMember {
+                    endpoint_id: bob.clone(),
+                    display_name: "Bob".to_string(),
+                    device_type: "desktop".to_string(),
+                }],
+            )
+            .unwrap();
+        // Perform a second write so `.bak` contains the valid persisted group snapshot.
+        let _ = store
+            .prepare_group_send(
+                &group.id,
+                &alice,
+                "Alice",
+                "ping",
+                None,
+                vec![GroupMemberDelivery {
+                    endpoint_id: bob.clone(),
+                    status: GroupMemberDeliveryStatus::Sending,
+                    error: None,
+                }],
+            )
+            .unwrap();
+
+        let primary = tmp.path().join(CHAT_FILE);
+        let bak = tmp.path().join(BACKUP_CHAT_FILE);
+        assert!(primary.exists());
+        assert!(bak.exists());
+
+        // Case 1: primary JSON is corrupted -> automatically recovers from `.bak`.
+        std::fs::write(&primary, "{broken-json").unwrap();
+        let recovered = store.list_groups().unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].id, group.id);
+        assert_eq!(recovered[0].name, "Release Team");
+
+        // Case 2: primary file is 0-byte truncated -> automatically recovers from `.bak`.
+        std::fs::write(&primary, "").unwrap();
+        let recovered_after_trunc = store.list_groups().unwrap();
+        assert_eq!(recovered_after_trunc.len(), 1);
+        assert_eq!(recovered_after_trunc[0].id, group.id);
+    }
+
+    #[test]
+    fn list_active_groups_for_peer_and_pending_leave_blocks_resurrection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(tmp.path());
+        let alice = "a".repeat(64);
+        let bob = "b".repeat(64);
+        let carol = "c".repeat(64);
+
+        let g1 = store
+            .create_group(
+                "Alpha",
+                ChatGroupMember {
+                    endpoint_id: alice.clone(),
+                    display_name: "Alice".to_string(),
+                    device_type: "desktop".to_string(),
+                },
+                vec![ChatGroupMember {
+                    endpoint_id: bob.clone(),
+                    display_name: "Bob".to_string(),
+                    device_type: "desktop".to_string(),
+                }],
+            )
+            .unwrap();
+        let g2 = store
+            .create_group(
+                "Beta",
+                ChatGroupMember {
+                    endpoint_id: alice.clone(),
+                    display_name: "Alice".to_string(),
+                    device_type: "desktop".to_string(),
+                },
+                vec![ChatGroupMember {
+                    endpoint_id: carol.clone(),
+                    display_name: "Carol".to_string(),
+                    device_type: "mobile".to_string(),
+                }],
+            )
+            .unwrap();
+
+        let for_bob = store.list_active_groups_for_peer(&bob).unwrap();
+        assert_eq!(for_bob.len(), 1);
+        assert_eq!(for_bob[0].id, g1.id);
+
+        let g1_wire_before_delete = g1.to_wire();
+        // Deleting g1 queues a Leave sync for Bob and removes g1 locally.
+        let (deleted, leave_notice) = store.delete_group(&g1.id, &alice).unwrap();
+        assert!(deleted);
+        assert!(leave_notice.is_some());
+        assert!(store.list_active_groups_for_peer(&bob).unwrap().is_empty());
+
+        // If Bob reconnects and sends a stale Upsert before receiving our Leave,
+        // g1 must NOT be resurrected while Leave is still pending.
+        let res = store
+            .apply_incoming_group_sync(&alice, &bob, GroupSyncAction::Upsert, g1_wire_before_delete)
+            .unwrap();
+        assert!(res.is_none());
+        assert!(store.get_group(&g1.id).unwrap().is_none());
+        assert_eq!(store.list_active_groups_for_peer(&carol).unwrap().len(), 1);
+        assert_eq!(store.list_active_groups_for_peer(&carol).unwrap()[0].id, g2.id);
     }
 }

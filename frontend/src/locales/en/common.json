@@ -284,6 +284,18 @@
 				"choose": "Choose folder",
 				"reset": "Use Downloads"
 			},
+			"dataStorage": {
+				"label": "App data directory",
+				"description": "Where DashBeam stores settings, chat history, paired devices, and local configuration.",
+				"current": "Storage path",
+				"openFolder": "Open folder",
+				"openFailed": "Couldn't open data folder",
+				"modeInstallData": "Install data folder",
+				"modeFallback": "System fallback",
+				"modeSystemStandard": "System standard",
+				"fallbackNote": "The install directory is read-only, so DashBeam automatically switched to your system app data folder.",
+				"migratedNote": "Existing data was losslessly migrated from {{path}} (the original folder was kept untouched)."
+			},
 			"systembar": {
 				"title": "Startup & background",
 				"runOnSystemStartup": {
@@ -1308,6 +1320,8 @@
 		"placeholderDesktop": "Type text or paste a link (Enter to send, Shift+Enter for newline)…",
 		"placeholderMobile": "Type text or paste a link…",
 		"placeholderOffline": "Device is offline — type text to queue for delivery…",
+		"scrollToLatest": "Jump to latest",
+		"newMessagesBelow": "{{count}} new message(s)",
 		"limitHint": "Up to {{limit}} per message",
 		"tooLongTitle": "Message is too long",
 		"tooLongDesc": "Quick chat supports up to {{limit}} per message. Use File Transfer for larger content.",

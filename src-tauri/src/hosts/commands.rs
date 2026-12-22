@@ -3,7 +3,6 @@
 use super::store::{self, Error, Locations, Snapshot};
 use super::system::{self, VerifyResult};
 use super::{Entry, ValidationError};
-use tauri::Manager;
 
 /// Structured error returned to the frontend so it can localize validation
 /// errors and treat cancelled elevation prompts gracefully.
@@ -71,14 +70,11 @@ impl From<Error> for HostsCommandError {
 }
 
 fn resolve_locations(app_handle: &tauri::AppHandle) -> Result<Locations, HostsCommandError> {
-    let data_dir = app_handle
-        .path()
-        .app_data_dir()
-        .map_err(|e| HostsCommandError {
-            code: "error",
-            message: format!("Could not resolve app data directory: {e}"),
-            value: None,
-        })?;
+    let data_dir = crate::app_paths::data_dir(app_handle).map_err(|e| HostsCommandError {
+        code: "error",
+        message: format!("Could not resolve app data directory: {e}"),
+        value: None,
+    })?;
     Ok(Locations {
         data_dir,
         hosts_file: system::default_hosts_path(),

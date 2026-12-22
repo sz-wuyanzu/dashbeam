@@ -713,7 +713,7 @@ fn apply_ball_geometry(app: &AppHandle, window: &WebviewWindow, inner: &mut Floa
 }
 
 pub fn setup_floating_ball(app: &AppHandle) {
-    let data_dir = app.path().app_data_dir().ok();
+    let data_dir = crate::app_paths::data_dir(app).ok();
     let persisted_config = crate::commands::load_persisted_floating_ball_config(app);
     let persisted_placement = data_dir.as_deref().and_then(load_persisted_placement);
 

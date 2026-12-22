@@ -76,7 +76,7 @@ fn build_emitter(
         app_handle: app_handle.clone(),
     });
 
-    let Ok(data_dir) = app_handle.path().app_data_dir() else {
+    let Ok(data_dir) = crate::app_paths::data_dir(app_handle) else {
         return (Some(base), None);
     };
     if !history_enabled(&data_dir) {
@@ -1073,10 +1073,7 @@ fn android_staging_receive_dir(app_handle: &tauri::AppHandle) -> Result<PathBuf,
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let staging = app_handle
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?
+    let staging = crate::app_paths::data_dir(app_handle)?
         .join("downloads")
         .join(format!("recv-{transfer_id}"));
     ensure_dir_writable(&staging)
@@ -1086,11 +1083,7 @@ fn android_staging_receive_dir(app_handle: &tauri::AppHandle) -> Result<PathBuf,
 
 #[cfg(not(target_os = "android"))]
 fn fallback_receive_dir(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let fallback = app_handle
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?
-        .join("downloads");
+    let fallback = crate::app_paths::data_dir(app_handle)?.join("downloads");
     ensure_dir_writable(&fallback)
         .map_err(|e| format!("Failed to prepare fallback download dir: {e}"))?;
     Ok(fallback)
@@ -1339,15 +1332,33 @@ pub struct DebugLoggingState {
 }
 
 fn app_config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_config_dir()
-        .map_err(|e| format!("Failed to resolve config dir: {e}"))
+    crate::app_paths::config_dir(app)
 }
 
 fn app_log_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_log_dir()
-        .map_err(|e| format!("Failed to resolve log dir: {e}"))
+    crate::app_paths::log_dir(app)
+}
+
+#[tauri::command]
+pub fn get_app_data_dir_info(
+    app: tauri::AppHandle,
+) -> Result<crate::app_paths::AppDataDirInfo, String> {
+    if let Some(paths) = app.try_state::<Arc<crate::app_paths::AppPaths>>() {
+        return paths.info();
+    }
+    crate::app_paths::AppPaths::resolve(&app).info()
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub fn open_app_data_dir(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt as _;
+    let dir = crate::app_paths::data_dir(&app)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to prepare app data dir {}: {e}", dir.display()))?;
+    app.opener()
+        .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|e| format!("Failed to open app data dir {}: {e}", dir.display()))
 }
 
 #[tauri::command]
@@ -1693,7 +1704,7 @@ fn effective_discoverability(setting: Discoverability) -> Discoverability {
 /// reuses whichever instance registered first.
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 fn load_persisted_discoverability(app_handle: &tauri::AppHandle) -> Discoverability {
-    let Ok(data_dir) = app_handle.path().app_data_dir() else {
+    let Ok(data_dir) = crate::app_paths::data_dir(app_handle) else {
         return Discoverability::default();
     };
     let Ok(raw) = std::fs::read_to_string(data_dir.join("settings.json")) else {
@@ -1716,7 +1727,7 @@ fn parse_persisted_minimize_to_tray(raw: &str) -> Option<bool> {
 /// close. Defaults to `true` — every existing install already closes to tray.
 #[cfg(desktop)]
 pub fn load_persisted_minimize_to_tray(app_handle: &tauri::AppHandle) -> bool {
-    let Ok(data_dir) = app_handle.path().app_data_dir() else {
+    let Ok(data_dir) = crate::app_paths::data_dir(app_handle) else {
         return true;
     };
     let Ok(raw) = std::fs::read_to_string(data_dir.join("settings.json")) else {
@@ -1761,7 +1772,7 @@ fn parse_persisted_floating_ball_config(
 pub fn load_persisted_floating_ball_config(
     app_handle: &tauri::AppHandle,
 ) -> crate::floating_ball::FloatingBallConfigInput {
-    let Ok(data_dir) = app_handle.path().app_data_dir() else {
+    let Ok(data_dir) = crate::app_paths::data_dir(app_handle) else {
         return Default::default();
     };
     let Ok(raw) = std::fs::read_to_string(data_dir.join("settings.json")) else {
@@ -1788,7 +1799,7 @@ fn parse_persisted_proxy(raw: &str) -> Option<ProxyConfigArg> {
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 fn load_persisted_proxy(app_handle: &tauri::AppHandle) -> ProxyModeOption {
-    let Ok(data_dir) = app_handle.path().app_data_dir() else {
+    let Ok(data_dir) = crate::app_paths::data_dir(app_handle) else {
         return ProxyModeOption::System;
     };
     let Ok(raw) = std::fs::read_to_string(data_dir.join("settings.json")) else {
@@ -1859,7 +1870,7 @@ fn parse_persisted_relay(raw: &str) -> Option<RelayConfigArg> {
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 fn load_persisted_relay(app_handle: &tauri::AppHandle) -> Option<RelayConfigArg> {
-    let data_dir = app_handle.path().app_data_dir().ok()?;
+    let data_dir = crate::app_paths::data_dir(app_handle).ok()?;
     let raw = std::fs::read_to_string(data_dir.join("settings.json")).ok()?;
     parse_persisted_relay(&raw)
 }
@@ -1964,17 +1975,14 @@ fn parse_persisted_discovery(raw: &str) -> Option<DiscoveryConfigArg> {
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 fn load_persisted_discovery(app_handle: &tauri::AppHandle) -> Option<DiscoveryConfigArg> {
-    let data_dir = app_handle.path().app_data_dir().ok()?;
+    let data_dir = crate::app_paths::data_dir(app_handle).ok()?;
     let raw = std::fs::read_to_string(data_dir.join("settings.json")).ok()?;
     parse_persisted_discovery(&raw)
 }
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 pub async fn init_node_service(app_handle: tauri::AppHandle) -> Result<(), String> {
-    let data_dir = app_handle
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
+    let data_dir = crate::app_paths::data_dir(&app_handle)?;
 
     let proxy_mode = load_persisted_proxy(&app_handle);
     let relay_mode =

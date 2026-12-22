@@ -40,11 +40,10 @@ export const IS_KVM_SUPPORTED = IS_MACOS || IS_WINDOWS
 /** Show KVM settings on supported desktop builds and in local dev browser previews. */
 export const SHOW_KVM_SETTINGS =
 	IS_KVM_SUPPORTED || (IS_WEB && Boolean(import.meta.env?.DEV))
-/** Remote touchpad + keyboard KVM controller is supported on mobile builds. */
-export const IS_KVM_TOUCHPAD_SUPPORTED = IS_MOBILE
-/** Show mobile touchpad route on mobile and in local dev browser previews. */
-export const SHOW_KVM_TOUCHPAD =
-	IS_KVM_TOUCHPAD_SUPPORTED || (IS_WEB && Boolean(import.meta.env?.DEV))
+/** Remote touchpad + keyboard KVM controller is disabled on mobile builds. */
+export const IS_KVM_TOUCHPAD_SUPPORTED = false
+/** Mobile touchpad route is hidden on mobile builds. */
+export const SHOW_KVM_TOUCHPAD = false
 /** Persistent pairing node (host/join/invite) — every native app, not web. */
 export const IS_PAIRING_CAPABLE = IS_DESKTOP || IS_MOBILE
 /**

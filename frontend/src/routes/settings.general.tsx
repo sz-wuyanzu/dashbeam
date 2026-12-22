@@ -1,6 +1,7 @@
 import MobileSettingSidebar from '../components/setting-sidebar/mobile-setting-sidebar'
 import { AutoUpdate } from '../components/settings/auto-update'
 import { BroadcastSettings } from '../components/settings/broadcast'
+import { DataStorage } from '../components/settings/data-storage'
 import { DebugMode } from '../components/settings/debug-mode'
 import { DefaultSavePath } from '../components/settings/default-save-path'
 import { Notifications } from '../components/settings/notifications'
@@ -27,6 +28,7 @@ export function SettingGeneralPage() {
 			{/* The folder received files go to. Desktop only; the component
 			    renders nothing elsewhere. */}
 			{IS_DESKTOP && <DefaultSavePath />}
+			{IS_TAURI && <DataStorage />}
 			{IS_UPDATER_AVAILABLE && <AutoUpdate />}
 			<DebugMode />
 		</>

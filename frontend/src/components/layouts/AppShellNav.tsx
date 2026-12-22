@@ -609,6 +609,8 @@ export function MobileWorkbenchBottomNav() {
 	const location = useLocation()
 	const summariesByPeer = useChatStore((s) => s.summariesByPeer)
 	const groupsById = useChatStore((s) => s.groupsById)
+	const activeViewPeerId = useChatStore((s) => s.activeViewPeerId)
+	const activeViewGroupId = useChatStore((s) => s.activeViewGroupId)
 	const mutedChatConversations = useAppSettingStore(
 		(s) => s.mutedChatConversations
 	)
@@ -622,8 +624,11 @@ export function MobileWorkbenchBottomNav() {
 		[groupsById, mutedChatConversations, summariesByPeer]
 	)
 	const otpCount = useOtpStore((s) => s.items.length)
+	const isInMobileChatDetail =
+		location.pathname.startsWith('/chat') &&
+		Boolean(activeViewPeerId || activeViewGroupId)
 
-	if (!IS_TAURI || !IS_MOBILE) return null
+	if (!IS_TAURI || !IS_MOBILE || isInMobileChatDetail) return null
 
 	const items: NavEntry[] = [
 		{

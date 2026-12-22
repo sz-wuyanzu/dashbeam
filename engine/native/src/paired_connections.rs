@@ -677,6 +677,73 @@ impl PairedConnectionManager {
         let _ = self.paired_store.touch(key, now);
         self.notify_waiters(key).await;
         self.spawn_outbox_flush(key);
+        self.spawn_group_roster_reconcile(key);
+    }
+
+    /// Reconciles active group rosters with a newly connected peer so that if
+    /// either side lost its local group metadata (e.g. after an installer
+    /// upgrade or fresh install with preserved identity), shared groups restore
+    /// automatically on reconnect.
+    fn spawn_group_roster_reconcile(&self, key: &str) {
+        let key = key.to_lowercase();
+        let active_groups = match self.chat_store.list_active_groups_for_peer(&key) {
+            Ok(groups) if !groups.is_empty() => groups,
+            _ => return,
+        };
+        let pending_group_ids: std::collections::HashSet<String> = self
+            .chat_store
+            .list_pending_group_syncs_for_peer(&key)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.group_id)
+            .collect();
+        let to_reconcile: Vec<crate::chat::ChatGroupRecord> = active_groups
+            .into_iter()
+            .filter(|g| !pending_group_ids.contains(&g.id))
+            .collect();
+        if to_reconcile.is_empty() {
+            return;
+        }
+
+        let sessions = self.sessions.clone();
+        let identity = self.identity.clone();
+        let paired_store = self.paired_store.clone();
+        let shutdown = self.shutdown.clone();
+
+        tokio::spawn(async move {
+            for group in to_reconcile {
+                if shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                let is_active = paired_store
+                    .get(&key)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|d| d.pairing_status.is_active());
+                if !is_active {
+                    break;
+                }
+                let Some(conn) = sessions.read().await.get(&key).cloned() else {
+                    break;
+                };
+                if conn.close_reason().is_some() {
+                    break;
+                }
+                let wire = group.to_wire();
+                if crate::node::deliver_group_sync_over_connection(
+                    &identity,
+                    &conn,
+                    protocol::GroupSyncAction::Upsert,
+                    &wire,
+                )
+                .await
+                .is_err()
+                    && (conn.close_reason().is_some() || !sessions.read().await.contains_key(&key))
+                {
+                    break;
+                }
+            }
+        });
     }
 
     fn has_pending_outbox(&self, key: &str) -> bool {

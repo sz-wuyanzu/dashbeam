@@ -146,8 +146,13 @@ export function RootLayout() {
 				<main
 					className={
 						IS_WEB
-							? 'h-full flex flex-col relative glass-background select-none bg-background'
-							: 'h-dvh min-h-screen flex flex-col relative glass-background select-none bg-background'
+							? 'h-full flex flex-col relative glass-background select-none bg-background overflow-hidden'
+							: 'h-dvh flex flex-col relative glass-background select-none bg-background overflow-hidden'
+					}
+					style={
+						IS_MOBILE
+							? { height: 'var(--app-viewport-height, 100dvh)' }
+							: undefined
 					}
 				>
 					{IS_LINUX && !IS_ANDROID && <TitleBar title={t('appTitle')} />}

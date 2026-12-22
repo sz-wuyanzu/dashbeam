@@ -4,6 +4,7 @@
 // caller is the Android-gated `check_android_update` command.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod android_update;
+mod app_paths;
 #[cfg(desktop)]
 mod autostart;
 // `ashpd` is declared under `[target.'cfg(target_os = "linux")'.dependencies]`,
@@ -101,7 +102,7 @@ fn cleanup_orphaned_directories(app: &tauri::App) {
 /// `cleanup_orphaned_directories` has already cleared the partial-receive
 /// stores by now, so rows still pointing at one are pointing at nothing.
 fn init_transfer_history(app: &tauri::App) {
-    let data_dir = match app.path().app_data_dir() {
+    let data_dir = match app_paths::data_dir(app.handle()) {
         Ok(dir) => dir,
         Err(e) => {
             tracing::warn!("no app data dir; transfer history disabled: {e}");
@@ -133,7 +134,7 @@ fn init_transfer_history(app: &tauri::App) {
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 fn init_chat_store(app: &tauri::App) {
-    let data_dir = match app.path().app_data_dir() {
+    let data_dir = match app_paths::data_dir(app.handle()) {
         Ok(dir) => dir,
         Err(e) => {
             tracing::warn!("no app data dir; chat history disabled: {e}");
@@ -237,6 +238,9 @@ pub fn run() {
             diagnose_network,
             toggle_context_menu,
             is_windows_portable,
+            get_app_data_dir_info,
+            #[cfg(desktop)]
+            open_app_data_dir,
             get_debug_logging,
             set_debug_logging,
             export_debug_bundle,
@@ -429,7 +433,19 @@ pub fn run() {
             kvm_mobile::kvm_mobile_get_state,
         ])
         .setup(|app| {
+            let resolved_paths = Arc::new(app_paths::AppPaths::resolve(app.handle()));
+            app.manage(resolved_paths.clone());
             init_logging(app.handle());
+            if let Some(ref legacy) = resolved_paths.migrated_from {
+                tracing::info!(
+                    from = %legacy.display(),
+                    to = ?resolved_paths.data_dir,
+                    "migrated legacy application data into install data directory"
+                );
+            }
+            if let Some(ref reason) = resolved_paths.fallback_reason {
+                tracing::warn!("{reason}; using system standard app data directory");
+            }
             // Before Android 13 `std::env::temp_dir()` is `/data/local/tmp`,
             // which the app cannot write, so blob stores go in the app cache
             // dir instead. That is also where `TMPDIR` points on 13+, so
@@ -496,9 +512,7 @@ pub fn run() {
             }
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             {
-                let watcher_data_dir = app
-                    .path()
-                    .app_data_dir()
+                let watcher_data_dir = app_paths::data_dir(app.handle())
                     .unwrap_or_else(|_| engine::storage::temp_dir());
                 let watcher = Arc::new(mail_watcher::MailWatcherManager::new(&watcher_data_dir));
                 app.manage(watcher.clone());
@@ -514,9 +528,7 @@ pub fn run() {
             }
             #[cfg(desktop)]
             {
-                let kvm_data_dir = app
-                    .path()
-                    .app_data_dir()
+                let kvm_data_dir = app_paths::data_dir(app.handle())
                     .unwrap_or_else(|_| engine::storage::temp_dir());
                 let kvm_manager: Arc<kvm::KvmManager> =
                     kvm::KvmManager::new(app.handle().clone(), &kvm_data_dir);
@@ -734,8 +746,8 @@ fn app_state_initial() -> AppState {
 ///
 /// Any failure degrades to stdout-only logging; it must never block startup.
 fn init_logging(app: &tauri::AppHandle) {
-    let config_dir = app.path().app_config_dir().ok();
-    let log_dir = app.path().app_log_dir().ok();
+    let config_dir = app_paths::config_dir(app).ok();
+    let log_dir = app_paths::log_dir(app).ok();
 
     match (config_dir, log_dir) {
         (Some(config_dir), Some(log_dir)) => logging::init(&config_dir, &log_dir),

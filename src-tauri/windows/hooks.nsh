@@ -35,3 +35,12 @@
   DeleteRegKey HKLM "Software\n0des\DashBeam"
   DeleteRegKey HKLM "Software\n0des\AltSendme"
 !macroend
+
+; Tauri's NSIS template only deletes declared binaries/resources and runs
+; non-recursive `RMDir "$INSTDIR"`, so portable user data in `$INSTDIR\data`
+; is preserved across upgrades and uninstalls. Never add `RMDir /r "$INSTDIR"`
+; here — log the preservation explicitly so it is auditable in uninstall details.
+!macro NSIS_HOOK_POSTUNINSTALL
+  IfFileExists "$INSTDIR\data\*.*" 0 +2
+    DetailPrint "Preserving DashBeam user data in $INSTDIR\data"
+!macroend

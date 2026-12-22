@@ -549,6 +549,9 @@ class NativeUtils(private val activity: Activity) : Plugin(activity) {
 
     override fun load(webView: WebView) {
         super.load(webView)
+        activity.runOnUiThread {
+            activity.installImeInsetHandling()
+        }
         // Cold start: capture share URI before / as the frontend mounts.
         // Skip wiping file_cache when a share is pending so cleanup cannot race the copy.
         val shareUris = takeShareUris(activity.intent)

@@ -188,27 +188,43 @@ export const useChatStore = create<ChatState>((set, get) => ({
 	totalUnread: 0,
 
 	hydrateSummaries: async () => {
-		try {
-			const [directList, groupList] = await Promise.all([
-				listChatSummaries(),
-				listChatGroups(),
-			])
-			const summariesByPeer: Record<string, ChatConversationSummary> = {}
-			for (const item of directList) {
-				summariesByPeer[normalizePeer(item.peerEndpointId)] = item
+		const [directResult, groupResult] = await Promise.allSettled([
+			listChatSummaries(),
+			listChatGroups(),
+		])
+		set((state) => {
+			let summariesByPeer = state.summariesByPeer
+			if (directResult.status === 'fulfilled') {
+				summariesByPeer = {}
+				for (const item of directResult.value) {
+					summariesByPeer[normalizePeer(item.peerEndpointId)] = item
+				}
+			} else {
+				console.error(
+					'Failed to hydrate direct chat summaries:',
+					directResult.reason
+				)
 			}
-			const groupsById: Record<string, ChatGroupSummary> = {}
-			for (const item of groupList) {
-				groupsById[item.group.id] = item
+
+			let groupsById = state.groupsById
+			if (groupResult.status === 'fulfilled') {
+				groupsById = {}
+				for (const item of groupResult.value) {
+					groupsById[item.group.id] = item
+				}
+			} else {
+				console.error(
+					'Failed to hydrate group chat summaries:',
+					groupResult.reason
+				)
 			}
-			set({
+
+			return {
 				summariesByPeer,
 				groupsById,
 				totalUnread: computeAllChatTotalUnread(summariesByPeer, groupsById),
-			})
-		} catch (error) {
-			console.error('Failed to hydrate chat summaries:', error)
-		}
+			}
+		})
 	},
 
 	hydrateGroups: async () => {

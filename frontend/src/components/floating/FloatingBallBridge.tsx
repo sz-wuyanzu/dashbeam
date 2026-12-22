@@ -112,6 +112,22 @@ export function FloatingBallBridge() {
 		}
 	}, [kvmSession, kvmSyncEnabled])
 	const inviteId = useMemo(() => (invite ? randomUUID() : ''), [invite])
+	const inviteNotifiedAt = useMemo(
+		() => (inviteId ? Date.now() : 0),
+		[inviteId]
+	)
+	const otpActive =
+		!!otp && otpOverlay?.id === otp.id && notifications && otpNotices
+	const otpNotifiedKey = otpActive && otp ? otp.id : ''
+	const otpNotifiedAt = useMemo(
+		() => (otpNotifiedKey ? Date.now() : 0),
+		[otpNotifiedKey]
+	)
+	const chatNotifiedRef = useRef<{
+		key: string
+		count: number
+		at: number
+	}>({ key: '', count: 0, at: 0 })
 	const devices = useMemo(
 		() =>
 			sender.pairedDevices
@@ -167,6 +183,30 @@ export function FloatingBallBridge() {
 		const directTs = latestDirect?.lastMessage?.createdAt ?? 0
 		const groupTs = latestGroup?.lastMessage?.createdAt ?? 0
 
+		const resolveChatNotifiedAt = (
+			convKey: string,
+			msgId: string,
+			createdAt: number
+		) => {
+			const key = `${convKey}:${msgId}`
+			const prev = chatNotifiedRef.current
+			const now = Date.now()
+			if (key !== prev.key) {
+				const isFreshArrival =
+					(prev.key !== '' && totalUnreadCount >= prev.count) ||
+					(createdAt > 0 && now - createdAt < 15_000)
+				const at = isFreshArrival ? now : createdAt
+				chatNotifiedRef.current = { key, count: totalUnreadCount, at }
+				return at
+			}
+			if (totalUnreadCount > prev.count) {
+				chatNotifiedRef.current = { key, count: totalUnreadCount, at: now }
+				return now
+			}
+			chatNotifiedRef.current = { ...prev, count: totalUnreadCount }
+			return prev.at
+		}
+
 		if (latestGroup && groupTs >= directTs) {
 			const last = latestGroup.lastMessage
 			const senderId = last?.senderEndpointId.toLowerCase() ?? ''
@@ -186,6 +226,11 @@ export function FloatingBallBridge() {
 				sender: latestGroup.group.name,
 				count: totalUnreadCount,
 				preview: rawPreview.slice(0, 120),
+				notifiedAt: resolveChatNotifiedAt(
+					`g:${latestGroup.group.id}`,
+					last?.id ?? '',
+					groupTs
+				),
 			}
 		}
 
@@ -202,6 +247,7 @@ export function FloatingBallBridge() {
 					: t('overview.chatCard.unreadBadge', {
 							count: latestDirect.unreadCount,
 						}),
+			notifiedAt: resolveChatNotifiedAt(`p:${peer}`, last?.id ?? '', directTs),
 		}
 	}, [devices, groupsById, mutedChatConversations, notifications, summaries, t])
 	const direction =
@@ -236,6 +282,7 @@ export function FloatingBallBridge() {
 					sender: invite.sender_name,
 					count: invite.file_count,
 					size: invite.total_size,
+					notifiedAt: inviteNotifiedAt,
 				},
 				otp: otp
 					? {
@@ -243,10 +290,10 @@ export function FloatingBallBridge() {
 							code: otp.code,
 							service: otp.service,
 							expiresAt: otp.expiresAt,
+							notifiedAt: otpNotifiedAt || undefined,
 						}
 					: null,
-				otpActive:
-					!!otp && otpOverlay?.id === otp.id && notifications && otpNotices,
+				otpActive,
 				chat,
 				feedback,
 				kvm,
