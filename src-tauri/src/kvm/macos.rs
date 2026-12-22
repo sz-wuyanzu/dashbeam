@@ -239,7 +239,7 @@ extern "C" {
 
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
-    fn IsSecureEventInputEnabled() -> bool;
+    fn IsSecureEventInputEnabled() -> u8;
 }
 
 extern "C" {
@@ -293,7 +293,9 @@ fn secure_input_owner_pid() -> Option<i32> {
         let users: CFArray<*const c_void> =
             CFArray::wrap_under_get_rule(prop.as_CFTypeRef() as CFArrayRef);
         let pid_key = CFString::new("kCGSSessionSecureInputPID");
+        let console_key = CFString::new("kCGSSessionOnConsoleKey");
         let dict_type_id = CFDictionary::<CFString, CFType>::type_id();
+        let mut fallback_pid = None;
         for entry_ptr in users.iter() {
             let ptr_val = *entry_ptr;
             if ptr_val.is_null() || CFGetTypeID(ptr_val as CFTypeRef) != dict_type_id {
@@ -305,18 +307,27 @@ fn secure_input_owner_pid() -> Option<i32> {
                 if let Some(pid_num) = pid_val.downcast::<CFNumber>() {
                     if let Some(pid) = pid_num.to_i32() {
                         if pid > 0 {
-                            return Some(pid);
+                            let on_console = dict
+                                .find(&console_key)
+                                .and_then(|v| cf_type_as_bool(&v))
+                                .unwrap_or(false);
+                            if on_console {
+                                return Some(pid);
+                            }
+                            if fallback_pid.is_none() {
+                                fallback_pid = Some(pid);
+                            }
                         }
                     }
                 }
             }
         }
-        None
+        fallback_pid
     }
 }
 
 pub fn detect_secure_input() -> (bool, Option<String>) {
-    let enabled = unsafe { IsSecureEventInputEnabled() };
+    let enabled = unsafe { IsSecureEventInputEnabled() != 0 };
     if !enabled {
         return (false, None);
     }
@@ -362,7 +373,8 @@ fn session_console_flags() -> (bool, bool) {
             .find(&locked_key)
             .and_then(|val| cf_type_as_bool(&val))
             .unwrap_or(false);
-        let console_key = CFString::new("kCGSessionOnConsoleKey");
+        // Apple's CGSession.h defines `kCGSessionOnConsoleKey` as CFSTR("kCGSSessionOnConsoleKey").
+        let console_key = CFString::new("kCGSSessionOnConsoleKey");
         let on_console = dict
             .find(&console_key)
             .and_then(|val| cf_type_as_bool(&val))
@@ -1404,6 +1416,52 @@ mod tests {
         // Ordinary alphanumeric / Enter keys get no extra flags
         for regular in [0x00, 0x24, 0x31] {
             assert_eq!(key_specific_flags_for_macos_keycode(regular), 0);
+        }
+    }
+
+    #[test]
+    fn macos_live_event_source_session_keys_and_secure_input_smoke() {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGEventSourceGetLocalEventsSuppressionInterval(source: CGEventSourceRef) -> f64;
+        }
+
+        // 1. Shared CGEventSource must exist and have 0.0s local suppression interval.
+        let src = shared_event_source();
+        assert!(!src.is_null());
+        let interval = unsafe { CGEventSourceGetLocalEventsSuppressionInterval(src) };
+        assert!(
+            interval.abs() < 1e-9,
+            "expected 0.0s suppression interval, got {interval}"
+        );
+
+        // 2. proc_name resolves current process and rejects invalid PIDs.
+        let self_name = process_name_for_pid(std::process::id() as i32);
+        assert!(self_name.as_deref().is_some_and(|s| !s.is_empty()));
+        assert!(process_name_for_pid(0).is_none());
+        assert!(process_name_for_pid(-1).is_none());
+
+        // 3. When a GUI session dictionary is available, kCGSSessionOnConsoleKey must be present
+        // (guards against the single-S "kCGSessionOnConsoleKey" macro-name typo).
+        unsafe {
+            let dict_ref = CGSessionCopyCurrentDictionary();
+            if !dict_ref.is_null() {
+                let dict: CFDictionary<CFString, CFType> =
+                    CFDictionary::wrap_under_create_rule(dict_ref);
+                let console_key = CFString::new("kCGSSessionOnConsoleKey");
+                assert!(
+                    dict.find(&console_key).is_some(),
+                    "CGSessionCopyCurrentDictionary should contain kCGSSessionOnConsoleKey"
+                );
+            }
+        }
+
+        // 4. Smoke-check session flags & Secure Input detection without waking display or posting input.
+        let (_locked, on_console) = session_console_flags();
+        assert_eq!(should_disconnect_for_session_lock(), !on_console);
+        let (sec_enabled, sec_app) = detect_secure_input();
+        if !sec_enabled {
+            assert!(sec_app.is_none());
         }
     }
 }
