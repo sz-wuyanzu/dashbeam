@@ -742,6 +742,7 @@
 				"openInputMonitoring": "Open Input Monitoring",
 				"recheck": "Re-check",
 				"restartHint": "After granting access, fully quit and reopen DashBeam so macOS applies it.",
+				"upgradeHint": "Upgraded DashBeam? Toggling the switch off/on does not refresh macOS permission signatures — select DashBeam in Accessibility, click \"−\" to remove it, re-add DashBeam from Applications, then quit and reopen.",
 				"macosDetail": "Accessibility: {{accessibility}} · Input Monitoring: {{inputMonitoring}}",
 				"windowsElevatedNote": "Running as Administrator: input injection works across elevated Windows apps as well.",
 				"windowsUipiNote": "Running as standard user: Windows UIPI blocks input into elevated (Administrator) windows unless DashBeam is also run as Administrator.",

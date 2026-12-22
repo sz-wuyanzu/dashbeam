@@ -55,6 +55,34 @@ fn apply_macos_overlay_behavior(window: &WebviewWindow) {
 #[cfg(not(target_os = "macos"))]
 fn apply_macos_overlay_behavior(_window: &WebviewWindow) {}
 
+/// Orders the non-focusable overlay window to the front on macOS without calling
+/// `makeKeyAndOrderFront:`, which triggers AppKit's `-[NSWindow makeKeyWindow]`
+/// warning on `focusable(false)` windows.
+#[cfg(target_os = "macos")]
+fn show_non_activating_on_main_thread(window: &WebviewWindow) {
+    use objc::runtime::Object;
+    use objc::{msg_send, sel, sel_impl};
+
+    let Ok(ns_win_raw) = window.ns_window() else {
+        let _ = window.show();
+        return;
+    };
+    let ns_win_addr = ns_win_raw as usize;
+    if ns_win_addr == 0 {
+        let _ = window.show();
+        return;
+    }
+    unsafe {
+        let ns_win = ns_win_addr as *mut Object;
+        let _: () = msg_send![ns_win, orderFrontRegardless];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_non_activating_on_main_thread(window: &WebviewWindow) {
+    let _ = window.show();
+}
+
 fn ensure_overlay_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window(KVM_EDGE_GLOW_LABEL) {
         return Ok(existing);
@@ -209,7 +237,7 @@ pub fn trigger_edge_glow(
         position_overlay_for_edge(&handle, &window, payload_for_main.edge);
         let _ = window.set_ignore_cursor_events(true);
         if !window.is_visible().unwrap_or(false) {
-            let _ = window.show();
+            show_non_activating_on_main_thread(&window);
         }
         let _ = window.emit("kvm-edge-glow", &payload_for_main);
     });
@@ -293,6 +321,31 @@ mod tests {
                 .iter()
                 .any(|c| c.as_str() == Some(identifier)),
             "tauri.conf.json app.security.capabilities must activate `{identifier}`"
+        );
+    }
+
+    #[test]
+    fn macos_bundle_declares_apple_events_entitlement_and_usage_description() {
+        let tauri_conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json"))
+                .expect("tauri.conf.json must be valid JSON");
+        assert_eq!(
+            tauri_conf["bundle"]["macOS"]["entitlements"].as_str(),
+            Some("entitlements.plist"),
+            "tauri.conf.json bundle.macOS.entitlements must point to entitlements.plist"
+        );
+
+        let entitlements = include_str!("../../entitlements.plist");
+        assert!(
+            entitlements.contains("<key>com.apple.security.automation.apple-events</key>")
+                && entitlements.contains("<true/>"),
+            "entitlements.plist must grant com.apple.security.automation.apple-events for osascript elevation"
+        );
+
+        let info_plist = include_str!("../../Info.plist");
+        assert!(
+            info_plist.contains("<key>NSAppleEventsUsageDescription</key>"),
+            "Info.plist must declare NSAppleEventsUsageDescription"
         );
     }
 }

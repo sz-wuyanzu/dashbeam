@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -42,6 +43,9 @@ const HOST_MANUAL_DISCONNECT_COOLDOWN_MS: u64 = 5_000;
 const SCREEN_LOCKED_COOLDOWN_MS: u64 = 2_000;
 const REMOTE_DROP_COOLDOWN_MS: u64 = 800;
 const CONNECT_ERROR_COOLDOWN_MS: u64 = 1_500;
+const QUIC_GRACEFUL_CLOSE_DRAIN_MS: u64 = 150;
+
+static NEXT_CONTROLLED_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy)]
 struct AuthDecision {
@@ -180,6 +184,7 @@ impl ActiveControllerLink {
 }
 
 struct ControlledSessionHandle {
+    session_id: u64,
     peer_id: String,
     peer_os: KvmOs,
     cancel_tx: Option<oneshot::Sender<String>>,
@@ -541,11 +546,8 @@ impl KvmManager {
             }
         };
 
-        if let Some(mut handle) = disconnect_handle {
-            if let Some(cancel) = handle.cancel_tx.take() {
-                let _ = cancel.send("kvm trust revoked".to_string());
-            }
-            handle.connection.close(403u32.into(), b"kvm trust revoked");
+        if let Some(handle) = disconnect_handle {
+            cancel_controlled_handle_gracefully(handle, 403, "kvm trust revoked".to_string());
         }
 
         let snapshot = self.broadcast_state().await;
@@ -611,19 +613,12 @@ impl KvmManager {
             let _ = tx.send(ControllerSignal::ManualRelease);
         }
 
-        if let Some(mut handle) = controlled_handle {
-            if let Some(cancel) = handle.cancel_tx.take() {
-                let _ = cancel.send(KVM_DISCONNECT_REASON_HOST_MANUAL.to_string());
-            }
-            // Allow the inbound handler a brief window to flush Disconnect over QUIC
-            // before forcing the transport closed as a fallback.
-            let conn = handle.connection.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                if conn.close_reason().is_none() {
-                    conn.close(0u32.into(), KVM_DISCONNECT_REASON_HOST_MANUAL.as_bytes());
-                }
-            });
+        if let Some(handle) = controlled_handle {
+            cancel_controlled_handle_gracefully(
+                handle,
+                0,
+                KVM_DISCONNECT_REASON_HOST_MANUAL.to_string(),
+            );
         }
 
         if paused_controlled_mode {
@@ -781,7 +776,11 @@ impl KvmManager {
                     self.stop_non_desktop_controlled();
                 }
                 self.stop_controller_runtime();
-                self.set_runtime_error(None);
+                let perms = backend::check_permissions();
+                match should_admit_inbound_permissions(&perms) {
+                    Ok(()) => self.set_runtime_error(None),
+                    Err(reason) => self.set_runtime_error(Some(reason.to_string())),
+                }
             }
         }
     }
@@ -860,11 +859,8 @@ impl KvmManager {
                 st.active_controlled.take()
             }
         };
-        if let Some(mut h) = handle {
-            if let Some(cancel) = h.cancel_tx.take() {
-                let _ = cancel.send("kvm role switched".to_string());
-            }
-            h.connection.close(0u32.into(), b"kvm role switched");
+        if let Some(h) = handle {
+            cancel_controlled_handle_gracefully(h, 0, "kvm role switched".to_string());
         }
     }
 
@@ -881,11 +877,8 @@ impl KvmManager {
                 None
             }
         };
-        if let Some(mut h) = handle {
-            if let Some(cancel) = h.cancel_tx.take() {
-                let _ = cancel.send("mobile kvm disabled".to_string());
-            }
-            h.connection.close(0u32.into(), b"mobile kvm disabled");
+        if let Some(h) = handle {
+            cancel_controlled_handle_gracefully(h, 0, "mobile kvm disabled".to_string());
         }
     }
 
@@ -1673,7 +1666,13 @@ impl KvmManager {
                     let _ = keepalive_tx.send(KvmControlMessage::Disconnect {
                         reason: "relay disabled by kvm policy".to_string(),
                     });
-                    keepalive_conn.close(403u32.into(), b"relay disabled by kvm policy");
+                    tokio::select! {
+                        _ = keepalive_conn.closed() => {}
+                        _ = tokio::time::sleep(Duration::from_millis(80)) => {}
+                    }
+                    if keepalive_conn.close_reason().is_none() {
+                        keepalive_conn.close(403u32.into(), b"relay disabled by kvm policy");
+                    }
                     let (was_controlling, safe_center) = {
                         let mut cap = mgr_keepalive
                             .capture_state
@@ -1900,29 +1899,54 @@ impl KvmManager {
         };
 
         if version != KVM_PROTOCOL_VERSION {
-            let _ = write_kvm_message(&mut send, &reject("protocol_version_mismatch")).await;
-            incoming
-                .connection
-                .close(400u32.into(), b"version mismatch");
+            send_final_message_and_close(
+                &mut send,
+                &incoming.connection,
+                &reject("protocol_version_mismatch"),
+                400,
+                b"version mismatch",
+            )
+            .await;
             return;
         }
 
         if let Err(reason) = should_admit_inbound_controller(&prefs, controller_os) {
-            let _ = write_kvm_message(&mut send, &reject(reason)).await;
-            incoming
-                .connection
-                .close(451u32.into(), b"kvm inbound policy rejected");
+            send_final_message_and_close(
+                &mut send,
+                &incoming.connection,
+                &reject(reason),
+                451,
+                b"kvm inbound policy rejected",
+            )
+            .await;
+            return;
+        }
+
+        let local_perms = backend::check_permissions();
+        if let Err(reason) = should_admit_inbound_permissions(&local_perms) {
+            self.set_runtime_error(Some(reason.to_string()));
+            self.broadcast_state().await;
+            send_final_message_and_close(
+                &mut send,
+                &incoming.connection,
+                &reject(reason),
+                403,
+                b"kvm accessibility permission required",
+            )
+            .await;
             return;
         }
 
         let incoming_link = inspect_connection_link(&incoming.connection);
         if incoming_link.path == KvmTransportPath::Relay && !prefs.allow_relay {
-            let _ = write_kvm_message(
+            send_final_message_and_close(
                 &mut send,
+                &incoming.connection,
                 &reject("Controlled device only accepts LAN direct KVM connections"),
+                403,
+                b"relay disabled",
             )
             .await;
-            incoming.connection.close(403u32.into(), b"relay disabled");
             return;
         }
 
@@ -2005,12 +2029,14 @@ impl KvmManager {
             self.broadcast_state().await;
 
             if !decision.allow {
-                let _ = write_kvm_message(
+                send_final_message_and_close(
                     &mut send,
+                    &incoming.connection,
                     &reject("Controlled user declined the KVM authorization request"),
+                    403,
+                    b"auth declined",
                 )
                 .await;
-                incoming.connection.close(403u32.into(), b"auth declined");
                 return;
             }
 
@@ -2067,21 +2093,24 @@ impl KvmManager {
         let is_mobile_controller = controller_os == KvmOs::Android;
 
         // Register this active controlled session (replacing any previous one).
+        let session_id = NEXT_CONTROLLED_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<String>();
-        {
+        let replaced_session = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(mut prev) = st.active_controlled.replace(ControlledSessionHandle {
+            st.active_controlled.replace(ControlledSessionHandle {
+                session_id,
                 peer_id: incoming.peer_endpoint_id.clone(),
                 peer_os: controller_os,
                 cancel_tx: Some(cancel_tx),
                 connection: incoming.connection.clone(),
-            }) {
-                if let Some(c) = prev.cancel_tx.take() {
-                    let _ = c.send("replaced by newer kvm session".to_string());
-                }
-                prev.connection
-                    .close(0u32.into(), b"replaced by newer kvm session");
-            }
+            })
+        };
+        if let Some(prev) = replaced_session {
+            cancel_controlled_handle_gracefully(
+                prev,
+                0,
+                "replaced by newer kvm session".to_string(),
+            );
         }
 
         let mut held = HeldInputState::default();
@@ -2100,16 +2129,16 @@ impl KvmManager {
                         .unwrap_or_else(|_| KVM_DISCONNECT_REASON_HOST_MANUAL.to_string());
                     let live_metrics = backend::primary_screen_metrics();
                     backend::release_all_held(live_metrics, &mut held);
-                    let _ = write_kvm_message(
+                    send_final_message_and_close(
                         &mut send,
+                        &incoming.connection,
                         &KvmControlMessage::Disconnect {
                             reason: reason.clone(),
                         },
+                        0,
+                        reason.as_bytes(),
                     )
                     .await;
-                    let _ = send.finish();
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                    incoming.connection.close(0u32.into(), reason.as_bytes());
                     break;
                 }
                 _ = watchdog.tick() => {
@@ -2119,18 +2148,16 @@ impl KvmManager {
                             "Controlled screen locked; releasing held keys and pausing KVM session"
                         );
                         backend::release_all_held(last_reported_metrics, &mut held);
-                        let _ = write_kvm_message(
+                        send_final_message_and_close(
                             &mut send,
+                            &incoming.connection,
                             &KvmControlMessage::Disconnect {
                                 reason: KVM_DISCONNECT_REASON_SCREEN_LOCKED.to_string(),
                             },
+                            0,
+                            KVM_DISCONNECT_REASON_SCREEN_LOCKED.as_bytes(),
                         )
                         .await;
-                        let _ = send.finish();
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                        incoming
-                            .connection
-                            .close(0u32.into(), KVM_DISCONNECT_REASON_SCREEN_LOCKED.as_bytes());
                         break;
                     }
                     let live_metrics = backend::primary_screen_metrics();
@@ -2157,16 +2184,16 @@ impl KvmManager {
                     let current_prefs = self.current_preferences();
                     if should_disconnect_for_relay_policy(quality.path, current_prefs.allow_relay) {
                         backend::release_all_held(last_reported_metrics, &mut held);
-                        let _ = write_kvm_message(
+                        send_final_message_and_close(
                             &mut send,
+                            &incoming.connection,
                             &KvmControlMessage::Disconnect {
                                 reason: "relay disabled by kvm policy".to_string(),
                             },
+                            403,
+                            b"relay disabled by kvm policy",
                         )
                         .await;
-                        incoming
-                            .connection
-                            .close(403u32.into(), b"relay disabled by kvm policy");
                         if screen_active {
                             self.set_runtime_error(Some(
                                 "Controlled device only accepts LAN direct KVM connections (session closed after falling back to Relay)"
@@ -2188,7 +2215,10 @@ impl KvmManager {
                         );
                         backend::release_all_held(last_reported_metrics, &mut held);
                         screen_active = false;
-                        self.set_session_status(KvmActiveSessionStatus::default()).await;
+                        if self.is_active_controlled_session(session_id) {
+                            self.set_session_status(KvmActiveSessionStatus::default())
+                                .await;
+                        }
                     }
                 }
                 msg = read_kvm_message(&mut recv) => {
@@ -2221,16 +2251,16 @@ impl KvmManager {
                                 current_prefs.allow_relay,
                             ) {
                                 backend::release_all_held(last_reported_metrics, &mut held);
-                                let _ = write_kvm_message(
+                                send_final_message_and_close(
                                     &mut send,
+                                    &incoming.connection,
                                     &KvmControlMessage::Disconnect {
                                         reason: "relay disabled by kvm policy".to_string(),
                                     },
+                                    403,
+                                    b"relay disabled by kvm policy",
                                 )
                                 .await;
-                                incoming
-                                    .connection
-                                    .close(403u32.into(), b"relay disabled by kvm policy");
                                 self.set_runtime_error(Some(
                                     "Controlled device only accepts LAN direct KVM connections"
                                         .to_string(),
@@ -2239,19 +2269,16 @@ impl KvmManager {
                             }
                             if backend::is_screen_locked() {
                                 backend::release_all_held(last_reported_metrics, &mut held);
-                                let _ = write_kvm_message(
+                                send_final_message_and_close(
                                     &mut send,
+                                    &incoming.connection,
                                     &KvmControlMessage::Disconnect {
                                         reason: KVM_DISCONNECT_REASON_SCREEN_LOCKED.to_string(),
                                     },
+                                    0,
+                                    KVM_DISCONNECT_REASON_SCREEN_LOCKED.as_bytes(),
                                 )
                                 .await;
-                                let _ = send.finish();
-                                tokio::time::sleep(Duration::from_millis(20)).await;
-                                incoming.connection.close(
-                                    0u32.into(),
-                                    KVM_DISCONNECT_REASON_SCREEN_LOCKED.as_bytes(),
-                                );
                                 break;
                             }
                             last_activity = Instant::now();
@@ -2413,7 +2440,10 @@ impl KvmManager {
                                 );
                             }
 
-                            self.set_session_status(KvmActiveSessionStatus::default()).await;
+                            if self.is_active_controlled_session(session_id) {
+                                self.set_session_status(KvmActiveSessionStatus::default())
+                                    .await;
+                            }
                         }
                         Ok(KvmControlMessage::ClipboardSync { clipboard }) => {
                             last_activity = Instant::now();
@@ -2471,18 +2501,29 @@ impl KvmManager {
         let live_metrics = backend::primary_screen_metrics();
         backend::release_all_held(live_metrics, &mut held);
 
-        {
+        let was_current_session = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st
-                .active_controlled
-                .as_ref()
-                .is_some_and(|c| c.peer_id == incoming.peer_endpoint_id)
-            {
+            let active_id = st.active_controlled.as_ref().map(|c| c.session_id);
+            if should_clear_controlled_session(active_id, session_id) {
                 st.active_controlled = None;
+                true
+            } else {
+                false
             }
+        };
+        if was_current_session {
+            self.set_session_status(KvmActiveSessionStatus::default())
+                .await;
         }
-        self.set_session_status(KvmActiveSessionStatus::default())
-            .await;
+    }
+
+    fn is_active_controlled_session(&self, session_id: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_controlled
+            .as_ref()
+            .is_some_and(|c| c.session_id == session_id)
     }
 
     fn current_preferences(&self) -> KvmPreferences {
@@ -2834,6 +2875,77 @@ fn should_admit_inbound_controller(
         return Err("Peer is not enabled in Controlled mode");
     }
     Ok(())
+}
+
+/// Validates that this device has the OS input-injection permission required to
+/// receive KVM events as a Controlled host.
+///
+/// On macOS, `CGEventPost` requires Accessibility (`AXIsProcessTrusted`) but
+/// does not require Input Monitoring (which is only needed for Controller
+/// capture). On Windows, `supported` and `accessibility_granted` are both true.
+fn should_admit_inbound_permissions(perms: &KvmPermissionStatus) -> Result<(), &'static str> {
+    if !perms.supported {
+        return Err("Controlled device platform does not support KVM input injection");
+    }
+    if !perms.accessibility_granted {
+        return Err(
+            "Controlled device is missing Accessibility permission. On macOS after upgrading, remove (-) and re-add DashBeam in System Settings → Privacy & Security → Accessibility, then restart DashBeam.",
+        );
+    }
+    Ok(())
+}
+
+fn should_clear_controlled_session(
+    active_session_id: Option<u64>,
+    exiting_session_id: u64,
+) -> bool {
+    active_session_id == Some(exiting_session_id)
+}
+
+/// Writes a final KVM control frame (`HelloAck { accepted: false }` or
+/// `Disconnect`), finishes the QUIC stream so all bytes are flushed cleanly,
+/// and waits briefly for the peer to read and close the connection before
+/// force-closing. This avoids racing `CONNECTION_CLOSE` ahead of in-flight
+/// stream data (which otherwise surfaces as `connection lost`).
+async fn send_final_message_and_close(
+    send: &mut iroh::endpoint::SendStream,
+    connection: &iroh::endpoint::Connection,
+    msg: &KvmControlMessage,
+    close_code: u32,
+    close_reason: &[u8],
+) {
+    let _ = write_kvm_message(send, msg).await;
+    let _ = send.finish();
+    tokio::select! {
+        _ = connection.closed() => {}
+        _ = tokio::time::sleep(Duration::from_millis(QUIC_GRACEFUL_CLOSE_DRAIN_MS)) => {}
+    }
+    if connection.close_reason().is_none() {
+        connection.close(close_code.into(), close_reason);
+    }
+}
+
+/// Signals an active controlled session to send a final `Disconnect` frame and
+/// drain cleanly, with an async fallback close if the peer does not close in
+/// time.
+fn cancel_controlled_handle_gracefully(
+    mut handle: ControlledSessionHandle,
+    close_code: u32,
+    reason: String,
+) {
+    if let Some(cancel) = handle.cancel_tx.take() {
+        let _ = cancel.send(reason.clone());
+    }
+    let conn = handle.connection.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::select! {
+            _ = conn.closed() => {}
+            _ = tokio::time::sleep(Duration::from_millis(QUIC_GRACEFUL_CLOSE_DRAIN_MS)) => {}
+        }
+        if conn.close_reason().is_none() {
+            conn.close(close_code.into(), reason.as_bytes());
+        }
+    });
 }
 
 /// Applies Bug 1 Option A disconnect policy when the local host manually clicks
@@ -3487,5 +3599,44 @@ mod tests {
         remap_held_pointer_for_metrics(&mut held, external_2k, builtin_retina);
         assert!((held.last_pointer_x - 1511.0).abs() < 1.0);
         assert!((held.last_pointer_y - 981.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn inbound_permissions_require_accessibility_but_not_input_monitoring() {
+        let mac_controlled_ok = KvmPermissionStatus {
+            supported: true,
+            platform: "macos".to_string(),
+            accessibility_granted: true,
+            input_monitoring_granted: false,
+            needs_restart_hint: true,
+            elevated: false,
+        };
+        assert!(should_admit_inbound_permissions(&mac_controlled_ok).is_ok());
+
+        let mac_missing_ax = KvmPermissionStatus {
+            accessibility_granted: false,
+            input_monitoring_granted: true,
+            ..mac_controlled_ok.clone()
+        };
+        let err = should_admit_inbound_permissions(&mac_missing_ax)
+            .expect_err("missing Accessibility must be rejected");
+        assert!(
+            err.contains("Accessibility"),
+            "rejection reason should mention Accessibility: {err}"
+        );
+
+        let unsupported = KvmPermissionStatus {
+            supported: false,
+            accessibility_granted: true,
+            ..mac_controlled_ok
+        };
+        assert!(should_admit_inbound_permissions(&unsupported).is_err());
+    }
+
+    #[test]
+    fn controlled_session_cleanup_does_not_clobber_newer_session_for_same_peer() {
+        assert!(should_clear_controlled_session(Some(42), 42));
+        assert!(!should_clear_controlled_session(Some(43), 42));
+        assert!(!should_clear_controlled_session(None, 42));
     }
 }

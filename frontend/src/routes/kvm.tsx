@@ -445,13 +445,30 @@ export function KvmPage() {
 
 	let livePermissionGranted = true
 	if (permissions) {
-		livePermissionGranted = IS_MACOS
-			? permissions.accessibilityGranted && permissions.inputMonitoringGranted
-			: permissions.supported
+		if (IS_MACOS) {
+			livePermissionGranted =
+				prefs.role === 'controlled'
+					? permissions.accessibilityGranted
+					: permissions.accessibilityGranted &&
+						permissions.inputMonitoringGranted
+		} else {
+			livePermissionGranted = permissions.supported
+		}
 	}
 	const permissionGranted = isLiveMode
 		? livePermissionGranted
 		: demoPermissionGranted
+
+	useEffect(() => {
+		if (!isLiveMode || !IS_MACOS || permissionGranted) return
+		const handleFocus = () => {
+			void kvmCheckPermissions()
+				.then(setPermissions)
+				.catch(() => {})
+		}
+		window.addEventListener('focus', handleFocus)
+		return () => window.removeEventListener('focus', handleFocus)
+	}, [permissionGranted])
 
 	const fireEdgeGlow = useCallback(
 		(
@@ -1096,11 +1113,17 @@ export function KvmPage() {
 										)}
 										{isLiveMode &&
 											IS_MACOS &&
+											!permissionGranted &&
 											permissions?.needsRestartHint && (
 												<div className="mt-0.5 text-amber-600 dark:text-amber-400">
 													{t('settings.kvm.permissions.restartHint')}
 												</div>
 											)}
+										{isLiveMode && IS_MACOS && !permissionGranted && (
+											<div className="mt-0.5 text-muted-foreground">
+												{t('settings.kvm.permissions.upgradeHint')}
+											</div>
+										)}
 										{isLiveMode && !IS_MACOS && (
 											<div
 												className={cn(
@@ -1139,15 +1162,19 @@ export function KvmPage() {
 													>
 														{t('settings.kvm.permissions.openAccessibility')}
 													</Button>
-													<Button
-														onClick={() =>
-															handleOpenPermissionSettings('input_monitoring')
-														}
-														size="xs"
-														variant="outline"
-													>
-														{t('settings.kvm.permissions.openInputMonitoring')}
-													</Button>
+													{prefs.role === 'controller' && (
+														<Button
+															onClick={() =>
+																handleOpenPermissionSettings('input_monitoring')
+															}
+															size="xs"
+															variant="outline"
+														>
+															{t(
+																'settings.kvm.permissions.openInputMonitoring'
+															)}
+														</Button>
+													)}
 												</>
 											)}
 											<Button

@@ -552,6 +552,32 @@ fn apply_macos_floating_window_behavior(window: &WebviewWindow) {
 #[cfg(not(target_os = "macos"))]
 fn apply_macos_floating_window_behavior(_window: &WebviewWindow) {}
 
+/// Shows a non-focusable floating window on macOS via `orderFrontRegardless`
+/// instead of `window.show()` (which invokes `makeKeyAndOrderFront:` and logs
+/// AppKit's `canBecomeKeyWindow == NO` warning).
+#[cfg(target_os = "macos")]
+fn show_non_activating(window: &WebviewWindow) -> Result<(), String> {
+    use objc::runtime::Object;
+    use objc::{msg_send, sel, sel_impl};
+
+    let ns_win_raw = window.ns_window().map_err(|e| e.to_string())?;
+    let ns_win_addr = ns_win_raw as usize;
+    if ns_win_addr == 0 {
+        return window.show().map_err(|e| e.to_string());
+    }
+    window
+        .run_on_main_thread(move || unsafe {
+            let ns_win = ns_win_addr as *mut Object;
+            let _: () = msg_send![ns_win, orderFrontRegardless];
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_non_activating(window: &WebviewWindow) -> Result<(), String> {
+    window.show().map_err(|e| e.to_string())
+}
+
 fn ensure_float_ball_window(
     app: &AppHandle,
     privacy: bool,
@@ -744,7 +770,7 @@ pub fn setup_floating_ball(app: &AppHandle) {
                     let mut guard = mgr.inner.lock().expect("floating ball lock");
                     apply_ball_geometry(app, &window, &mut guard);
                 }
-                if let Err(error) = window.show() {
+                if let Err(error) = show_non_activating(&window) {
                     tracing::warn!(%error, "Failed to show floating ball window on startup");
                 }
             }
@@ -980,7 +1006,7 @@ fn apply_floating_ball_config_internal(
             }
             build_state_snapshot(app, &guard)
         };
-        ball.show().map_err(|e| e.to_string())?;
+        show_non_activating(&ball)?;
         crate::tray::refresh_floating_ball_item(app);
         let _ = app.emit("floating-ball-state", &snapshot);
         Ok(snapshot)
@@ -1291,7 +1317,7 @@ pub fn floating_ball_toggle_panel(
         PanelViewMode::Drop => {
             // Non-activating in file-drop mode so OS Finder/Explorer drag focus is uninterrupted.
             let _ = panel.set_focusable(false);
-            let _ = panel.show();
+            let _ = show_non_activating(&panel);
         }
     }
 

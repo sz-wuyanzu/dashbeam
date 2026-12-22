@@ -742,6 +742,7 @@
 				"openInputMonitoring": "打开输入监听",
 				"recheck": "重新检测",
 				"restartHint": "授权后请完全退出并重新打开 DashBeam，macOS 才会生效。",
+				"upgradeHint": "刚升级过 DashBeam？仅关闭再打开开关不会刷新 macOS 签名授权：请在「辅助功能」中选中 DashBeam，点击左下角「−」移除后重新添加「应用程序」中的 DashBeam，再完全退出重开。",
 				"macosDetail": "辅助功能：{{accessibility}} · 输入监听：{{inputMonitoring}}",
 				"windowsElevatedNote": "当前已以管理员身份运行：可向管理员权限窗口正常注入键鼠操作。",
 				"windowsUipiNote": "当前为普通用户权限：受 Windows UIPI 限制，无法向管理员权限窗口注入键鼠操作（如需控制请以管理员身份运行 DashBeam）。",
