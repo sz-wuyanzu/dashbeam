@@ -9,10 +9,14 @@ import {
 	Send,
 	Trash2,
 	Upload,
-	Users,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { DeviceAvatar } from '@/components/common/DeviceAvatar'
+import {
+	GroupAvatar,
+	type GroupAvatarMember,
+} from '@/components/common/GroupAvatar'
 import { MailProxyBadge } from '@/components/otp/MailProxyBadge'
 import { useReceiverContext } from '@/components/receiver/ReceiverProvider'
 import { useSenderContext } from '@/components/sender/SenderProvider'
@@ -46,7 +50,7 @@ import {
 } from '@/lib/chat'
 import type { ChatGroupMessageRecord, ChatMessageRecord } from '@/lib/chat-api'
 import { formatOtpCountdown, formatOtpReceivedTime } from '@/lib/otp'
-import { isPairedDeviceActive } from '@/lib/pairing-api'
+import { effectiveDisplayName, isPairedDeviceActive } from '@/lib/pairing-api'
 import {
 	IS_ANDROID,
 	IS_IOS,
@@ -107,6 +111,7 @@ export function OverviewPage() {
 	const [isSendingQuickChat, setIsSendingQuickChat] = useState(false)
 
 	const pairedDevices = usePairingDataStore((s) => s.devices)
+	const thisDevice = usePairingDataStore((s) => s.thisDevice)
 	const summariesByPeer = useChatStore((s) => s.summariesByPeer)
 	const groupsById = useChatStore((s) => s.groupsById)
 	const mutedChatConversations = useAppSettingStore(
@@ -168,11 +173,14 @@ export function OverviewPage() {
 				targetKey: string
 				groupId: string
 				groupName: string
+				members: GroupAvatarMember[]
 				memberCount: number
 				left: boolean
 				unreadCount: number
 				lastMessage: ChatGroupMessageRecord
 		  }
+
+	const selfEndpointId = thisDevice?.endpoint_id?.trim().toLowerCase() ?? ''
 
 	const recentChats = useMemo<RecentOverviewItem[]>(() => {
 		const directItems: RecentOverviewItem[] = Object.values(summariesByPeer)
@@ -195,6 +203,22 @@ export function OverviewPage() {
 				targetKey: `group:${g.group.id}`,
 				groupId: g.group.id,
 				groupName: g.group.name,
+				members: g.group.members.map((m) => {
+					const mKey = m.endpointId.toLowerCase()
+					if (selfEndpointId && mKey === selfEndpointId) {
+						return {
+							endpointId: m.endpointId,
+							displayName: thisDevice?.display_name || m.displayName,
+						}
+					}
+					const matched = deviceById.get(mKey)
+					return {
+						endpointId: m.endpointId,
+						displayName: matched
+							? effectiveDisplayName(matched)
+							: m.displayName,
+					}
+				}),
 				memberCount: g.group.members.length,
 				left: g.group.left,
 				unreadCount: g.unreadCount,
@@ -203,7 +227,13 @@ export function OverviewPage() {
 		return [...directItems, ...groupItems]
 			.sort((a, b) => b.lastMessage.createdAt - a.lastMessage.createdAt)
 			.slice(0, 3)
-	}, [groupsById, summariesByPeer])
+	}, [
+		deviceById,
+		groupsById,
+		selfEndpointId,
+		summariesByPeer,
+		thisDevice?.display_name,
+	])
 
 	useEffect(() => {
 		const validTargets = new Set<string>([
@@ -701,11 +731,18 @@ export function OverviewPage() {
 										: undefined
 									const displayTitle = isGroup
 										? item.groupName
-										: (peer?.display_name ?? item.peerEndpointId.slice(0, 8))
+										: peer
+											? effectiveDisplayName(peer)
+											: item.peerEndpointId.slice(0, 8)
+									const groupSenderDevice =
+										isGroup && 'senderEndpointId' in last
+											? deviceById.get(last.senderEndpointId.toLowerCase())
+											: undefined
 									const groupSender =
 										isGroup && 'senderEndpointId' in last
-											? (deviceById.get(last.senderEndpointId.toLowerCase())
-													?.display_name ?? last.senderName)
+											? groupSenderDevice
+												? effectiveDisplayName(groupSenderDevice)
+												: last.senderName
 											: ''
 									return (
 										<div
@@ -722,58 +759,59 @@ export function OverviewPage() {
 													}
 													navigate('/chat')
 												}}
-												className="min-w-0 flex-1 text-left cursor-pointer group"
+												className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer group"
 											>
-												<div className="flex items-center gap-2">
-													{isGroup ? (
-														<Users className="h-3.5 w-3.5 shrink-0 text-primary" />
-													) : (
-														<span
-															className={`h-2 w-2 rounded-full shrink-0 ${
-																peer?.online
-																	? 'bg-[#34c759] dark:bg-[#30d158]'
-																	: 'bg-muted-foreground/40'
-															}`}
-														/>
-													)}
-													<span className="truncate text-[13px] font-medium group-hover:text-primary transition-colors">
-														{displayTitle}
-													</span>
-													{isGroup ? (
-														<span className="shrink-0 rounded-full bg-foreground/[0.06] dark:bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-															{t('common:chat.groupMemberCountShort', {
-																count: item.memberCount,
-															})}
+												{isGroup ? (
+													<GroupAvatar members={item.members} size="sm" />
+												) : (
+													<DeviceAvatar
+														endpointId={item.peerEndpointId}
+														displayName={displayTitle}
+														size="sm"
+														online={peer?.online}
+													/>
+												)}
+												<div className="min-w-0 flex-1">
+													<div className="flex items-center gap-2">
+														<span className="truncate text-[13px] font-medium group-hover:text-primary transition-colors">
+															{displayTitle}
 														</span>
-													) : null}
-													{isMuted ? (
-														<BellOff
-															className="h-3 w-3 shrink-0 text-muted-foreground/75"
-															aria-label={t('common:chat.dndActiveBadge')}
-														/>
-													) : null}
-													{item.unreadCount > 0 ? (
-														<span
-															className={
-																isMuted
-																	? 'rounded-full bg-muted-foreground/25 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-muted-foreground tabular-nums'
-																	: 'rounded-full bg-[#ff3b30] dark:bg-[#ff453a] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white tabular-nums'
-															}
-														>
-															{item.unreadCount}
+														{isGroup ? (
+															<span className="shrink-0 rounded-full bg-foreground/[0.06] dark:bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+																{t('common:chat.groupMemberCountShort', {
+																	count: item.memberCount,
+																})}
+															</span>
+														) : null}
+														{isMuted ? (
+															<BellOff
+																className="h-3 w-3 shrink-0 text-muted-foreground/75"
+																aria-label={t('common:chat.dndActiveBadge')}
+															/>
+														) : null}
+														{item.unreadCount > 0 ? (
+															<span
+																className={
+																	isMuted
+																		? 'rounded-full bg-muted-foreground/25 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-muted-foreground tabular-nums'
+																		: 'rounded-full bg-[#ff3b30] dark:bg-[#ff453a] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white tabular-nums'
+																}
+															>
+																{item.unreadCount}
+															</span>
+														) : null}
+														<span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+															{formatChatTimestamp(last.createdAt)}
 														</span>
-													) : null}
-													<span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-														{formatChatTimestamp(last.createdAt)}
-													</span>
+													</div>
+													<p className="mt-0.5 truncate text-xs text-muted-foreground">
+														{isGroup &&
+														last.direction === 'receive' &&
+														groupSender
+															? `${groupSender}: ${previewText}`
+															: previewText}
+													</p>
 												</div>
-												<p className="mt-0.5 truncate text-xs text-muted-foreground">
-													{isGroup &&
-													last.direction === 'receive' &&
-													groupSender
-														? `${groupSender}: ${previewText}`
-														: previewText}
-												</p>
 											</button>
 											{last.kind !== 'image' && last.kind !== 'file' ? (
 												<Button
@@ -820,25 +858,32 @@ export function OverviewPage() {
 															quickChatTarget.slice('group:'.length)
 														)?.group.name ?? ''
 													}`
-												: (deviceById.get(
-														quickChatTarget.startsWith('direct:')
-															? quickChatTarget.slice('direct:'.length)
-															: quickChatTarget
-													)?.display_name ??
-													t('common:overview.chatCard.selectDevice'))}
+												: (() => {
+														const targetDevice = deviceById.get(
+															quickChatTarget.startsWith('direct:')
+																? quickChatTarget.slice('direct:'.length)
+																: quickChatTarget
+														)
+														return targetDevice
+															? effectiveDisplayName(targetDevice)
+															: t('common:overview.chatCard.selectDevice')
+													})()}
 										</SelectValue>
 									</SelectTrigger>
 									<SelectPopup>
-										{sortedActiveDevices.map((d) => (
-											<SelectItem
-												key={`direct:${d.endpoint_id}`}
-												value={`direct:${d.endpoint_id.toLowerCase()}`}
-											>
-												{d.online
-													? d.display_name
-													: `${d.display_name} (${t('common:chat.offline')})`}
-											</SelectItem>
-										))}
+										{sortedActiveDevices.map((d) => {
+											const name = effectiveDisplayName(d)
+											return (
+												<SelectItem
+													key={`direct:${d.endpoint_id}`}
+													value={`direct:${d.endpoint_id.toLowerCase()}`}
+												>
+													{d.online
+														? name
+														: `${name} (${t('common:chat.offline')})`}
+												</SelectItem>
+											)
+										})}
 										{activeGroups.map((g) => (
 											<SelectItem
 												key={`group:${g.group.id}`}

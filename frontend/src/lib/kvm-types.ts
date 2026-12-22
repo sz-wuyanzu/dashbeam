@@ -147,6 +147,8 @@ export interface KvmPermissionStatus {
 	inputMonitoringGranted: boolean
 	needsRestartHint: boolean
 	elevated?: boolean
+	secureInputEnabled?: boolean
+	secureInputApp?: string | null
 }
 
 export type KvmSessionPhase =

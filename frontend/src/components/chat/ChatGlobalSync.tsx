@@ -8,6 +8,7 @@ import type {
 	ChatReceivedEventPayload,
 } from '@/lib/chat-api'
 import { IS_DESKTOP, IS_PAIRING_CAPABLE } from '@/lib/platform'
+import { effectiveDisplayName } from '@/lib/pairing-api'
 import { listen } from '@/lib/platform-api'
 import { sendSystemNotification } from '@/lib/systemNotification'
 import { useAppSettingStore } from '@/store/app-setting'
@@ -97,7 +98,7 @@ export function ChatGlobalSync() {
 				(d) => d.endpoint_id.toLowerCase() === peerKey
 			)
 			const senderName =
-				matchedPeer?.display_name ||
+				(matchedPeer ? effectiveDisplayName(matchedPeer) : '') ||
 				payload.sender_name?.trim() ||
 				t('common:sender.pairedDevices.unknownPeer')
 
@@ -183,7 +184,7 @@ export function ChatGlobalSync() {
 				(d) => d.endpoint_id.toLowerCase() === senderKey
 			)
 			const senderName =
-				matchedPeer?.display_name ||
+				(matchedPeer ? effectiveDisplayName(matchedPeer) : '') ||
 				payload.sender_name?.trim() ||
 				payload.message.senderName?.trim() ||
 				t('common:sender.pairedDevices.unknownPeer')

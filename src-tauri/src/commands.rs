@@ -2171,6 +2171,52 @@ pub async fn set_device_display_name(
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 #[tauri::command]
+pub async fn set_device_avatar(
+    image_base64: String,
+    state: State<'_, AppStateMutex>,
+) -> Result<DeviceInfo, String> {
+    let bytes = engine::decode_avatar_base64(&image_base64).map_err(|e| e.to_string())?;
+    let guard = state.lock().await;
+    let node = require_node(&guard)?;
+    let info = node.set_device_avatar(&bytes).map_err(|e| e.to_string())?;
+
+    Ok(info)
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn clear_device_avatar(state: State<'_, AppStateMutex>) -> Result<DeviceInfo, String> {
+    let guard = state.lock().await;
+    let node = require_node(&guard)?;
+    let info = node.clear_device_avatar().map_err(|e| e.to_string())?;
+
+    Ok(info)
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn get_avatar_data_url(
+    endpoint_id: String,
+    state: State<'_, AppStateMutex>,
+) -> Result<Option<String>, String> {
+    let guard = state.lock().await;
+    let node = require_node(&guard)?;
+    node.get_avatar_data_url(&endpoint_id)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn get_all_avatars(
+    state: State<'_, AppStateMutex>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let guard = state.lock().await;
+    let node = require_node(&guard)?;
+    node.get_all_avatar_data_urls().map_err(|e| e.to_string())
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
 pub async fn rename_paired_device(
     endpoint_id: String,
     display_name: String,
@@ -2180,6 +2226,21 @@ pub async fn rename_paired_device(
     let node = require_node(&guard)?;
     let device = node
         .rename_paired(&endpoint_id, &display_name)
+        .map_err(|e| e.to_string())?;
+
+    Ok(device)
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn clear_paired_device_alias(
+    endpoint_id: String,
+    state: State<'_, AppStateMutex>,
+) -> Result<PairedDeviceInfo, String> {
+    let guard = state.lock().await;
+    let node = require_node(&guard)?;
+    let device = node
+        .clear_paired_alias(&endpoint_id)
         .map_err(|e| e.to_string())?;
 
     Ok(device)

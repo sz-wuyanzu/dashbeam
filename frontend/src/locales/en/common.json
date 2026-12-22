@@ -759,7 +759,10 @@
 				"windowsElevatedNote": "Running as Administrator: input injection works across elevated Windows apps as well.",
 				"windowsUipiNote": "Running as standard user: Windows UIPI blocks input into elevated (Administrator) windows unless DashBeam is also run as Administrator.",
 				"statusGranted": "Granted",
-				"statusMissing": "Not granted"
+				"statusMissing": "Not granted",
+				"secureInputTitle": "macOS Secure Input is active",
+				"secureInputDescriptionWithApp": "{{app}} has enabled Secure Event Input, so macOS temporarily blocks global keyboard capture or injection. Exit password fields or disable Secure Keyboard Entry in {{app}} to resume.",
+				"secureInputDescriptionGeneric": "Another app (such as a password manager, Terminal Secure Keyboard Entry, or the lock screen) has enabled Secure Event Input, so macOS temporarily blocks global keyboard capture or injection."
 			},
 			"edges": {
 				"left": "Left",

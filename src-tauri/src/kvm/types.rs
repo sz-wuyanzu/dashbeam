@@ -222,6 +222,10 @@ pub struct KvmPermissionStatus {
     pub needs_restart_hint: bool,
     #[serde(default)]
     pub elevated: bool,
+    #[serde(default)]
+    pub secure_input_enabled: bool,
+    #[serde(default)]
+    pub secure_input_app: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

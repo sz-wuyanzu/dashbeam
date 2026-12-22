@@ -636,7 +636,10 @@
 				"windowsElevatedNote": "目前已以系統管理員身分執行：可正常向管理員權限視窗注入鍵鼠操作。",
 				"windowsUipiNote": "目前為一般使用者權限：受 Windows UIPI 限制，無法向系統管理員視窗注入鍵鼠操作（如需控制請以系統管理員身分執行 DashBeam）。",
 				"statusGranted": "已授權",
-				"statusMissing": "未授權"
+				"statusMissing": "未授權",
+				"secureInputTitle": "macOS 安全輸入（Secure Input）正在佔用鍵盤",
+				"secureInputDescriptionWithApp": "「{{app}}」目前開啟了系統安全輸入，macOS 會暫時攔截全域鍵盤擷取或注入。請離開密碼輸入框或在「{{app}}」中關閉安全鍵盤輸入後重試。",
+				"secureInputDescriptionGeneric": "其他應用程式（如密碼管理器、終端機「安全鍵盤輸入」或鎖定畫面）開啟了系統安全輸入，macOS 會暫時攔截全域鍵盤擷取或注入。"
 			},
 			"edges": {
 				"left": "左側",

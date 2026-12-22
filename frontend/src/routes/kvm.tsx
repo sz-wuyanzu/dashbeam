@@ -27,7 +27,12 @@ import {
 import { KvmEdgeGlowOverlay } from '@/components/settings/kvm/KvmEdgeGlowOverlay'
 import { KvmLayoutCanvas } from '@/components/settings/kvm/KvmLayoutCanvas'
 import { KvmOsIcon } from '@/components/settings/kvm/KvmOsIcon'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import {
+	Alert,
+	AlertAction,
+	AlertDescription,
+	AlertTitle,
+} from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -460,7 +465,7 @@ export function KvmPage() {
 		: demoPermissionGranted
 
 	useEffect(() => {
-		if (!isLiveMode || !IS_MACOS || permissionGranted) return
+		if (!isLiveMode || !IS_MACOS) return
 		const handleFocus = () => {
 			void kvmCheckPermissions()
 				.then(setPermissions)
@@ -468,7 +473,7 @@ export function KvmPage() {
 		}
 		window.addEventListener('focus', handleFocus)
 		return () => window.removeEventListener('focus', handleFocus)
-	}, [permissionGranted])
+	}, [])
 
 	const fireEdgeGlow = useCallback(
 		(
@@ -1199,6 +1204,36 @@ export function KvmPage() {
 									</Button>
 								)}
 							</div>
+
+							{/* macOS Secure Input Diagnostic Hint */}
+							{isLiveMode && IS_MACOS && permissions?.secureInputEnabled && (
+								<Alert variant="warning">
+									<Lock />
+									<AlertTitle>
+										{t('settings.kvm.permissions.secureInputTitle')}
+									</AlertTitle>
+									<AlertDescription>
+										{permissions.secureInputApp
+											? t(
+													'settings.kvm.permissions.secureInputDescriptionWithApp',
+													{ app: permissions.secureInputApp }
+												)
+											: t(
+													'settings.kvm.permissions.secureInputDescriptionGeneric'
+												)}
+									</AlertDescription>
+									<AlertAction>
+										<Button
+											disabled={isCheckingPermissions}
+											onClick={handleRecheckPermissions}
+											size="xs"
+											variant="outline"
+										>
+											{t('settings.kvm.permissions.recheck')}
+										</Button>
+									</AlertAction>
+								</Alert>
+							)}
 
 							{/* Mobile Touchpad Controller Admission (shared across Controller & Controlled roles) */}
 							<div className="flex items-center justify-between gap-4 rounded-xl border bg-muted/25 px-3.5 py-2.5">

@@ -224,4 +224,25 @@ mod tests {
             received_at: 1,
         }));
     }
+
+    #[test]
+    fn profile_messages_require_pairing() {
+        assert!(!unpaired_message_allowed(&ControlMessage::ProfileDigest {
+            display_name: "Alice".to_string(),
+            avatar_hash: Some("a".repeat(64)),
+            profile_updated_at: 1,
+        }));
+        assert!(!unpaired_message_allowed(
+            &ControlMessage::ProfileAvatarRequest {
+                expected_hash: Some("a".repeat(64)),
+            }
+        ));
+        assert!(!unpaired_message_allowed(
+            &ControlMessage::ProfileAvatarData {
+                avatar_hash: "a".repeat(64),
+                mime_type: "image/webp".to_string(),
+                bytes_base64: "AAAA".to_string(),
+            }
+        ));
+    }
 }

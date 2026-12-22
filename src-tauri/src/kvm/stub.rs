@@ -17,6 +17,8 @@ pub fn check_permissions() -> KvmPermissionStatus {
         input_monitoring_granted: false,
         needs_restart_hint: false,
         elevated: false,
+        secure_input_enabled: false,
+        secure_input_app: None,
     }
 }
 
@@ -38,6 +40,16 @@ pub fn current_cursor_logical() -> Option<(f64, f64)> {
 
 pub fn is_screen_locked() -> bool {
     false
+}
+
+pub fn should_disconnect_for_session_lock() -> bool {
+    false
+}
+
+pub fn wake_display(_force: bool) {}
+
+pub fn detect_secure_input() -> (bool, Option<String>) {
+    (false, None)
 }
 
 pub fn warp_cursor_logical(_x: f64, _y: f64) {}

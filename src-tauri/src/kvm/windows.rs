@@ -116,6 +116,8 @@ pub fn check_permissions() -> KvmPermissionStatus {
         input_monitoring_granted: true,
         needs_restart_hint: false,
         elevated: is_process_elevated(),
+        secure_input_enabled: false,
+        secure_input_app: None,
     }
 }
 
@@ -153,6 +155,16 @@ pub fn is_screen_locked() -> bool {
         let name = String::from_utf16_lossy(&buf[..end]);
         !name.eq_ignore_ascii_case("Default")
     }
+}
+
+pub fn should_disconnect_for_session_lock() -> bool {
+    is_screen_locked()
+}
+
+pub fn wake_display(_force: bool) {}
+
+pub fn detect_secure_input() -> (bool, Option<String>) {
+    (false, None)
 }
 
 fn primary_dpi_scale() -> f64 {

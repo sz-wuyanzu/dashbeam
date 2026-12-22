@@ -571,3 +571,152 @@ async fn e2e_group_chat_sync_and_offline_outbox() {
     third_down.expect("shutdown third");
     host_down.expect("shutdown host");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_profile_and_avatar_sync() {
+    assert!(
+        std::env::var_os("IROH_SECRET").is_none(),
+        "IROH_SECRET overrides the seeded per-node identities; unset it first"
+    );
+    let host_dir = tempfile::tempdir().expect("host dir");
+    let joiner_dir = tempfile::tempdir().expect("joiner dir");
+    let host_id = seed_identity(host_dir.path());
+    let joiner_id = seed_identity(joiner_dir.path());
+
+    let host_events = MockEventEmitter::new();
+    let joiner_events = MockEventEmitter::new();
+    let (host, joiner) = tokio::join!(
+        start_node(host_dir.path(), host_events.clone()),
+        start_node(joiner_dir.path(), joiner_events.clone())
+    );
+
+    // Pair host and joiner.
+    let ticket = host
+        .start_pairing_host(Some(300))
+        .await
+        .expect("open pairing window");
+    let end = tokio::time::Instant::now() + JOIN_DEADLINE;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(30), joiner.join_pairing(&ticket)).await {
+            Ok(Ok(())) => break,
+            Ok(Err(err)) => {
+                assert!(
+                    tokio::time::Instant::now() < end,
+                    "join_pairing did not succeed within {JOIN_DEADLINE:?}: {err:#}"
+                );
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Err(_) => {
+                assert!(tokio::time::Instant::now() < end, "join_pairing timed out");
+            }
+        }
+    }
+
+    // Wait for both sides to become online.
+    wait_until("joiner sees host online", JOIN_DEADLINE, || {
+        joiner
+            .list_paired()
+            .unwrap_or_default()
+            .into_iter()
+            .any(|d| d.endpoint_id.eq_ignore_ascii_case(&host_id) && d.online)
+    })
+    .await;
+    wait_until("host sees joiner online", JOIN_DEADLINE, || {
+        host.list_paired()
+            .unwrap_or_default()
+            .into_iter()
+            .any(|d| d.endpoint_id.eq_ignore_ascii_case(&joiner_id) && d.online)
+    })
+    .await;
+
+    // Build a valid minimal 16x16 PNG header payload.
+    let mut png = Vec::new();
+    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    png.extend_from_slice(&13u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&16u32.to_be_bytes());
+    png.extend_from_slice(&16u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png.extend_from_slice(&[0u8; 4]);
+
+    // Host updates display name and sets a custom avatar.
+    host.set_device_display_name("Alice Studio")
+        .expect("set host display name");
+    let host_info = host.set_device_avatar(&png).expect("set host avatar");
+    let expected_hash = host_info.avatar_hash.clone().expect("host avatar hash");
+
+    // Joiner receives synced display name AND fetches/caches the avatar image.
+    wait_until("joiner syncs host name and avatar", SETTLE_DEADLINE, || {
+        let synced_meta = joiner
+            .list_paired()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|d| d.endpoint_id.eq_ignore_ascii_case(&host_id))
+            .is_some_and(|d| {
+                d.display_name == "Alice Studio"
+                    && d.effective_display_name() == "Alice Studio"
+                    && d.avatar_hash.as_deref() == Some(expected_hash.as_str())
+            });
+        let cached_url = joiner
+            .get_avatar_data_url(&host_id)
+            .ok()
+            .flatten()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,"));
+        synced_meta && cached_url
+    })
+    .await;
+
+    // Joiner sets a local alias; subsequent remote rename updates `display_name`
+    // while keeping `local_alias` active until explicitly cleared.
+    joiner
+        .rename_paired(&host_id, "Office Mac")
+        .expect("set local alias");
+    host.set_device_display_name("Alice Desk")
+        .expect("host renames again");
+
+    wait_until(
+        "joiner syncs remote display_name while preserving local alias",
+        SETTLE_DEADLINE,
+        || {
+            joiner
+                .list_paired()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|d| d.endpoint_id.eq_ignore_ascii_case(&host_id))
+                .is_some_and(|d| {
+                    d.display_name == "Alice Desk"
+                        && d.local_alias.as_deref() == Some("Office Mac")
+                        && d.effective_display_name() == "Office Mac"
+                })
+        },
+    )
+    .await;
+
+    let restored = joiner
+        .clear_paired_alias(&host_id)
+        .expect("clear local alias");
+    assert_eq!(restored.local_alias, None);
+    assert_eq!(restored.effective_display_name(), "Alice Desk");
+
+    // Host clears avatar; joiner drops cached avatar file and hash.
+    host.clear_device_avatar().expect("clear host avatar");
+    wait_until("joiner clears cached host avatar", SETTLE_DEADLINE, || {
+        let hash_cleared = joiner
+            .list_paired()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|d| d.endpoint_id.eq_ignore_ascii_case(&host_id))
+            .is_some_and(|d| d.avatar_hash.is_none());
+        let url_cleared = joiner
+            .get_avatar_data_url(&host_id)
+            .ok()
+            .flatten()
+            .is_none();
+        hash_cleared && url_cleared
+    })
+    .await;
+
+    let (joiner_down, host_down) = tokio::join!(joiner.shutdown(), host.shutdown());
+    joiner_down.expect("shutdown joiner");
+    host_down.expect("shutdown host");
+}

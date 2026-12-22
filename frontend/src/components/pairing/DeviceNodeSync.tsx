@@ -12,6 +12,8 @@ import {
 import { shouldAutoAccept } from '@/lib/auto-accept'
 import { useAppSettingHydrated, useAppSettingStore } from '@/store/app-setting'
 import type {
+	DeviceInfo,
+	PairedDevice,
 	PairedInvitePayload,
 	PairedInviteResponsePayload,
 } from '@/lib/pairing-api'
@@ -92,6 +94,8 @@ export function DeviceNodeSync() {
 		let unlistenInvite: (() => void) | undefined
 		let unlistenResponse: (() => void) | undefined
 		let unlistenExpired: (() => void) | undefined
+		let unlistenDeviceProfile: (() => void) | undefined
+		let unlistenPairedProfile: (() => void) | undefined
 
 		const setup = async () => {
 			const inviteUnlisten = await listen(
@@ -170,6 +174,55 @@ export function DeviceNodeSync() {
 			} else {
 				unlistenExpired = expiredUnlisten
 			}
+
+			const deviceProfileUnlisten = await listen(
+				'device-profile-updated',
+				(event: { payload: unknown }) => {
+					try {
+						const payload =
+							typeof event.payload === 'string'
+								? (JSON.parse(event.payload) as DeviceInfo)
+								: (event.payload as DeviceInfo)
+						if (payload?.endpoint_id) {
+							usePairingDataStore.getState().applyDeviceProfileUpdate(payload)
+						}
+					} catch (error) {
+						console.error('Failed to parse device-profile-updated:', error)
+					}
+				}
+			)
+			if (disposed) {
+				deviceProfileUnlisten()
+			} else {
+				unlistenDeviceProfile = deviceProfileUnlisten
+			}
+
+			const pairedProfileUnlisten = await listen(
+				'paired-device-profile-updated',
+				(event: { payload: unknown }) => {
+					try {
+						const payload =
+							typeof event.payload === 'string'
+								? (JSON.parse(event.payload) as PairedDevice)
+								: (event.payload as PairedDevice)
+						if (payload?.endpoint_id) {
+							usePairingDataStore
+								.getState()
+								.applyPairedDeviceProfileUpdate(payload)
+						}
+					} catch (error) {
+						console.error(
+							'Failed to parse paired-device-profile-updated:',
+							error
+						)
+					}
+				}
+			)
+			if (disposed) {
+				pairedProfileUnlisten()
+			} else {
+				unlistenPairedProfile = pairedProfileUnlisten
+			}
 		}
 
 		void setup()
@@ -179,6 +232,8 @@ export function DeviceNodeSync() {
 			unlistenInvite?.()
 			unlistenResponse?.()
 			unlistenExpired?.()
+			unlistenDeviceProfile?.()
+			unlistenPairedProfile?.()
 		}
 	}, [setInvite, refreshNodeStatus, t])
 

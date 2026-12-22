@@ -161,6 +161,10 @@ impl NodeService {
             relay_url: host_relay_url.clone(),
             pairing_status: PairingStatus::Active,
             trusted: false,
+            local_alias: None,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
         })?;
         self.access.write().await.allowed.insert(peer_id);
         self.paired_connections.refresh().await;

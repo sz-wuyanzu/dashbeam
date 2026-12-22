@@ -1931,7 +1931,7 @@ pub(crate) async fn handle_incoming_text_message(
         .get(remote_endpoint_id)
         .ok()
         .flatten()
-        .map(|d| d.display_name)
+        .map(|d| d.effective_display_name().to_string())
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| sender_name.trim().to_string());
 
@@ -1991,7 +1991,7 @@ pub(crate) async fn handle_incoming_group_sync(
             .get(remote_endpoint_id)
             .ok()
             .flatten()
-            .map(|d| d.display_name)
+            .map(|d| d.effective_display_name().to_string())
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| sender_name.trim().to_string());
         let action_label = match action {
@@ -2036,7 +2036,7 @@ pub(crate) async fn handle_incoming_group_text_message(
     let resolved_peer = paired_store.get(remote_endpoint_id).ok().flatten();
     let resolved_name = resolved_peer
         .as_ref()
-        .map(|d| d.display_name.clone())
+        .map(|d| d.effective_display_name().to_string())
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| sender_name.trim().to_string());
     let resolved_device_type = resolved_peer

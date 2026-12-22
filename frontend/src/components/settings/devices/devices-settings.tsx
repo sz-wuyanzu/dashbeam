@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Copy, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
+import {
+	Camera,
+	Copy,
+	Loader2,
+	Pencil,
+	Plus,
+	RotateCcw,
+	Trash2,
+} from 'lucide-react'
 import { useTranslation } from '../../../i18n'
 import { usePairing } from '../../../hooks/usePairing'
 import { Button } from '../../ui/button'
@@ -18,14 +26,17 @@ import { Frame, FrameDescription, FramePanel, FrameTitle } from '../../ui/frame'
 import { IS_PAIRING_CAPABLE } from '@/lib/platform'
 import {
 	deviceSubtitle,
+	effectiveDisplayName,
+	hasLocalAlias,
 	isPairedDeviceActive,
 	isTrustedDevice,
 	matchesPairedDeviceSearch,
 	sortPairedDevicesForSettings,
 } from '@/lib/pairing-api'
 import { getPairedSendCounts } from '@/lib/paired-send-counts'
-import { deviceTypeIcon } from '@/lib/device-icon'
 import { copyTextToClipboard } from '@/lib/utils'
+import { AvatarCropDialog } from '../../common/AvatarCropDialog'
+import { DeviceAvatar } from '../../common/DeviceAvatar'
 import { DevicePairingStatus } from '../../pairing/DevicePairingStatus'
 import { NearbyDevices } from '../../pairing/NearbyDevices'
 import { PairedDevicesSearchField } from '../../pairing/PairedDevicesSearchField'
@@ -122,6 +133,8 @@ function RenameDeviceModal({
 	title,
 	description,
 	initialName,
+	syncedRemoteName,
+	onClearAlias,
 	onClose,
 	onSave,
 }: {
@@ -129,6 +142,8 @@ function RenameDeviceModal({
 	title: string
 	description: string
 	initialName: string
+	syncedRemoteName?: string | null
+	onClearAlias?: () => Promise<void>
 	onClose: () => void
 	onSave: (name: string) => Promise<void>
 }) {
@@ -162,6 +177,27 @@ function RenameDeviceModal({
 		}
 	}
 
+	const handleClearAlias = async () => {
+		if (!onClearAlias) return
+		setSaving(true)
+		try {
+			await onClearAlias()
+			onClose()
+			toastManager.add({
+				title: t('common:settings.devices.aliasCleared'),
+				type: 'success',
+			})
+		} catch (error) {
+			console.error(error)
+			toastManager.add({
+				title: t('common:settings.devices.nameSaveFailed'),
+				type: 'error',
+			})
+		} finally {
+			setSaving(false)
+		}
+	}
+
 	return (
 		<AlertDialog
 			open={open}
@@ -174,33 +210,58 @@ function RenameDeviceModal({
 					<AlertDialogTitle>{title}</AlertDialogTitle>
 					<AlertDialogDescription>{description}</AlertDialogDescription>
 				</AlertDialogHeader>
-				<div className="px-6 pb-6">
-					<Label htmlFor="device-display-name">
-						{t('common:settings.devices.deviceName')}
-					</Label>
-					<Input
-						id="device-display-name"
-						value={name}
-						maxLength={64}
-						onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-							setName(event.target.value)
-						}
-						placeholder={t('common:settings.devices.deviceNamePlaceholder')}
-						className="mt-2"
-						autoFocus
-					/>
+				<div className="px-6 pb-6 space-y-2.5">
+					<div>
+						<Label htmlFor="device-display-name">
+							{t('common:settings.devices.deviceName')}
+						</Label>
+						<Input
+							id="device-display-name"
+							value={name}
+							maxLength={64}
+							onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+								setName(event.target.value)
+							}
+							placeholder={t('common:settings.devices.deviceNamePlaceholder')}
+							className="mt-2"
+							autoFocus
+						/>
+					</div>
+					{syncedRemoteName ? (
+						<p className="text-xs text-muted-foreground">
+							{t('common:settings.devices.syncedNameHint', {
+								name: syncedRemoteName,
+							})}
+						</p>
+					) : null}
 				</div>
-				<AlertDialogFooter>
-					<Button type="button" variant="outline" onClick={onClose}>
-						{t('common:cancel')}
-					</Button>
-					<Button
-						type="button"
-						disabled={saving || !name.trim()}
-						onClick={handleSave}
-					>
-						{t('common:settings.devices.saveName')}
-					</Button>
+				<AlertDialogFooter className="sm:justify-between">
+					{onClearAlias ? (
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							disabled={saving}
+							onClick={handleClearAlias}
+						>
+							<RotateCcw className="mr-1.5 size-3.5" />
+							{t('common:settings.devices.clearAlias')}
+						</Button>
+					) : (
+						<span />
+					)}
+					<div className="flex flex-col-reverse gap-2 sm:flex-row">
+						<Button type="button" variant="outline" onClick={onClose}>
+							{t('common:cancel')}
+						</Button>
+						<Button
+							type="button"
+							disabled={saving || !name.trim()}
+							onClick={handleSave}
+						>
+							{t('common:settings.devices.saveName')}
+						</Button>
+					</div>
 				</AlertDialogFooter>
 			</AlertDialogContent>
 		</AlertDialog>
@@ -296,10 +357,14 @@ export function DevicesSettings() {
 		join,
 		forget,
 		renameThisDevice,
+		updateThisDeviceAvatar,
+		resetThisDeviceAvatar,
 		renameDevice,
+		clearDeviceAlias,
 		trustDevice,
 	} = usePairing()
 	const [joinOpen, setJoinOpen] = useState(false)
+	const [avatarOpen, setAvatarOpen] = useState(false)
 	const [renameThisOpen, setRenameThisOpen] = useState(false)
 	const [renamePeerId, setRenamePeerId] = useState<string | null>(null)
 	const [trustPeerId, setTrustPeerId] = useState<string | null>(null)
@@ -409,7 +474,6 @@ export function DevicesSettings() {
 	const renamePeer = devices.find((d) => d.endpoint_id === renamePeerId)
 	const trustPeer = devices.find((d) => d.endpoint_id === trustPeerId)
 	const forgetPeer = devices.find((d) => d.endpoint_id === forgetPeerId)
-	const ThisDeviceIcon = deviceTypeIcon(thisDevice?.device_type)
 	const readyToPaint = !isPairingDataPending
 	const displayPairingCode = pairingCode ?? pairingTicket
 	const hostWindowOpen =
@@ -465,10 +529,16 @@ export function DevicesSettings() {
 								</div>
 								{/* Mobile: stacked. Desktop: name left, pairing code title+code right. */}
 								<div className="flex min-w-0 flex-col gap-3 overflow-hidden sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-									<div className="flex min-w-0 items-start gap-3">
-										<div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-											<ThisDeviceIcon className="h-5 w-5" />
-										</div>
+									<div className="flex min-w-0 items-start gap-3.5">
+										<DeviceAvatar
+											endpointId={thisDevice.endpoint_id}
+											displayName={thisDevice.display_name}
+											size="lg"
+											editable
+											ariaLabel={t('common:settings.devices.avatarChange')}
+											title={t('common:settings.devices.avatarChange')}
+											onClick={() => setAvatarOpen(true)}
+										/>
 										<div className="min-w-0 flex-1">
 											<div className="flex min-w-0 items-center gap-1">
 												<p className="min-w-0 truncate font-medium">
@@ -488,6 +558,18 @@ export function DevicesSettings() {
 											<p className="min-w-0 truncate text-xs text-muted-foreground">
 												{deviceSubtitle(thisDevice)}
 											</p>
+											<Button
+												type="button"
+												variant="link"
+												size="xs"
+												className="mt-0.5 h-auto px-0 text-xs text-muted-foreground hover:text-foreground"
+												onClick={() => setAvatarOpen(true)}
+											>
+												<Camera className="mr-1 size-3" />
+												{thisDevice.avatar_hash
+													? t('common:settings.devices.avatarChange')
+													: t('common:settings.devices.avatarUpload')}
+											</Button>
 										</div>
 									</div>
 									<div className="flex min-w-0 flex-col gap-1 sm:items-end">
@@ -590,24 +672,28 @@ export function DevicesSettings() {
 									) : (
 										<ul className="divide-y">
 											{filteredDevices.map((device) => {
-												const Icon = deviceTypeIcon(device.device_type)
 												const isActive = isPairedDeviceActive(device)
 												const isForgetting = forgettingIds.has(
 													device.endpoint_id
 												)
+												const shownName = effectiveDisplayName(device)
+												const aliased = hasLocalAlias(device)
 												return (
 													<li
 														key={device.endpoint_id}
 														className="flex items-center gap-3 py-3 first:pt-4"
 													>
-														<div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-															<Icon className="h-4 w-4" />
-														</div>
+														<DeviceAvatar
+															endpointId={device.endpoint_id}
+															displayName={shownName}
+															size="md"
+															online={isActive ? device.online : undefined}
+														/>
 														<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2 sm:flex-nowrap">
 															<div className="min-w-0 flex-1">
 																<div className="flex min-w-0 items-center gap-1">
 																	<p className="text-sm font-medium truncate">
-																		{device.display_name}
+																		{shownName}
 																	</p>
 																	{isActive ? (
 																		<Button
@@ -628,6 +714,9 @@ export function DevicesSettings() {
 																</div>
 																<p className="text-xs text-muted-foreground truncate">
 																	{deviceSubtitle(device)}
+																	{aliased
+																		? ` · ${t('common:settings.devices.syncedNameBadge', { name: device.display_name })}`
+																		: ''}
 																</p>
 																{!isActive ? (
 																	<p className="mt-1 text-xs text-muted-foreground">
@@ -644,7 +733,7 @@ export function DevicesSettings() {
 																	disabled={!isActive}
 																	aria-label={t(
 																		'common:settings.devices.trustAria',
-																		{ name: device.display_name }
+																		{ name: shownName }
 																	)}
 																	onCheckedChange={(trust: boolean) => {
 																		// Turning trust on is confirmed in a
@@ -720,6 +809,21 @@ export function DevicesSettings() {
 						onJoin={join}
 					/>
 					{thisDevice ? (
+						<AvatarCropDialog
+							open={avatarOpen}
+							endpointId={thisDevice.endpoint_id}
+							displayName={thisDevice.display_name}
+							hasCustomAvatar={Boolean(thisDevice.avatar_hash)}
+							onClose={() => setAvatarOpen(false)}
+							onSave={async (imageBase64, previewDataUrl) => {
+								await updateThisDeviceAvatar(imageBase64, previewDataUrl)
+							}}
+							onReset={async () => {
+								await resetThisDeviceAvatar()
+							}}
+						/>
+					) : null}
+					{thisDevice ? (
 						<RenameDeviceModal
 							open={renameThisOpen}
 							title={t('common:settings.devices.renameThisDevice')}
@@ -736,7 +840,17 @@ export function DevicesSettings() {
 							open
 							title={t('common:settings.devices.renameDevice')}
 							description={t('common:settings.devices.renameDeviceHint')}
-							initialName={renamePeer.display_name}
+							initialName={effectiveDisplayName(renamePeer)}
+							syncedRemoteName={
+								hasLocalAlias(renamePeer) ? renamePeer.display_name : null
+							}
+							onClearAlias={
+								hasLocalAlias(renamePeer)
+									? async () => {
+											await clearDeviceAlias(renamePeer.endpoint_id)
+										}
+									: undefined
+							}
 							onClose={() => setRenamePeerId(null)}
 							onSave={async (name) => {
 								await renameDevice(renamePeer.endpoint_id, name)
@@ -747,7 +861,7 @@ export function DevicesSettings() {
 						<ConfirmModal
 							open
 							title={t('common:settings.devices.trustConfirmTitle', {
-								name: trustPeer.display_name,
+								name: effectiveDisplayName(trustPeer),
 							})}
 							description={t('common:settings.devices.trustConfirmBody')}
 							confirmLabel={t('common:settings.devices.trustConfirmAction')}
@@ -762,7 +876,7 @@ export function DevicesSettings() {
 						<ConfirmModal
 							open
 							title={t('common:settings.devices.removeConfirmTitle', {
-								name: forgetPeer.display_name,
+								name: effectiveDisplayName(forgetPeer),
 							})}
 							description={t('common:settings.devices.removeConfirmBody')}
 							confirmLabel={t('common:settings.devices.removeConfirmAction')}

@@ -1,3 +1,4 @@
+pub mod avatar;
 pub mod chat;
 pub mod device_identity;
 pub mod export;
@@ -30,6 +31,10 @@ pub use protocol::{
     RelayModeOption, SendOptions, SystemProxyInfo, VerifyDiscoveryResponse,
     CHAT_GROUP_MAX_MEMBERS, CHAT_GROUP_MAX_NAME_BYTES,
 };
+pub use avatar::{
+    avatar_bytes_to_data_url, decode_avatar_base64, normalize_avatar_endpoint_id,
+    validate_avatar_bytes, AvatarImageFormat, AvatarStore, ValidatedAvatar,
+};
 pub use chat::{
     aggregate_group_status, validate_chat_text, validate_group_name, ChatAttachment,
     ChatConversationSummary, ChatDeliveryStatus, ChatDirection, ChatGroupMember,
@@ -39,6 +44,7 @@ pub use chat::{
 };
 pub use device_identity::{
     load_or_create_identity, DeviceIdentity, DeviceInfo, PairedDeviceInfo, PairedDeviceStore,
+    RemoteProfileDigestResult,
 };
 pub use history::{
     is_reclaimable_partial, partial_store_hash, reclaim_partial, TransferDirection,

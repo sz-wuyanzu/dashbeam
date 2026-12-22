@@ -19,6 +19,15 @@ pub const CHAT_GROUP_MAX_NAME_BYTES: usize = 128;
 /// Maximum number of members permitted in a single group chat.
 pub const CHAT_GROUP_MAX_MEMBERS: usize = 32;
 
+/// Maximum raw byte size of a synchronized profile avatar (64 KiB).
+pub const PROFILE_AVATAR_MAX_BYTES: usize = 64 * 1024;
+
+/// Maximum UTF-8 base64 length for a profile avatar payload over `CONTROL_ALPN`.
+pub const PROFILE_AVATAR_MAX_BASE64_BYTES: usize = 92 * 1024;
+
+/// Maximum width or height (in pixels) for a normalized profile avatar.
+pub const PROFILE_AVATAR_MAX_DIMENSION: u32 = 256;
+
 fn clamp_utf8(s: &mut String, max_bytes: usize) {
     if s.len() > max_bytes {
         let mut end = max_bytes;
@@ -224,6 +233,25 @@ pub enum ControlMessage {
         message_id: String,
         received_at: u64,
     },
+    /// Paired device profile metadata digest (display name + optional avatar hash).
+    ProfileDigest {
+        display_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        avatar_hash: Option<String>,
+        #[serde(default)]
+        profile_updated_at: u64,
+    },
+    /// Requests the peer's current avatar image bytes when `avatar_hash` differs from cache.
+    ProfileAvatarRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_hash: Option<String>,
+    },
+    /// Response to `ProfileAvatarRequest` carrying normalized raster image bytes (base64).
+    ProfileAvatarData {
+        avatar_hash: String,
+        mime_type: String,
+        bytes_base64: String,
+    },
 }
 
 impl ControlMessage {
@@ -246,6 +274,9 @@ impl ControlMessage {
             Self::GroupSyncAck { .. } => "group-sync-ack",
             Self::GroupTextMessage { .. } => "group-text-message",
             Self::GroupTextAck { .. } => "group-text-ack",
+            Self::ProfileDigest { .. } => "profile-digest",
+            Self::ProfileAvatarRequest { .. } => "profile-avatar-request",
+            Self::ProfileAvatarData { .. } => "profile-avatar-data",
         }
     }
 }
@@ -790,6 +821,61 @@ mod nearby_message_tests {
                 assert_eq!(received_at, 1_700_000_000_400);
             }
             other => panic!("expected GroupTextAck, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_sync_messages_round_trip() {
+        let (mut client, mut server) = tokio::io::duplex(8192);
+        let hash = "a".repeat(64);
+
+        let digest = ControlMessage::ProfileDigest {
+            display_name: "Alex's Mac".to_string(),
+            avatar_hash: Some(hash.clone()),
+            profile_updated_at: 1_700_000_001_000,
+        };
+        write_message(&mut client, &digest).await.unwrap();
+        match read_message(&mut server).await.unwrap() {
+            ControlMessage::ProfileDigest {
+                display_name,
+                avatar_hash,
+                profile_updated_at,
+            } => {
+                assert_eq!(display_name, "Alex's Mac");
+                assert_eq!(avatar_hash.as_deref(), Some(hash.as_str()));
+                assert_eq!(profile_updated_at, 1_700_000_001_000);
+            }
+            other => panic!("expected ProfileDigest, got {other:?}"),
+        }
+
+        let req = ControlMessage::ProfileAvatarRequest {
+            expected_hash: Some(hash.clone()),
+        };
+        write_message(&mut server, &req).await.unwrap();
+        match read_message(&mut client).await.unwrap() {
+            ControlMessage::ProfileAvatarRequest { expected_hash } => {
+                assert_eq!(expected_hash.as_deref(), Some(hash.as_str()));
+            }
+            other => panic!("expected ProfileAvatarRequest, got {other:?}"),
+        }
+
+        let data = ControlMessage::ProfileAvatarData {
+            avatar_hash: hash.clone(),
+            mime_type: "image/webp".to_string(),
+            bytes_base64: "UklGRg==".to_string(),
+        };
+        write_message(&mut client, &data).await.unwrap();
+        match read_message(&mut server).await.unwrap() {
+            ControlMessage::ProfileAvatarData {
+                avatar_hash,
+                mime_type,
+                bytes_base64,
+            } => {
+                assert_eq!(avatar_hash, hash);
+                assert_eq!(mime_type, "image/webp");
+                assert_eq!(bytes_base64, "UklGRg==");
+            }
+            other => panic!("expected ProfileAvatarData, got {other:?}"),
         }
     }
 }

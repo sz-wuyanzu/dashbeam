@@ -6,7 +6,8 @@ use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use protocol::{apply_options, AddrInfoOptions, AppHandle};
 
 use crate::chat::{ChatGroupMessageRecord, ChatGroupRecord, ChatMessageRecord};
-use crate::device_identity::PairedDeviceStore;
+use crate::device_identity::{DeviceInfo, PairedDeviceInfo, PairedDeviceStore};
+use protocol::PairedDevice;
 
 pub fn build_control_connect_addr(
     endpoint: &Endpoint,
@@ -109,7 +110,7 @@ pub fn emit_paired_invite_response(
         .get(remote_endpoint_id)
         .ok()
         .flatten()
-        .map(|d| d.display_name)
+        .map(|d| d.effective_display_name().to_string())
         .or(fallback_name);
     let payload = serde_json::json!({
         "endpoint_id": remote_endpoint_id,
@@ -217,5 +218,30 @@ pub fn set_presence(
 
     if let Some(handle) = app_handle {
         let _ = handle.emit_event_with_payload("paired-device-presence", &payload.to_string());
+    }
+}
+
+/// Emit `device-profile-updated` when this device's display name or avatar changes.
+pub fn emit_device_profile_updated(app_handle: &AppHandle, info: &DeviceInfo) {
+    let Some(handle) = app_handle else {
+        return;
+    };
+    if let Ok(payload) = serde_json::to_string(info) {
+        let _ = handle.emit_event_with_payload("device-profile-updated", &payload);
+    }
+}
+
+/// Emit `paired-device-profile-updated` when a paired peer's synced name, local alias, or avatar changes.
+pub fn emit_paired_device_profile_updated(
+    app_handle: &AppHandle,
+    device: &PairedDevice,
+    online: bool,
+) {
+    let Some(handle) = app_handle else {
+        return;
+    };
+    let info = PairedDeviceInfo::from_device(device.clone(), online);
+    if let Ok(payload) = serde_json::to_string(&info) {
+        let _ = handle.emit_event_with_payload("paired-device-profile-updated", &payload);
     }
 }

@@ -5,9 +5,13 @@ import {
 	Image as ImageIcon,
 	Loader2,
 	Search,
-	Users,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { DeviceAvatar } from '@/components/common/DeviceAvatar'
+import {
+	GroupAvatar,
+	type GroupAvatarMember,
+} from '@/components/common/GroupAvatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -27,9 +31,9 @@ import type {
 	ChatGroupSummary,
 	ChatMessageRecord,
 } from '@/lib/chat-api'
-import { deviceTypeIcon } from '@/lib/device-icon'
-import type { PairedDevice } from '@/lib/pairing-api'
+import { effectiveDisplayName, type PairedDevice } from '@/lib/pairing-api'
 import { cn } from '@/lib/utils'
+import { usePairingDataStore } from '@/store/pairing-data-store'
 
 export type ForwardMode = 'individual' | 'merged'
 
@@ -72,6 +76,7 @@ export function ForwardMessagesDialog({
 	onForward,
 }: ForwardMessagesDialogProps) {
 	const { t } = useTranslation()
+	const thisDevice = usePairingDataStore((s) => s.thisDevice)
 	const [mode, setMode] = useState<ForwardMode>(initialMode)
 	const [query, setQuery] = useState('')
 	const [selectedKeys, setSelectedKeys] = useState<string[]>([])
@@ -106,7 +111,10 @@ export function ForwardMessagesDialog({
 	const filteredDevices = useMemo(() => {
 		return activeDevices.filter((device) => {
 			if (!normalizedQuery) return true
-			return device.display_name.toLowerCase().includes(normalizedQuery)
+			return (
+				effectiveDisplayName(device).toLowerCase().includes(normalizedQuery) ||
+				device.display_name.toLowerCase().includes(normalizedQuery)
+			)
 		})
 	}, [activeDevices, normalizedQuery])
 
@@ -151,7 +159,7 @@ export function ForwardMessagesDialog({
 			out.push({
 				kind: 'direct',
 				endpointId: device.endpoint_id,
-				name: device.display_name,
+				name: effectiveDisplayName(device),
 				online: device.online,
 			})
 		}
@@ -338,6 +346,24 @@ export function ForwardMessagesDialog({
 													deviceById.get(m.endpointId.toLowerCase())?.online
 												)
 										).length
+										const avatarMembers: GroupAvatarMember[] =
+											group.members.map((m) => {
+												const mKey = m.endpointId.toLowerCase()
+												if (selfEndpointId && mKey === selfEndpointId) {
+													return {
+														endpointId: m.endpointId,
+														displayName:
+															thisDevice?.display_name || m.displayName,
+													}
+												}
+												const matched = deviceById.get(mKey)
+												return {
+													endpointId: m.endpointId,
+													displayName: matched
+														? effectiveDisplayName(matched)
+														: m.displayName,
+												}
+											})
 										return (
 											<label
 												key={key}
@@ -353,9 +379,7 @@ export function ForwardMessagesDialog({
 														checked={checked}
 														onCheckedChange={() => toggleKey(key)}
 													/>
-													<div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-														<Users className="h-3.5 w-3.5" />
-													</div>
+													<GroupAvatar members={avatarMembers} size="sm" />
 													<div className="min-w-0">
 														<div className="truncate text-xs font-medium text-foreground">
 															{group.name}
@@ -385,7 +409,7 @@ export function ForwardMessagesDialog({
 										const key = `direct:${lower}`
 										const checked = selectedKeys.includes(key)
 										const checkboxId = `forward-target-${key}`
-										const Icon = deviceTypeIcon(device.device_type)
+										const displayName = effectiveDisplayName(device)
 										return (
 											<label
 												key={key}
@@ -401,11 +425,14 @@ export function ForwardMessagesDialog({
 														checked={checked}
 														onCheckedChange={() => toggleKey(key)}
 													/>
-													<div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted text-foreground/75">
-														<Icon className="h-3.5 w-3.5" />
-													</div>
+													<DeviceAvatar
+														endpointId={device.endpoint_id}
+														displayName={displayName}
+														size="xs"
+														online={device.online}
+													/>
 													<span className="truncate text-xs font-medium text-foreground">
-														{device.display_name}
+														{displayName}
 													</span>
 												</div>
 												<Badge

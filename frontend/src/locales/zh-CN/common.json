@@ -759,7 +759,10 @@
 				"windowsElevatedNote": "当前已以管理员身份运行：可向管理员权限窗口正常注入键鼠操作。",
 				"windowsUipiNote": "当前为普通用户权限：受 Windows UIPI 限制，无法向管理员权限窗口注入键鼠操作（如需控制请以管理员身份运行 DashBeam）。",
 				"statusGranted": "已授权",
-				"statusMissing": "未授权"
+				"statusMissing": "未授权",
+				"secureInputTitle": "macOS 安全输入（Secure Input）正在占用键盘",
+				"secureInputDescriptionWithApp": "「{{app}}」当前开启了系统安全输入，macOS 会临时拦截全局键盘捕获或注入。请离开密码输入框或在「{{app}}」中关闭安全键盘输入后重试。",
+				"secureInputDescriptionGeneric": "其他应用（如密码管理器、终端「安全键盘输入」或锁屏界面）开启了系统安全输入，macOS 会临时拦截全局键盘捕获或注入。"
 			},
 			"edges": {
 				"left": "左侧",

@@ -16,6 +16,7 @@ use protocol::{
 use tokio::sync::{Mutex, Notify, OnceCell, RwLock};
 use tokio::task::JoinHandle;
 
+use crate::avatar::AvatarStore;
 use crate::chat::{ChatDeliveryStatus, ChatStore, GroupMemberDeliveryStatus};
 use crate::device_identity::{DeviceIdentity, PairedDeviceStore};
 use crate::node::AccessState;
@@ -36,6 +37,7 @@ pub struct PairedConnectionManager {
     identity: Arc<DeviceIdentity>,
     paired_store: Arc<PairedDeviceStore>,
     chat_store: Arc<ChatStore>,
+    avatar_store: Arc<AvatarStore>,
     access: Arc<RwLock<AccessState>>,
     presence: Arc<std::sync::RwLock<HashMap<String, bool>>>,
     app_handle: AppHandle,
@@ -51,6 +53,7 @@ impl PairedConnectionManager {
         identity: Arc<DeviceIdentity>,
         paired_store: Arc<PairedDeviceStore>,
         chat_store: Arc<ChatStore>,
+        avatar_store: Arc<AvatarStore>,
         access: Arc<RwLock<AccessState>>,
         presence: Arc<std::sync::RwLock<HashMap<String, bool>>>,
         app_handle: AppHandle,
@@ -61,6 +64,7 @@ impl PairedConnectionManager {
             identity,
             paired_store,
             chat_store,
+            avatar_store,
             access,
             presence,
             app_handle,
@@ -290,6 +294,7 @@ impl PairedConnectionManager {
             identity: self.identity.clone(),
             paired_store: self.paired_store.clone(),
             chat_store: self.chat_store.clone(),
+            avatar_store: self.avatar_store.clone(),
             access: self.access.clone(),
             presence: self.presence.clone(),
             app_handle: self.app_handle.clone(),
@@ -575,6 +580,34 @@ impl PairedConnectionManager {
                     )
                     .await;
                 }
+                ControlMessage::ProfileDigest {
+                    display_name,
+                    avatar_hash,
+                    profile_updated_at,
+                } => {
+                    drop(send);
+                    crate::node::handle_incoming_profile_digest(
+                        self.app_handle.clone(),
+                        self.paired_store.clone(),
+                        self.avatar_store.clone(),
+                        self.presence.clone(),
+                        conn.clone(),
+                        remote_id.clone(),
+                        display_name,
+                        avatar_hash,
+                        profile_updated_at,
+                    )
+                    .await;
+                }
+                ControlMessage::ProfileAvatarRequest { expected_hash } => {
+                    crate::node::handle_incoming_profile_avatar_request(
+                        &self.identity,
+                        &self.avatar_store,
+                        expected_hash,
+                        send,
+                    )
+                    .await;
+                }
                 _other => {
 
                 }
@@ -635,6 +668,7 @@ impl PairedConnectionManager {
         if let Ok(id) = EndpointId::from_str(endpoint_id) {
             self.access.write().await.allowed.remove(&id);
         }
+        let _ = self.avatar_store.clear_peer(endpoint_id);
         set_presence(
             &self.presence,
             &self.app_handle,
@@ -644,7 +678,7 @@ impl PairedConnectionManager {
         );
         let payload = serde_json::json!({
             "endpoint_id": device.endpoint_id,
-            "display_name": device.display_name,
+            "display_name": device.effective_display_name(),
             "reason": "remote",
         });
         if let Some(handle) = &self.app_handle {
@@ -678,6 +712,70 @@ impl PairedConnectionManager {
         self.notify_waiters(key).await;
         self.spawn_outbox_flush(key);
         self.spawn_group_roster_reconcile(key);
+        self.spawn_profile_sync(key);
+    }
+
+    /// Pushes our current profile digest (display name + avatar SHA-256 hash)
+    /// to a newly connected paired peer so changes converge automatically on
+    /// connect/reconnect with zero avatar bytes transferred when unchanged.
+    fn spawn_profile_sync(&self, key: &str) {
+        let key = key.to_lowercase();
+        let sessions = self.sessions.clone();
+        let identity = self.identity.clone();
+        let paired_store = self.paired_store.clone();
+        let shutdown = self.shutdown.clone();
+
+        tokio::spawn(async move {
+            if shutdown.load(Ordering::SeqCst) {
+                return;
+            }
+            let is_active = paired_store
+                .get(&key)
+                .ok()
+                .flatten()
+                .is_some_and(|d| d.pairing_status.is_active());
+            if !is_active {
+                return;
+            }
+            let Some(conn) = sessions.read().await.get(&key).cloned() else {
+                return;
+            };
+            if conn.close_reason().is_some() {
+                return;
+            }
+            let _ = crate::node::send_profile_digest_over_connection(&identity, &conn).await;
+        });
+    }
+
+    /// Broadcasts our latest profile digest to every currently online paired
+    /// peer in the background. Safe to call from synchronous methods inside a
+    /// Tokio runtime (no-op if no runtime is active).
+    pub fn broadcast_profile_digest(&self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let sessions = self.sessions.clone();
+        let identity = self.identity.clone();
+        let shutdown = self.shutdown.clone();
+
+        handle.spawn(async move {
+            if shutdown.load(Ordering::SeqCst) {
+                return;
+            }
+            let conns: Vec<Connection> = sessions.read().await.values().cloned().collect();
+            for conn in conns {
+                if shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                if conn.close_reason().is_some() {
+                    continue;
+                }
+                let identity = identity.clone();
+                tokio::spawn(async move {
+                    let _ = crate::node::send_profile_digest_over_connection(&identity, &conn).await;
+                });
+            }
+        });
     }
 
     /// Reconciles active group rosters with a newly connected peer so that if

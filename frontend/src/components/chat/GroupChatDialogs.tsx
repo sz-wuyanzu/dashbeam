@@ -1,5 +1,6 @@
 import { BellOff, Loader2, LogOut, Trash2, UserPlus, Users } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { DeviceAvatar } from '@/components/common/DeviceAvatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -16,9 +17,9 @@ import { Switch } from '@/components/ui/switch'
 import { toastManager } from '@/components/ui/toast'
 import { useTranslation } from '@/i18n'
 import type { ChatGroupRecord } from '@/lib/chat-api'
-import { deviceTypeIcon } from '@/lib/device-icon'
-import type { PairedDevice } from '@/lib/pairing-api'
+import { effectiveDisplayName, type PairedDevice } from '@/lib/pairing-api'
 import { cn } from '@/lib/utils'
+import { usePairingDataStore } from '@/store/pairing-data-store'
 
 interface CreateGroupDialogProps {
 	open: boolean
@@ -134,7 +135,7 @@ export function CreateGroupDialog({
 										const key = device.endpoint_id.toLowerCase()
 										const checkboxId = `create-group-member-${key}`
 										const checked = selectedIds.includes(key)
-										const Icon = deviceTypeIcon(device.device_type)
+										const displayName = effectiveDisplayName(device)
 										return (
 											<label
 												key={device.endpoint_id}
@@ -150,9 +151,14 @@ export function CreateGroupDialog({
 														checked={checked}
 														onCheckedChange={() => toggleDevice(key)}
 													/>
-													<Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+													<DeviceAvatar
+														endpointId={device.endpoint_id}
+														displayName={displayName}
+														size="xs"
+														online={device.online}
+													/>
 													<span className="truncate text-sm">
-														{device.display_name}
+														{displayName}
 													</span>
 												</div>
 												<Badge
@@ -226,6 +232,7 @@ export function ManageGroupDialog({
 	onOpenClearConfirm,
 }: ManageGroupDialogProps) {
 	const { t } = useTranslation()
+	const thisDevice = usePairingDataStore((s) => s.thisDevice)
 	const [draftName, setDraftName] = useState('')
 	const [selectedAddIds, setSelectedAddIds] = useState<string[]>([])
 	const [isRenaming, setIsRenaming] = useState(false)
@@ -447,17 +454,23 @@ export function ManageGroupDialog({
 								const key = member.endpointId.toLowerCase()
 								const isSelf = Boolean(selfEndpointId && key === selfEndpointId)
 								const paired = deviceById.get(key)
-								const Icon = deviceTypeIcon(
-									paired?.device_type || member.deviceType
-								)
-								const name = paired?.display_name || member.displayName
+								const name = isSelf
+									? thisDevice?.display_name?.trim() || member.displayName
+									: paired
+										? effectiveDisplayName(paired)
+										: member.displayName
 								return (
 									<div
 										key={member.endpointId}
 										className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
 									>
 										<div className="flex items-center gap-2 min-w-0">
-											<Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+											<DeviceAvatar
+												endpointId={member.endpointId}
+												displayName={name}
+												size="xs"
+												online={isSelf ? undefined : paired?.online}
+											/>
 											<span className="truncate font-medium text-sm">
 												{name}
 											</span>
@@ -517,7 +530,7 @@ export function ManageGroupDialog({
 									const key = device.endpoint_id.toLowerCase()
 									const checkboxId = `manage-group-add-${key}`
 									const checked = selectedAddIds.includes(key)
-									const Icon = deviceTypeIcon(device.device_type)
+									const displayName = effectiveDisplayName(device)
 									return (
 										<label
 											key={device.endpoint_id}
@@ -533,10 +546,13 @@ export function ManageGroupDialog({
 													checked={checked}
 													onCheckedChange={() => toggleAddDevice(key)}
 												/>
-												<Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-												<span className="truncate text-xs">
-													{device.display_name}
-												</span>
+												<DeviceAvatar
+													endpointId={device.endpoint_id}
+													displayName={displayName}
+													size="xs"
+													online={device.online}
+												/>
+												<span className="truncate text-xs">{displayName}</span>
 											</div>
 											<Badge
 												variant={device.online ? 'default' : 'secondary'}

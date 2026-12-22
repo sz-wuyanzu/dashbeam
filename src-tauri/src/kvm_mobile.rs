@@ -804,7 +804,7 @@ pub fn build_mobile_targets_from_paired(
         let online = device.online && quality.path != KvmTransportPath::Offline;
         targets.push(MobileKvmTargetDto {
             id: device.endpoint_id.clone(),
-            name: device.display_name.clone(),
+            name: device.effective_display_name().to_string(),
             os: os.to_string(),
             online,
             transport: if online {
@@ -906,6 +906,10 @@ mod tests {
                 PairingStatus::UnpairedRemotely
             },
             trusted: false,
+            local_alias: None,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
             online,
         }
     }

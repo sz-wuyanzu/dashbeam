@@ -75,6 +75,10 @@ fn assert_pairing_status_roundtrip(
         relay_url: None,
         pairing_status: status,
         trusted: false,
+        local_alias: None,
+        avatar_hash: None,
+        avatar_updated_at: None,
+        profile_updated_at: 0,
     };
     assert_eq!(device.pairing_status.is_active(), active);
     assert_eq!(device.pairing_status.is_connectable(), connectable);
@@ -336,6 +340,9 @@ fn device_meta_file_migrate_fills_missing_fields() {
         os: String::new(),
         created_at: 1,
         name_is_custom: false,
+        avatar_hash: None,
+        avatar_updated_at: None,
+        profile_updated_at: 0,
     };
     meta.migrate();
     assert_eq!(meta.version, DeviceMetaFile::VERSION);

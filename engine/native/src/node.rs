@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use iroh::endpoint::{
-    presets, AfterHandshakeOutcome, Connection, Endpoint, EndpointHooks, RelayMode, Side,
+    presets, AfterHandshakeOutcome, Connection, Endpoint, EndpointHooks, RelayMode, SendStream,
+    Side,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::address_lookup::pkarr::{PkarrPublisher, PkarrResolver};
@@ -25,6 +26,9 @@ use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::debug;
 
+use crate::avatar::{
+    avatar_bytes_to_data_url, decode_avatar_base64, validate_avatar_bytes, AvatarStore,
+};
 use crate::chat::{
     handle_incoming_group_sync, handle_incoming_group_text_message, handle_incoming_text_message,
     validate_chat_text, ChatDeliveryStatus, ChatGroupMember, ChatGroupMessageRecord,
@@ -136,6 +140,7 @@ struct ControlCtx {
     identity: Arc<DeviceIdentity>,
     paired_store: Arc<PairedDeviceStore>,
     chat_store: Arc<ChatStore>,
+    avatar_store: Arc<AvatarStore>,
     access: Arc<RwLock<AccessState>>,
     pairing_host_persistent: Arc<AtomicBool>,
     app_handle: AppHandle,
@@ -354,8 +359,11 @@ impl ControlProtocol {
                 | ControlMessage::GroupSync { .. }
                 | ControlMessage::GroupSyncAck { .. }
                 | ControlMessage::GroupTextMessage { .. }
-                | ControlMessage::GroupTextAck { .. } => {
-                    // Discovery / pair-request / chat messages; ignore on pairing-host sessions
+                | ControlMessage::GroupTextAck { .. }
+                | ControlMessage::ProfileDigest { .. }
+                | ControlMessage::ProfileAvatarRequest { .. }
+                | ControlMessage::ProfileAvatarData { .. } => {
+                    // Discovery / pair-request / chat / profile messages; ignore on pairing-host sessions
                 }
             }
 
@@ -386,6 +394,10 @@ impl ControlProtocol {
                         relay_url,
                         pairing_status: PairingStatus::Active,
                         trusted: false,
+                        local_alias: None,
+                        avatar_hash: None,
+                        avatar_updated_at: None,
+                        profile_updated_at: 0,
                     };
                     let _ = self.ctx.paired_store.remember(device);
                     self.allow_peer(remote).await;
@@ -612,6 +624,43 @@ impl ControlProtocol {
                 continue;
             }
 
+            if let ControlMessage::ProfileDigest {
+                display_name,
+                avatar_hash,
+                profile_updated_at,
+            } = msg
+            {
+                drop(send);
+                if peer_is_paired {
+                    handle_incoming_profile_digest(
+                        self.ctx.app_handle.clone(),
+                        self.ctx.paired_store.clone(),
+                        self.ctx.avatar_store.clone(),
+                        self.ctx.presence.clone(),
+                        conn.clone(),
+                        endpoint_id.clone(),
+                        display_name,
+                        avatar_hash,
+                        profile_updated_at,
+                    )
+                    .await;
+                }
+                continue;
+            }
+
+            if let ControlMessage::ProfileAvatarRequest { expected_hash } = msg {
+                if peer_is_paired {
+                    handle_incoming_profile_avatar_request(
+                        &self.ctx.identity,
+                        &self.ctx.avatar_store,
+                        expected_hash,
+                        send,
+                    )
+                    .await;
+                }
+                continue;
+            }
+
             let unpaired_now = self
                 .handle_paired_control_message(&remote, &keying, msg, peer_is_paired)
                 .await;
@@ -749,6 +798,7 @@ impl ControlProtocol {
                             let mut access = self.ctx.access.write().await;
                             access.allowed.remove(remote);
                         }
+                        let _ = self.ctx.avatar_store.clear_peer(&remote.to_string());
                         set_presence(
                             &self.ctx.presence,
                             &self.ctx.app_handle,
@@ -759,7 +809,7 @@ impl ControlProtocol {
                         self.ctx.paired_connections.forget(&remote.to_string()).await;
                         let payload = serde_json::json!({
                             "endpoint_id": device.endpoint_id,
-                            "display_name": device.display_name,
+                            "display_name": device.effective_display_name(),
                             "reason": "remote",
                         });
                         if let Some(handle) = &self.ctx.app_handle {
@@ -820,6 +870,10 @@ impl ControlProtocol {
             relay_url: None,
             pairing_status: PairingStatus::default(),
             trusted: false,
+            local_alias: None,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
         }) {
             tracing::debug!(
                 "failed to remember nearby peer {remote} after mutual accept: {err:#}"
@@ -870,6 +924,7 @@ pub struct NodeService {
     pub(crate) identity: Arc<DeviceIdentity>,
     pub(crate) paired_store: Arc<PairedDeviceStore>,
     pub(crate) chat_store: Arc<ChatStore>,
+    pub(crate) avatar_store: Arc<AvatarStore>,
     pub(crate) access: Arc<RwLock<AccessState>>,
     pub(crate) pairing_host_open: Arc<AtomicBool>,
     pub(crate) pairing_host_persistent: Arc<AtomicBool>,
@@ -962,6 +1017,7 @@ impl NodeService {
 
         let identity = Arc::new(load_or_create_identity(data_dir)?);
         let paired_store = Arc::new(PairedDeviceStore::new(data_dir));
+        let avatar_store = Arc::new(AvatarStore::new(data_dir));
         let allowed = load_allowed_from_store(&paired_store)?;
 
         if identity.identity_rotated {
@@ -1009,6 +1065,7 @@ impl NodeService {
             identity.clone(),
             paired_store.clone(),
             chat_store.clone(),
+            avatar_store.clone(),
             access.clone(),
             presence.clone(),
             app_handle.clone(),
@@ -1018,6 +1075,7 @@ impl NodeService {
             identity.clone(),
             paired_store.clone(),
             chat_store.clone(),
+            avatar_store.clone(),
             access.clone(),
             blocked.clone(),
             pending_nearby_invites.clone(),
@@ -1061,6 +1119,7 @@ impl NodeService {
             identity,
             paired_store,
             chat_store,
+            avatar_store,
             access,
             pairing_host_open,
             pairing_host_persistent,
@@ -1169,6 +1228,7 @@ impl NodeService {
             self.identity.clone(),
             self.paired_store.clone(),
             self.chat_store.clone(),
+            self.avatar_store.clone(),
             self.access.clone(),
             self.blocked.clone(),
             self.pending_nearby_invites.clone(),
@@ -1310,8 +1370,50 @@ impl NodeService {
 
     pub fn set_device_display_name(&self, display_name: &str) -> anyhow::Result<DeviceInfo> {
         let info = self.identity.set_display_name(display_name)?;
+        crate::pairing_util::emit_device_profile_updated(&self.app_handle, &info);
+        self.paired_connections.broadcast_profile_digest();
 
         Ok(info)
+    }
+
+    pub fn set_device_avatar(&self, bytes: &[u8]) -> anyhow::Result<DeviceInfo> {
+        let validated = self.avatar_store.save_self(bytes)?;
+        let info = self.identity.set_avatar_hash(Some(validated.sha256_hex))?;
+        crate::pairing_util::emit_device_profile_updated(&self.app_handle, &info);
+        self.paired_connections.broadcast_profile_digest();
+
+        Ok(info)
+    }
+
+    pub fn clear_device_avatar(&self) -> anyhow::Result<DeviceInfo> {
+        self.avatar_store.clear_self()?;
+        let info = self.identity.set_avatar_hash(None)?;
+        crate::pairing_util::emit_device_profile_updated(&self.app_handle, &info);
+        self.paired_connections.broadcast_profile_digest();
+
+        Ok(info)
+    }
+
+    pub fn get_avatar_data_url(&self, endpoint_id: &str) -> anyhow::Result<Option<String>> {
+        self.avatar_store
+            .load_data_url_for(&self.identity.endpoint_id(), endpoint_id)
+    }
+
+    pub fn get_all_avatar_data_urls(&self) -> anyhow::Result<HashMap<String, String>> {
+        let mut map = HashMap::new();
+        let self_id = self.identity.endpoint_id().to_lowercase();
+        if let Some((fmt, bytes)) = self.avatar_store.load_self()? {
+            map.insert(self_id, avatar_bytes_to_data_url(fmt, &bytes));
+        }
+        for device in self.paired_store.list()? {
+            if let Ok(Some((fmt, bytes))) = self.avatar_store.load_peer(&device.endpoint_id) {
+                map.insert(
+                    device.endpoint_id.to_lowercase(),
+                    avatar_bytes_to_data_url(fmt, &bytes),
+                );
+            }
+        }
+        Ok(map)
     }
 
     pub fn rename_paired(
@@ -1320,8 +1422,30 @@ impl NodeService {
         display_name: &str,
     ) -> anyhow::Result<PairedDevice> {
         let device = self.paired_store.rename(endpoint_id, display_name)?;
+        let online = self
+            .presence
+            .read()
+            .expect("presence lock")
+            .get(&device.endpoint_id.to_lowercase())
+            .copied()
+            .unwrap_or(false);
+        crate::pairing_util::emit_paired_device_profile_updated(&self.app_handle, &device, online);
 
         Ok(device)
+    }
+
+    pub fn clear_paired_alias(&self, endpoint_id: &str) -> anyhow::Result<PairedDeviceInfo> {
+        let device = self.paired_store.clear_alias(endpoint_id)?;
+        let online = self
+            .presence
+            .read()
+            .expect("presence lock")
+            .get(&device.endpoint_id.to_lowercase())
+            .copied()
+            .unwrap_or(false);
+        crate::pairing_util::emit_paired_device_profile_updated(&self.app_handle, &device, online);
+
+        Ok(PairedDeviceInfo::from_device(device, online))
     }
 
     pub fn trust_paired(
@@ -1401,6 +1525,7 @@ impl NodeService {
             self.access.write().await.allowed.remove(&id);
 
         }
+        let _ = self.avatar_store.clear_peer(endpoint_id);
         self.paired_store.forget(endpoint_id)?;
         self.paired_connections.forget(endpoint_id).await;
         set_presence(
@@ -2183,6 +2308,10 @@ impl NodeService {
             relay_url: None,
             pairing_status: PairingStatus::default(),
             trusted: false,
+            local_alias: None,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
         })?;
 
         // Now that a paired record exists, it must not also show under Nearby.
@@ -2465,6 +2594,10 @@ impl NodeService {
             relay_url: None,
             pairing_status: PairingStatus::default(),
             trusted: false,
+            local_alias: None,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
         })?;
         self.access
             .write()
@@ -2545,6 +2678,9 @@ fn nearby_peer_identity(endpoint_id: &str, probed: Option<DeviceInfo>) -> Device
         display_name: endpoint_id.chars().take(8).collect(),
         device_type: protocol::identity::default_device_type(),
         os: String::new(),
+        avatar_hash: None,
+        avatar_updated_at: None,
+        profile_updated_at: 0,
     };
     match probed {
         Some(info) if info.endpoint_id.eq_ignore_ascii_case(endpoint_id) => DeviceInfo {
@@ -2781,6 +2917,9 @@ async fn probe_identity_via(
             display_name,
             device_type,
             os,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
         }),
         other => anyhow::bail!("unexpected reply to WhoAreYou: {other:?}"),
     }
@@ -2968,11 +3107,196 @@ pub(crate) async fn deliver_group_text_over_connection(
     }
 }
 
+const PROFILE_SYNC_IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) async fn send_profile_digest_over_connection(
+    identity: &DeviceIdentity,
+    conn: &Connection,
+) -> anyhow::Result<()> {
+    let (mut send, _recv) = tokio::time::timeout(PROFILE_SYNC_IO_TIMEOUT, conn.open_bi())
+        .await
+        .context("open bi for profile digest timed out")?
+        .context("open bi for profile digest")?;
+    let digest = ControlMessage::ProfileDigest {
+        display_name: identity.display_name(),
+        avatar_hash: identity.avatar_hash(),
+        profile_updated_at: identity.profile_updated_at(),
+    };
+    write_message(&mut send, &digest)
+        .await
+        .context("write profile digest")?;
+    let _ = send.finish();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_incoming_profile_digest(
+    app_handle: AppHandle,
+    paired_store: Arc<PairedDeviceStore>,
+    avatar_store: Arc<AvatarStore>,
+    presence: Arc<std::sync::RwLock<HashMap<String, bool>>>,
+    conn: Connection,
+    remote_endpoint_id: String,
+    display_name: String,
+    avatar_hash: Option<String>,
+    profile_updated_at: u64,
+) {
+    let Ok(Some(result)) = paired_store.apply_remote_profile_digest(
+        &remote_endpoint_id,
+        &display_name,
+        avatar_hash.as_deref(),
+        profile_updated_at,
+    ) else {
+        return;
+    };
+
+    if result.avatar_cleared {
+        let _ = avatar_store.clear_peer(&remote_endpoint_id);
+    }
+
+    let is_online = presence
+        .read()
+        .expect("presence lock")
+        .get(&remote_endpoint_id.to_lowercase())
+        .copied()
+        .unwrap_or(true);
+
+    if result.changed {
+        crate::pairing_util::emit_paired_device_profile_updated(
+            &app_handle,
+            &result.device,
+            is_online,
+        );
+    }
+
+    // Determine whether we still need to fetch the peer's avatar bytes.
+    // Even if `needs_avatar_fetch` is false (hash already recorded), self-heal
+    // if the local cache file was manually deleted.
+    let expected_hash = avatar_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| protocol::is_valid_avatar_hash(h))
+        .map(str::to_lowercase);
+
+    let Some(expected_hash) = expected_hash else {
+        return;
+    };
+
+    let disk_has_matching = avatar_store
+        .load_peer(&remote_endpoint_id)
+        .ok()
+        .flatten()
+        .is_some_and(|(_, bytes)| protocol::sha256_hex(&bytes) == expected_hash);
+
+    if disk_has_matching {
+        if result.needs_avatar_fetch {
+            let now = protocol::identity::unix_now_ms();
+            if let Ok(Some(updated)) = paired_store.set_peer_avatar_hash(
+                &remote_endpoint_id,
+                Some(expected_hash),
+                Some(now),
+            ) {
+                crate::pairing_util::emit_paired_device_profile_updated(
+                    &app_handle,
+                    &updated,
+                    is_online,
+                );
+            }
+        }
+        return;
+    }
+
+    if !result.needs_avatar_fetch
+        && result.device.avatar_hash.as_deref() != Some(expected_hash.as_str())
+    {
+        return;
+    }
+
+    // Fetch avatar bytes asynchronously so we never block the control accept loop.
+    tokio::spawn(async move {
+        let Ok(Ok((mut send, mut recv))) =
+            tokio::time::timeout(PROFILE_SYNC_IO_TIMEOUT, conn.open_bi()).await
+        else {
+            return;
+        };
+        let req = ControlMessage::ProfileAvatarRequest {
+            expected_hash: Some(expected_hash.clone()),
+        };
+        if write_message(&mut send, &req).await.is_err() {
+            return;
+        }
+        let _ = send.finish();
+
+        let Ok(Ok(ControlMessage::ProfileAvatarData {
+            avatar_hash: resp_hash,
+            mime_type,
+            bytes_base64,
+        })) = tokio::time::timeout(PROFILE_SYNC_IO_TIMEOUT, read_message(&mut recv)).await
+        else {
+            return;
+        };
+
+        let resp_hash_lower = resp_hash.trim().to_lowercase();
+        if !protocol::is_valid_avatar_hash(&resp_hash_lower) {
+            return;
+        }
+        let Ok(bytes) = decode_avatar_base64(&bytes_base64) else {
+            return;
+        };
+        let Ok(validated) = validate_avatar_bytes(&bytes) else {
+            return;
+        };
+        if validated.format.mime_type() != mime_type || validated.sha256_hex != resp_hash_lower {
+            return;
+        }
+        if avatar_store
+            .save_peer(&remote_endpoint_id, &bytes, Some(&resp_hash_lower))
+            .is_err()
+        {
+            return;
+        }
+        let now = protocol::identity::unix_now_ms();
+        if let Ok(Some(updated)) = paired_store.set_peer_avatar_hash(
+            &remote_endpoint_id,
+            Some(validated.sha256_hex),
+            Some(now),
+        ) {
+            let online = presence
+                .read()
+                .expect("presence lock")
+                .get(&remote_endpoint_id.to_lowercase())
+                .copied()
+                .unwrap_or(true);
+            crate::pairing_util::emit_paired_device_profile_updated(&app_handle, &updated, online);
+        }
+    });
+}
+
+pub(crate) async fn handle_incoming_profile_avatar_request(
+    _identity: &DeviceIdentity,
+    avatar_store: &AvatarStore,
+    _expected_hash: Option<String>,
+    mut send: SendStream,
+) {
+    if let Ok(Some((format, bytes))) = avatar_store.load_self() {
+        let avatar_hash = protocol::sha256_hex(&bytes);
+        let bytes_base64 = data_encoding::BASE64.encode(&bytes);
+        let msg = ControlMessage::ProfileAvatarData {
+            avatar_hash,
+            mime_type: format.mime_type().to_string(),
+            bytes_base64,
+        };
+        let _ = write_message(&mut send, &msg).await;
+    }
+    let _ = send.finish();
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn build_runtime(
     identity: Arc<DeviceIdentity>,
     paired_store: Arc<PairedDeviceStore>,
     chat_store: Arc<ChatStore>,
+    avatar_store: Arc<AvatarStore>,
     access: Arc<RwLock<AccessState>>,
     blocked: Arc<RwLock<HashSet<String>>>,
     pending_nearby_invites: Arc<RwLock<HashMap<String, PendingNearbyInvite>>>,
@@ -3059,6 +3383,7 @@ async fn build_runtime(
             identity,
             paired_store,
             chat_store,
+            avatar_store,
             access,
             pairing_host_persistent,
             app_handle: app_handle.clone(),
@@ -3117,6 +3442,9 @@ mod tests {
             display_name: "Bob's Laptop".to_string(),
             device_type: "laptop".to_string(),
             os: "macos".to_string(),
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
         }
     }
 

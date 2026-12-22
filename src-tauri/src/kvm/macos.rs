@@ -6,11 +6,12 @@ use std::ffi::c_void;
 use std::os::raw::c_char;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
+use core_foundation::array::{CFArray, CFArrayRef};
+use core_foundation::base::{CFGetTypeID, CFRelease, CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
@@ -50,6 +51,7 @@ const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
 const K_CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
 const K_IO_HID_CAPS_LOCK_STATE: u32 = 1;
 const K_IO_HID_PARAM_CONNECT_TYPE: u32 = 1;
+const K_IOPM_USER_ACTIVE_LOCAL: u32 = 0;
 
 // CGEventType constants
 const EV_LEFT_MOUSE_DOWN: CGEventType = 1;
@@ -90,6 +92,9 @@ const FLAG_SHIFT: CGEventFlags = 0x0002_0000;
 const FLAG_CONTROL: CGEventFlags = 0x0004_0000;
 const FLAG_ALTERNATE: CGEventFlags = 0x0008_0000;
 const FLAG_COMMAND: CGEventFlags = 0x0010_0000;
+const FLAG_NUMERIC_PAD: CGEventFlags = 0x0020_0000;
+const FLAG_HELP: CGEventFlags = 0x0040_0000;
+const FLAG_SECONDARY_FN: CGEventFlags = 0x0080_0000;
 
 // Device-dependent left/right modifier flags (IOKit NX_DEVICE*)
 const DEV_LCTL: CGEventFlags = 0x0000_0001;
@@ -120,6 +125,7 @@ extern "C" {
     fn CGRequestListenEventAccess() -> bool;
 
     fn CGMainDisplayID() -> CGDirectDisplayID;
+    fn CGDisplayIsAsleep(display: CGDirectDisplayID) -> u32;
     fn CGGetActiveDisplayList(
         max_displays: u32,
         active_displays: *mut CGDirectDisplayID,
@@ -144,8 +150,10 @@ extern "C" {
         user_info: *mut c_void,
     ) -> CFMachPortRef;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    fn CGEventTapIsEnabled(tap: CFMachPortRef) -> bool;
 
     fn CGEventSourceCreate(state_id: i32) -> CGEventSourceRef;
+    fn CGEventSourceSetLocalEventsSuppressionInterval(source: CGEventSourceRef, seconds: f64);
     fn CGEventSourceFlagsState(state_id: i32) -> CGEventFlags;
     fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     fn CGEventCreateMouseEvent(
@@ -191,6 +199,7 @@ extern "C" {
         port: CFMachPortRef,
         order: isize,
     ) -> CFRunLoopSourceRef;
+    fn CFMachPortIsValid(port: CFMachPortRef) -> u8;
     fn CFMachPortInvalidate(port: CFMachPortRef);
     fn CFRunLoopGetCurrent() -> CFRunLoopRef;
     fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
@@ -214,15 +223,111 @@ extern "C" {
     fn IOObjectRelease(object: u32) -> i32;
     fn IOHIDGetModifierLockState(handle: u32, selector: u32, state: *mut bool) -> i32;
     fn IOHIDSetModifierLockState(handle: u32, selector: u32, state: bool) -> i32;
+    fn IOPMAssertionDeclareUserActivity(
+        assertion_name: CFStringRef,
+        user_type: u32,
+        assertion_id: *mut u32,
+    ) -> i32;
+    fn IORegistryGetRootEntry(main_port: u32) -> u32;
+    fn IORegistryEntryCreateCFProperty(
+        entry: u32,
+        key: CFStringRef,
+        allocator: *const c_void,
+        options: u32,
+    ) -> CFTypeRef;
+}
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn IsSecureEventInputEnabled() -> bool;
 }
 
 extern "C" {
     static mach_task_self_: u32;
+    fn proc_name(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
+}
+
+fn process_name_for_pid(pid: i32) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    let mut buf = [0u8; 256];
+    let len = unsafe { proc_name(pid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    let slice_len = (len as usize).min(buf.len());
+    let end = buf[..slice_len]
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(slice_len);
+    let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+fn secure_input_owner_pid() -> Option<i32> {
+    unsafe {
+        let root = IORegistryGetRootEntry(0);
+        if root == 0 {
+            return None;
+        }
+        let key = CFString::new("IOConsoleUsers");
+        let prop_ref = IORegistryEntryCreateCFProperty(
+            root,
+            key.as_concrete_TypeRef() as CFStringRef,
+            ptr::null(),
+            0,
+        );
+        let _ = IOObjectRelease(root);
+        if prop_ref.is_null() {
+            return None;
+        }
+        let prop = CFType::wrap_under_create_rule(prop_ref);
+        if prop.type_of() != CFArray::<*const c_void>::type_id() {
+            return None;
+        }
+        let users: CFArray<*const c_void> =
+            CFArray::wrap_under_get_rule(prop.as_CFTypeRef() as CFArrayRef);
+        let pid_key = CFString::new("kCGSSessionSecureInputPID");
+        let dict_type_id = CFDictionary::<CFString, CFType>::type_id();
+        for entry_ptr in users.iter() {
+            let ptr_val = *entry_ptr;
+            if ptr_val.is_null() || CFGetTypeID(ptr_val as CFTypeRef) != dict_type_id {
+                continue;
+            }
+            let dict =
+                CFDictionary::<CFString, CFType>::wrap_under_get_rule(ptr_val as CFDictionaryRef);
+            if let Some(pid_val) = dict.find(&pid_key) {
+                if let Some(pid_num) = pid_val.downcast::<CFNumber>() {
+                    if let Some(pid) = pid_num.to_i32() {
+                        if pid > 0 {
+                            return Some(pid);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+pub fn detect_secure_input() -> (bool, Option<String>) {
+    let enabled = unsafe { IsSecureEventInputEnabled() };
+    if !enabled {
+        return (false, None);
+    }
+    let owner = secure_input_owner_pid().and_then(process_name_for_pid);
+    (true, owner)
 }
 
 pub fn check_permissions() -> KvmPermissionStatus {
     let accessibility_granted = unsafe { AXIsProcessTrusted() };
     let input_monitoring_granted = unsafe { CGPreflightListenEventAccess() };
+    let (secure_input_enabled, secure_input_app) = detect_secure_input();
     KvmPermissionStatus {
         supported: true,
         platform: "macos".to_string(),
@@ -230,6 +335,8 @@ pub fn check_permissions() -> KvmPermissionStatus {
         input_monitoring_granted,
         needs_restart_hint: !(accessibility_granted && input_monitoring_granted),
         elevated: false,
+        secure_input_enabled,
+        secure_input_app,
     }
 }
 
@@ -243,26 +350,83 @@ fn cf_type_as_bool(val: &CFType) -> Option<bool> {
     None
 }
 
-pub fn is_screen_locked() -> bool {
+fn session_console_flags() -> (bool, bool) {
     unsafe {
         let dict_ref = CGSessionCopyCurrentDictionary();
         if dict_ref.is_null() {
-            return false;
+            return (false, true);
         }
         let dict: CFDictionary<CFString, CFType> = CFDictionary::wrap_under_create_rule(dict_ref);
         let locked_key = CFString::new("CGSSessionScreenIsLocked");
-        if let Some(val) = dict.find(&locked_key) {
-            if cf_type_as_bool(&val) == Some(true) {
-                return true;
-            }
-        }
+        let screen_locked = dict
+            .find(&locked_key)
+            .and_then(|val| cf_type_as_bool(&val))
+            .unwrap_or(false);
         let console_key = CFString::new("kCGSessionOnConsoleKey");
-        if let Some(val) = dict.find(&console_key) {
-            if cf_type_as_bool(&val) == Some(false) {
-                return true;
-            }
+        let on_console = dict
+            .find(&console_key)
+            .and_then(|val| cf_type_as_bool(&val))
+            .unwrap_or(true);
+        (screen_locked, on_console)
+    }
+}
+
+pub fn is_screen_locked() -> bool {
+    session_console_flags().0
+}
+
+/// Returns true only when this macOS user session has moved off the active
+/// console (e.g. Fast User Switch). An active-user lock screen stays on
+/// console so the KVM connection remains alive and can wake/unlock smoothly.
+pub fn should_disconnect_for_session_lock() -> bool {
+    !session_console_flags().1
+}
+
+struct DisplayWakeState {
+    assertion_id: u32,
+    last_declared: Option<Instant>,
+}
+
+static DISPLAY_WAKE_STATE: OnceLock<Mutex<DisplayWakeState>> = OnceLock::new();
+const DISPLAY_WAKE_THROTTLE: Duration = Duration::from_secs(3);
+
+pub fn wake_display(force: bool) {
+    let state_lock = DISPLAY_WAKE_STATE.get_or_init(|| {
+        Mutex::new(DisplayWakeState {
+            assertion_id: 0,
+            last_declared: None,
+        })
+    });
+    let mut state = state_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let asleep = unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 };
+    if !force && !asleep {
+        if state
+            .last_declared
+            .is_some_and(|t| t.elapsed() < DISPLAY_WAKE_THROTTLE)
+        {
+            return;
         }
-        false
+    } else if !force
+        && state
+            .last_declared
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+    {
+        return;
+    }
+
+    let reason = CFString::new("DashBeam KVM remote activity");
+    let mut id = state.assertion_id;
+    let kr = unsafe {
+        IOPMAssertionDeclareUserActivity(
+            reason.as_concrete_TypeRef() as CFStringRef,
+            K_IOPM_USER_ACTIVE_LOCAL,
+            &mut id,
+        )
+    };
+    if kr == 0 {
+        state.assertion_id = id;
+        state.last_declared = Some(Instant::now());
     }
 }
 
@@ -686,7 +850,7 @@ pub fn start_capture(
             });
             let ctx_ptr = Box::into_raw(ctx);
 
-            let tap = CGEventTapCreate(
+            let mut tap = CGEventTapCreate(
                 K_CG_SESSION_EVENT_TAP,
                 K_CG_HEAD_INSERT_EVENT_TAP,
                 K_CG_EVENT_TAP_OPTION_DEFAULT,
@@ -705,7 +869,7 @@ pub fn start_capture(
 
             (*ctx_ptr).tap_port.store(tap as i64, Ordering::Release);
 
-            let source = CFMachPortCreateRunLoopSource(ptr::null(), tap, 0);
+            let mut source = CFMachPortCreateRunLoopSource(ptr::null(), tap, 0);
             if source.is_null() {
                 CFMachPortInvalidate(tap);
                 CFRelease(tap as CFTypeRef);
@@ -722,14 +886,67 @@ pub fn start_capture(
             let _ = ready_tx.send(Ok(rl as usize));
 
             while !stop_thread.load(Ordering::SeqCst) {
-                let _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
+                if !tap.is_null() {
+                    let _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
+                } else {
+                    // Avoid busy-spinning when no source is attached while retrying tap creation.
+                    thread::sleep(Duration::from_millis(250));
+                }
+                if stop_thread.load(Ordering::SeqCst) {
+                    break;
+                }
+                if tap.is_null() || CFMachPortIsValid(tap) == 0 {
+                    if !source.is_null() {
+                        CFRunLoopRemoveSource(rl, source, kCFRunLoopCommonModes);
+                        CFRelease(source as CFTypeRef);
+                        source = ptr::null_mut();
+                    }
+                    if !tap.is_null() {
+                        CFMachPortInvalidate(tap);
+                        CFRelease(tap as CFTypeRef);
+                        tap = ptr::null_mut();
+                    }
+                    (*ctx_ptr).tap_port.store(0, Ordering::Release);
+
+                    let new_tap = CGEventTapCreate(
+                        K_CG_SESSION_EVENT_TAP,
+                        K_CG_HEAD_INSERT_EVENT_TAP,
+                        K_CG_EVENT_TAP_OPTION_DEFAULT,
+                        mask,
+                        event_tap_callback,
+                        ctx_ptr as *mut c_void,
+                    );
+                    if !new_tap.is_null() {
+                        let new_source = CFMachPortCreateRunLoopSource(ptr::null(), new_tap, 0);
+                        if !new_source.is_null() {
+                            tap = new_tap;
+                            source = new_source;
+                            (*ctx_ptr).tap_port.store(tap as i64, Ordering::Release);
+                            CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
+                            CGEventTapEnable(tap, true);
+                            tracing::info!("Recreated macOS KVM CGEventTap after invalidation");
+                        } else {
+                            CFMachPortInvalidate(new_tap);
+                            CFRelease(new_tap as CFTypeRef);
+                        }
+                    }
+                } else if !CGEventTapIsEnabled(tap) {
+                    CGEventTapEnable(tap, true);
+                    tracing::debug!("Re-enabled macOS KVM CGEventTap in run loop");
+                }
             }
 
-            CGEventTapEnable(tap, false);
-            CFRunLoopRemoveSource(rl, source, kCFRunLoopCommonModes);
-            CFMachPortInvalidate(tap);
-            CFRelease(source as CFTypeRef);
-            CFRelease(tap as CFTypeRef);
+            if !tap.is_null() {
+                CGEventTapEnable(tap, false);
+            }
+            if !source.is_null() {
+                CFRunLoopRemoveSource(rl, source, kCFRunLoopCommonModes);
+                CFRelease(source as CFTypeRef);
+            }
+            if !tap.is_null() {
+                CFMachPortInvalidate(tap);
+                CFRelease(tap as CFTypeRef);
+            }
             drop(Box::from_raw(ctx_ptr));
         })
         .map_err(|e| format!("failed to spawn macOS KVM event tap thread: {e}"))?;
@@ -832,15 +1049,49 @@ fn post_tagged_event(event: CGEventRef) {
     }
 }
 
-struct ScopedEventSource(CGEventSourceRef);
+struct SharedEventSource(CGEventSourceRef);
 
-impl Drop for ScopedEventSource {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                CFRelease(self.0 as CFTypeRef);
+// SAFETY: CoreGraphics `CGEventSourceRef` is an immutable, process-wide handle
+// created once via `OnceLock` and never released during process lifetime.
+unsafe impl Send for SharedEventSource {}
+unsafe impl Sync for SharedEventSource {}
+
+static SHARED_EVENT_SOURCE: OnceLock<SharedEventSource> = OnceLock::new();
+
+fn shared_event_source() -> CGEventSourceRef {
+    SHARED_EVENT_SOURCE
+        .get_or_init(|| unsafe {
+            let mut src = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE);
+            if src.is_null() {
+                src = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE);
             }
+            if !src.is_null() {
+                // Eliminate the default 0.25s local hardware event suppression window
+                // after synthesized events so switching back to local trackpad/keyboard is instant.
+                CGEventSourceSetLocalEventsSuppressionInterval(src, 0.0);
+            }
+            SharedEventSource(src)
+        })
+        .0
+}
+
+fn key_specific_flags_for_macos_keycode(keycode: u16) -> CGEventFlags {
+    match keycode {
+        // Arrow keys (Left, Right, Down, Up) require NumericPad + SecondaryFn on macOS
+        // so system shortcuts like Ctrl+Arrow (Spaces / Mission Control) work natively.
+        0x7B..=0x7E => FLAG_NUMERIC_PAD | FLAG_SECONDARY_FN,
+        // Help / Insert
+        0x72 => FLAG_HELP | FLAG_SECONDARY_FN,
+        // Navigation keys (Home, PageUp, ForwardDelete, End, PageDown)
+        0x73 | 0x74 | 0x75 | 0x77 | 0x79 => FLAG_SECONDARY_FN,
+        // Function keys (F1..F20)
+        0x7A | 0x78 | 0x63 | 0x76 | 0x60 | 0x61 | 0x62 | 0x64 | 0x65 | 0x6D | 0x67 | 0x6F
+        | 0x69 | 0x6B | 0x71 | 0x6A | 0x40 | 0x4F | 0x50 | 0x5A => FLAG_SECONDARY_FN,
+        // Numpad keys (Decimal, Multiply, Plus, Clear, Divide, Enter, Minus, Equals, 0..9)
+        0x41 | 0x43 | 0x45 | 0x47 | 0x4B | 0x4C | 0x4E | 0x51 | 0x52..=0x59 | 0x5B | 0x5C => {
+            FLAG_NUMERIC_PAD
         }
+        _ => 0,
     }
 }
 
@@ -887,9 +1138,7 @@ pub fn inject_event(event: &KvmInputEvent, screen: KvmScreenMetrics, held: &mut 
     let logical_w = screen.logical_width().max(320.0);
     let logical_h = screen.logical_height().max(240.0);
     let (ox, oy) = load_virtual_origin();
-    let scoped_source =
-        ScopedEventSource(unsafe { CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_PRIVATE) });
-    let source = scoped_source.0;
+    let source = shared_event_source();
 
     match event {
         &KvmInputEvent::PointerDelta { dx, dy } => {
@@ -1036,8 +1285,12 @@ pub fn inject_event(event: &KvmInputEvent, screen: KvmScreenMetrics, held: &mut 
                             CGEventSetType(ev, EV_FLAGS_CHANGED);
                             CGEventSetFlags(ev, flags | FLAG_NON_COALESCED);
                         } else {
+                            flags |= key_specific_flags_for_macos_keycode(keycode);
                             if is_hardware_caps_lock_on() {
-                                flags |= FLAG_ALPHA_SHIFT | FLAG_NON_COALESCED;
+                                flags |= FLAG_ALPHA_SHIFT;
+                            }
+                            if flags != 0 {
+                                flags |= FLAG_NON_COALESCED;
                             }
                             CGEventSetIntegerValueField(
                                 ev,
@@ -1118,5 +1371,39 @@ mod tests {
         assert!((union.origin.y - (-120.0)).abs() < 1e-6);
         assert!((union.size.width - 4480.0).abs() < 1e-6);
         assert!((union.size.height - 1560.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn key_specific_flags_match_macos_arrows_fn_nav_help_and_numpad() {
+        // Arrows require both NumericPad and SecondaryFn (e.g. Ctrl+Arrow for Spaces / Mission Control)
+        for arrow in [0x7B, 0x7C, 0x7D, 0x7E] {
+            assert_eq!(
+                key_specific_flags_for_macos_keycode(arrow),
+                FLAG_NUMERIC_PAD | FLAG_SECONDARY_FN
+            );
+        }
+        // Help / Insert
+        assert_eq!(
+            key_specific_flags_for_macos_keycode(0x72),
+            FLAG_HELP | FLAG_SECONDARY_FN
+        );
+        // Navigation and Function keys
+        for fn_key in [0x73, 0x74, 0x75, 0x77, 0x79, 0x7A, 0x78, 0x6F] {
+            assert_eq!(
+                key_specific_flags_for_macos_keycode(fn_key),
+                FLAG_SECONDARY_FN
+            );
+        }
+        // Numpad keys
+        for numpad in [0x41, 0x45, 0x4C, 0x52, 0x5C] {
+            assert_eq!(
+                key_specific_flags_for_macos_keycode(numpad),
+                FLAG_NUMERIC_PAD
+            );
+        }
+        // Ordinary alphanumeric / Enter keys get no extra flags
+        for regular in [0x00, 0x24, 0x31] {
+            assert_eq!(key_specific_flags_for_macos_keycode(regular), 0);
+        }
     }
 }

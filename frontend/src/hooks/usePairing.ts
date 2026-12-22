@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { listen } from '@/lib/platform-api'
 import { IS_PAIRING_CAPABLE } from '@/lib/platform'
 import {
+	clearDeviceAvatar,
+	clearPairedDeviceAlias,
 	forgetPairedDevice,
 	joinPairing,
 	renamePairedDevice,
+	setDeviceAvatar,
 	setDeviceDisplayName,
 	startPairingHost,
 	stopPairingHost,
@@ -30,6 +33,10 @@ export function usePairing() {
 	const hasHydrated = usePairingDataStore((s) => s.hasHydrated)
 	const setDevices = usePairingDataStore((s) => s.setDevices)
 	const setThisDevice = usePairingDataStore((s) => s.setThisDevice)
+	const setAvatarDataUrl = usePairingDataStore((s) => s.setAvatarDataUrl)
+	const applyPairedDeviceProfileUpdate = usePairingDataStore(
+		(s) => s.applyPairedDeviceProfileUpdate
+	)
 	const hydrate = usePairingDataStore((s) => s.hydrate)
 
 	const [pairingTicket, setPairingTicket] = useState<string | null>(null)
@@ -205,13 +212,57 @@ export function usePairing() {
 		[setThisDevice]
 	)
 
+	const updateThisDeviceAvatar = useCallback(
+		async (imageBase64: string, previewDataUrl?: string) => {
+			const updated = await setDeviceAvatar(imageBase64)
+			if (updated) {
+				setThisDevice(updated)
+				if (previewDataUrl) {
+					setAvatarDataUrl(
+						updated.endpoint_id,
+						updated.avatar_hash ?? null,
+						previewDataUrl
+					)
+				}
+			}
+			return updated
+		},
+		[setThisDevice, setAvatarDataUrl]
+	)
+
+	const resetThisDeviceAvatar = useCallback(async () => {
+		const updated = await clearDeviceAvatar()
+		if (updated) {
+			setThisDevice(updated)
+			setAvatarDataUrl(updated.endpoint_id, null, null)
+		}
+		return updated
+	}, [setThisDevice, setAvatarDataUrl])
+
 	const renameDevice = useCallback(
 		async (endpointId: string, displayName: string) => {
 			const updated = await renamePairedDevice(endpointId, displayName)
-			await hydrate()
+			if (updated) {
+				applyPairedDeviceProfileUpdate(updated)
+			} else {
+				await hydrate()
+			}
 			return updated
 		},
-		[hydrate]
+		[applyPairedDeviceProfileUpdate, hydrate]
+	)
+
+	const clearDeviceAlias = useCallback(
+		async (endpointId: string) => {
+			const updated = await clearPairedDeviceAlias(endpointId)
+			if (updated) {
+				applyPairedDeviceProfileUpdate(updated)
+			} else {
+				await hydrate()
+			}
+			return updated
+		},
+		[applyPairedDeviceProfileUpdate, hydrate]
 	)
 
 	const trustDevice = useCallback(
@@ -262,7 +313,10 @@ export function usePairing() {
 		join,
 		forget,
 		renameThisDevice,
+		updateThisDeviceAvatar,
+		resetThisDeviceAvatar,
 		renameDevice,
+		clearDeviceAlias,
 		trustDevice,
 	}
 }

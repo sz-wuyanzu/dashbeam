@@ -15,6 +15,15 @@ pub struct DeviceMetaFile {
     /// True once the user has set a custom display name.
     #[serde(default)]
     pub name_is_custom: bool,
+    /// Lowercase SHA-256 hex digest of this device's custom avatar, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_hash: Option<String>,
+    /// Unix timestamp (ms) when the custom avatar was last updated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_updated_at: Option<u64>,
+    /// Monotonic Unix timestamp (ms) of the last profile (name/avatar) update.
+    #[serde(default)]
+    pub profile_updated_at: u64,
 }
 
 impl DeviceMetaFile {
@@ -22,14 +31,18 @@ impl DeviceMetaFile {
     pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
 
     pub fn new(endpoint_id: String, display_name: String, device_type: String) -> Self {
+        let now = unix_now_ms();
         Self {
             version: Self::VERSION,
             endpoint_id,
             display_name,
             device_type,
             os: detect_os(),
-            created_at: unix_now_ms(),
+            created_at: now,
             name_is_custom: false,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: now,
         }
     }
 
@@ -40,6 +53,9 @@ impl DeviceMetaFile {
         }
         if self.device_type.trim().is_empty() {
             self.device_type = default_device_type();
+        }
+        if self.profile_updated_at == 0 {
+            self.profile_updated_at = self.avatar_updated_at.unwrap_or(self.created_at);
         }
         if self.version < Self::VERSION {
             self.version = Self::VERSION;
@@ -86,6 +102,34 @@ pub struct PairedDevice {
     pub pairing_status: PairingStatus,
     #[serde(default)]
     pub trusted: bool,
+    /// Optional local remark set by this user; takes display precedence over synced `display_name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_alias: Option<String>,
+    /// Lowercase SHA-256 hex digest of this peer's cached avatar, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_hash: Option<String>,
+    /// Unix timestamp (ms) when this peer's avatar was last updated locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_updated_at: Option<u64>,
+    /// Peer's monotonic profile timestamp (ms) from its latest `ProfileDigest`.
+    #[serde(default)]
+    pub profile_updated_at: u64,
+}
+
+impl PairedDevice {
+    /// Effective display name: prefers non-empty `local_alias`, otherwise remote `display_name`.
+    pub fn effective_display_name(&self) -> &str {
+        self.local_alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.display_name.as_str())
+    }
+}
+
+/// Validates a canonical 64-character lowercase SHA-256 hex digest.
+pub fn is_valid_avatar_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -256,6 +256,14 @@ pub fn run() {
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             set_device_display_name,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            set_device_avatar,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            clear_device_avatar,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            get_avatar_data_url,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            get_all_avatars,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             get_pairing_ticket,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             start_pairing_host,
@@ -269,6 +277,8 @@ pub fn run() {
             forget_paired_device,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             rename_paired_device,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            clear_paired_device_alias,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             trust_paired_device,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]

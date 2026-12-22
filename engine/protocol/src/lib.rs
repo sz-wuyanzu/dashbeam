@@ -18,7 +18,8 @@ pub use control::{
     ChatAttachmentKind, ChatGroupMemberWire, ChatGroupWire, ChatInviteAttachment, ControlMessage,
     GroupSyncAction, InviteResponse, PairingTicket, RememberVote, CHAT_GROUP_MAX_MEMBERS,
     CHAT_GROUP_MAX_NAME_BYTES, CHAT_INVITE_MAX_NAME_BYTES, CHAT_INVITE_MAX_THUMBNAIL_BYTES,
-    CHAT_MAX_TEXT_BYTES, CONTROL_ALPN,
+    CHAT_MAX_TEXT_BYTES, CONTROL_ALPN, PROFILE_AVATAR_MAX_BASE64_BYTES, PROFILE_AVATAR_MAX_BYTES,
+    PROFILE_AVATAR_MAX_DIMENSION,
 };
 pub use kvm::{
     read_kvm_message, sha256_hex, write_kvm_message, KvmClipboardPayload, KvmControlMessage,
@@ -30,8 +31,9 @@ pub use kvm::{
 };
 pub use identity::{
     default_device_type, default_display_name, detect_os, device_type_from_chassis,
-    device_type_from_mac_model, is_placeholder_display_name, normalize_display_name,
-    sanitize_folder_name, DeviceMetaFile, PairedDevice, PairedDeviceList, PairingStatus,
+    device_type_from_mac_model, is_placeholder_display_name, is_valid_avatar_hash,
+    normalize_display_name, sanitize_folder_name, DeviceMetaFile, PairedDevice, PairedDeviceList,
+    PairingStatus,
 };
 pub use pairing::{
     pairing_host_is_persistent, PAIRING_VOTE_TIMEOUT_SECS, PAIRED_INVITE_WAIT_SECS,

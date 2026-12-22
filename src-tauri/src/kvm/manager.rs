@@ -91,6 +91,7 @@ struct ActiveRemoteTrack {
 struct CaptureRuntimeState {
     local_os: KvmOs,
     local_rect: ScreenRect,
+    local_screen_locked: bool,
     preferences: KvmPreferences,
     quick_switch_chord: Option<HotkeyChord>,
     panic_chord: Option<HotkeyChord>,
@@ -110,6 +111,7 @@ impl CaptureRuntimeState {
         Self {
             local_os: current_kvm_os().unwrap_or(KvmOs::Macos),
             local_rect: layout::compute_local_rect("local", metrics),
+            local_screen_locked: false,
             quick_switch_chord: HotkeyChord::parse(&prefs.quick_switch_hotkey),
             panic_chord: HotkeyChord::parse(&prefs.panic_hotkey),
             preferences: prefs,
@@ -946,51 +948,131 @@ impl KvmManager {
     ) {
         let mut active_link: Option<ActiveControllerLink> = None;
         let mut input_seq: u64 = 0;
+        let mut lock_tick = tokio::time::interval(Duration::from_millis(500));
+        lock_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        while let Some(signal) = sig_rx.recv().await {
-            match signal {
-                ControllerSignal::ForwardInput(first_ev) => {
-                    let Some(link) = active_link.as_ref() else {
-                        continue;
+        let mut was_local_locked =
+            backend::is_screen_locked() || backend::should_disconnect_for_session_lock();
+        {
+            let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+            cap.local_screen_locked = was_local_locked;
+        }
+        let mut last_secure_input = backend::detect_secure_input();
+        let mut last_secure_input_check = Instant::now();
+
+        loop {
+            tokio::select! {
+                maybe_signal = sig_rx.recv() => {
+                    let Some(signal) = maybe_signal else {
+                        break;
                     };
-                    let mut batch = Vec::with_capacity(16);
-                    push_coalesced_input(&mut batch, first_ev);
+                    match signal {
+                        ControllerSignal::ForwardInput(first_ev) => {
+                            let Some(link) = active_link.as_ref() else {
+                                continue;
+                            };
+                            let mut batch = Vec::with_capacity(16);
+                            push_coalesced_input(&mut batch, first_ev);
 
-                    // Drain any immediately queued events so high-frequency 120Hz+
-                    // mouse moves coalesce into one crisp QUIC frame.
-                    while batch.len() < KVM_MAX_INPUT_BATCH_LEN {
-                        match sig_rx.try_recv() {
-                            Ok(ControllerSignal::ForwardInput(ev)) => {
-                                push_coalesced_input(&mut batch, ev);
+                            // Drain any immediately queued events so high-frequency 120Hz+
+                            // mouse moves coalesce into one crisp QUIC frame.
+                            while batch.len() < KVM_MAX_INPUT_BATCH_LEN {
+                                match sig_rx.try_recv() {
+                                    Ok(ControllerSignal::ForwardInput(ev)) => {
+                                        push_coalesced_input(&mut batch, ev);
+                                    }
+                                    Ok(other) => {
+                                        // Flush current batch first, then process control signal.
+                                        input_seq = input_seq.wrapping_add(1);
+                                        let _ = link.outbound_tx.send(KvmControlMessage::InputBatch {
+                                            seq: input_seq,
+                                            events: std::mem::take(&mut batch),
+                                        });
+                                        self.handle_controller_control_signal(other, &mut active_link)
+                                            .await;
+                                        break;
+                                    }
+                                    Err(_) => break,
+                                }
                             }
-                            Ok(other) => {
-                                // Flush current batch first, then process control signal.
-                                input_seq = input_seq.wrapping_add(1);
-                                let _ = link.outbound_tx.send(KvmControlMessage::InputBatch {
-                                    seq: input_seq,
-                                    events: std::mem::take(&mut batch),
-                                });
-                                self.handle_controller_control_signal(other, &mut active_link)
-                                    .await;
-                                break;
+
+                            if !batch.is_empty() {
+                                if let Some(link) = active_link.as_ref() {
+                                    input_seq = input_seq.wrapping_add(1);
+                                    let _ = link.outbound_tx.send(KvmControlMessage::InputBatch {
+                                        seq: input_seq,
+                                        events: batch,
+                                    });
+                                }
                             }
-                            Err(_) => break,
                         }
-                    }
-
-                    if !batch.is_empty() {
-                        if let Some(link) = active_link.as_ref() {
-                            input_seq = input_seq.wrapping_add(1);
-                            let _ = link.outbound_tx.send(KvmControlMessage::InputBatch {
-                                seq: input_seq,
-                                events: batch,
-                            });
+                        other => {
+                            self.handle_controller_control_signal(other, &mut active_link)
+                                .await;
                         }
                     }
                 }
-                other => {
-                    self.handle_controller_control_signal(other, &mut active_link)
-                        .await;
+                _ = lock_tick.tick() => {
+                    let locked =
+                        backend::is_screen_locked() || backend::should_disconnect_for_session_lock();
+                    if locked && !was_local_locked {
+                        was_local_locked = true;
+                        let (active_remote, local_center) = {
+                            let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+                            cap.local_screen_locked = true;
+                            cap.held_local_keys.clear();
+                            cap.edge_dwell = None;
+                            cap.crossing_pending = None;
+                            let center = (
+                                cap.local_rect.width as f64 / 2.0,
+                                cap.local_rect.height as f64 / 2.0,
+                            );
+                            (cap.active_remote.clone(), center)
+                        };
+                        if let Some(active) = active_remote {
+                            tracing::info!(
+                                peer = %active.remote_id,
+                                "Controller screen locked; returning local cursor while keeping KVM link alive"
+                            );
+                            self.leave_remote_screen(
+                                &mut active_link,
+                                &active.remote_id,
+                                active.edge_on_local,
+                                local_center,
+                                50.0,
+                                false,
+                            )
+                            .await;
+                        } else {
+                            self.set_local_suppression(false, None);
+                        }
+                    } else if !locked && was_local_locked {
+                        was_local_locked = false;
+                        {
+                            let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+                            cap.local_screen_locked = false;
+                            cap.held_local_keys.clear();
+                            cap.edge_dwell = None;
+                            cap.crossing_pending = None;
+                            cap.reentry_cooldown_until = None;
+                            cap.peer_reentry_cooldowns.clear();
+                        }
+                        self.set_local_suppression(false, None);
+                        tracing::info!("Controller screen unlocked; refreshing display topology for seamless KVM recovery");
+                        self.broadcast_state().await;
+                    }
+
+                    if last_secure_input_check.elapsed() >= Duration::from_millis(1500) {
+                        last_secure_input_check = Instant::now();
+                        let current_secure_input = backend::detect_secure_input();
+                        if current_secure_input != last_secure_input {
+                            last_secure_input = current_secure_input;
+                            let mgr_broadcast = Arc::clone(&self);
+                            tauri::async_runtime::spawn(async move {
+                                mgr_broadcast.broadcast_state().await;
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -1001,6 +1083,10 @@ impl KvmManager {
                 reason: "controller stopped".to_string(),
             });
             link.abort_all();
+        }
+        {
+            let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+            cap.local_screen_locked = false;
         }
         self.set_local_suppression(false, None);
     }
@@ -1176,10 +1262,21 @@ impl KvmManager {
         anchor_percent: f64,
     ) {
         let prefs = self.current_preferences();
-        let remote_snapshot = {
+        let (local_locked, remote_snapshot) = {
             let cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
-            cap.remotes.iter().find(|r| r.id == remote_id).cloned()
+            (
+                cap.local_screen_locked,
+                cap.remotes.iter().find(|r| r.id == remote_id).cloned(),
+            )
         };
+        if local_locked
+            || backend::is_screen_locked()
+            || backend::should_disconnect_for_session_lock()
+        {
+            self.clear_crossing_pending();
+            self.set_local_suppression(false, None);
+            return;
+        }
         let Some(remote_snap) = remote_snapshot else {
             self.clear_crossing_pending();
             return;
@@ -2119,6 +2216,8 @@ impl KvmManager {
         let mut screen_active = false;
         let mut last_activity = Instant::now();
         let mut last_entry_edge = KvmEdge::Left;
+        let mut last_secure_input = backend::detect_secure_input();
+        let mut last_secure_input_check = Instant::now();
         let mut watchdog = tokio::time::interval(Duration::from_millis(250));
         watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -2142,10 +2241,10 @@ impl KvmManager {
                     break;
                 }
                 _ = watchdog.tick() => {
-                    if backend::is_screen_locked() {
+                    if backend::should_disconnect_for_session_lock() {
                         tracing::info!(
                             peer = %incoming.peer_endpoint_id,
-                            "Controlled screen locked; releasing held keys and pausing KVM session"
+                            "Controlled session moved off console or entered secure desktop; releasing held keys and pausing KVM session"
                         );
                         backend::release_all_held(last_reported_metrics, &mut held);
                         send_final_message_and_close(
@@ -2159,6 +2258,17 @@ impl KvmManager {
                         )
                         .await;
                         break;
+                    }
+                    if last_secure_input_check.elapsed() >= Duration::from_millis(1500) {
+                        last_secure_input_check = Instant::now();
+                        let current_secure_input = backend::detect_secure_input();
+                        if current_secure_input != last_secure_input {
+                            last_secure_input = current_secure_input;
+                            let mgr_broadcast = Arc::clone(&self);
+                            tauri::async_runtime::spawn(async move {
+                                mgr_broadcast.broadcast_state().await;
+                            });
+                        }
                     }
                     let live_metrics = backend::primary_screen_metrics();
                     if screen_metrics_changed(last_reported_metrics, live_metrics) {
@@ -2267,7 +2377,7 @@ impl KvmManager {
                                 ));
                                 break;
                             }
-                            if backend::is_screen_locked() {
+                            if backend::should_disconnect_for_session_lock() {
                                 backend::release_all_held(last_reported_metrics, &mut held);
                                 send_final_message_and_close(
                                     &mut send,
@@ -2281,6 +2391,7 @@ impl KvmManager {
                                 .await;
                                 break;
                             }
+                            backend::wake_display(true);
                             last_activity = Instant::now();
                             screen_active = true;
                             last_entry_edge = entry_edge;
@@ -2360,6 +2471,7 @@ impl KvmManager {
                             .await;
                         }
                         Ok(KvmControlMessage::InputBatch { events, .. }) => {
+                            backend::wake_display(false);
                             last_activity = Instant::now();
                             let live_metrics = backend::primary_screen_metrics();
                             if screen_metrics_changed(last_reported_metrics, live_metrics) {
@@ -2577,10 +2689,11 @@ fn handle_captured_event(
                 return true;
             }
 
-            if state
-                .quick_switch_chord
-                .as_ref()
-                .is_some_and(|chord| chord.matches(&state.held_local_keys, hid_usage))
+            if (!state.local_screen_locked || state.active_remote.is_some())
+                && state
+                    .quick_switch_chord
+                    .as_ref()
+                    .is_some_and(|chord| chord.matches(&state.held_local_keys, hid_usage))
             {
                 let _ = sig_tx.send(ControllerSignal::QuickSwitch);
                 return true;
@@ -2707,6 +2820,11 @@ fn handle_captured_event(
     }
 
     // Branch B: Controlling local screen -> monitor boundary edges for smooth crossing!
+    if state.local_screen_locked {
+        state.edge_dwell = None;
+        return false;
+    }
+
     if let KvmCapturedEvent::PointerMove { x, y, .. } = event {
         // Avoid duplicate crossing triggers while a handshake or return warp is in flight.
         if let Some(pending_since) = state.crossing_pending {
@@ -3610,6 +3728,8 @@ mod tests {
             input_monitoring_granted: false,
             needs_restart_hint: true,
             elevated: false,
+            secure_input_enabled: false,
+            secure_input_app: None,
         };
         assert!(should_admit_inbound_permissions(&mac_controlled_ok).is_ok());
 
@@ -3638,5 +3758,109 @@ mod tests {
         assert!(should_clear_controlled_session(Some(42), 42));
         assert!(!should_clear_controlled_session(Some(43), 42));
         assert!(!should_clear_controlled_session(None, 42));
+    }
+
+    #[test]
+    fn controller_lock_screen_suppresses_edge_crossing_and_quick_switch() {
+        let mut cap = CaptureRuntimeState::new();
+        cap.preferences.enabled = true;
+        cap.preferences.role = KvmRole::Controller;
+        cap.local_rect = ScreenRect {
+            id: "local".to_string(),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        cap.remotes.push(RemoteCanvasSnapshot {
+            id: "remote-1".to_string(),
+            name: "Remote Mac".to_string(),
+            os: KvmOs::Macos,
+            edge: KvmEdge::Right,
+            remote_rect: ScreenRect {
+                id: "remote-1".to_string(),
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            online: true,
+            enabled: true,
+        });
+        cap.local_screen_locked = true;
+
+        let cap_state = Arc::new(std::sync::Mutex::new(cap));
+        let suppression = Arc::new(backend::CaptureSuppressionState::new_for_test(false));
+        let (sig_tx, mut sig_rx) = mpsc::unbounded_channel();
+
+        // Pushing to the right edge while locked must NOT cross into remote
+        let swallowed = handle_captured_event(
+            &cap_state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::PointerMove {
+                x: 1919.0,
+                y: 540.0,
+                dx: 5.0,
+                dy: 0.0,
+            },
+        );
+        assert!(!swallowed);
+        assert!(sig_rx.try_recv().is_err());
+
+        // Pressing QuickSwitch (Ctrl+Alt+S) while locked and local must NOT switch to remote
+        assert!(!handle_captured_event(
+            &cap_state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::Key {
+                hid_usage: keymap::HID_LCTRL,
+                pressed: true,
+                repeat: false,
+            },
+        ));
+        assert!(!handle_captured_event(
+            &cap_state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::Key {
+                hid_usage: keymap::HID_LALT,
+                pressed: true,
+                repeat: false,
+            },
+        ));
+        assert!(!handle_captured_event(
+            &cap_state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::Key {
+                hid_usage: 0x16, // 'S'
+                pressed: true,
+                repeat: false,
+            },
+        ));
+        assert!(sig_rx.try_recv().is_err());
+
+        // Unlocking resumes edge crossing immediately
+        {
+            let mut st = cap_state.lock().unwrap_or_else(|e| e.into_inner());
+            st.local_screen_locked = false;
+            st.held_local_keys.clear();
+        }
+        let _ = handle_captured_event(
+            &cap_state,
+            &suppression,
+            &sig_tx,
+            KvmCapturedEvent::PointerMove {
+                x: 1919.0,
+                y: 540.0,
+                dx: 5.0,
+                dy: 0.0,
+            },
+        );
+        assert!(matches!(
+            sig_rx.try_recv(),
+            Ok(ControllerSignal::CrossToRemote { .. })
+        ));
     }
 }

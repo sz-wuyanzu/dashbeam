@@ -9,6 +9,9 @@ export interface DeviceInfo {
 	display_name: string
 	device_type: string
 	os: string
+	avatar_hash?: string | null
+	avatar_updated_at?: number | null
+	profile_updated_at?: number | null
 }
 
 export type PairingStatus =
@@ -19,6 +22,7 @@ export type PairingStatus =
 export interface PairedDevice {
 	endpoint_id: string
 	display_name: string
+	local_alias?: string | null
 	device_type: string
 	os: string
 	paired_at: number
@@ -26,6 +30,34 @@ export interface PairedDevice {
 	pairing_status: PairingStatus
 	online: boolean
 	trusted: boolean
+	avatar_hash?: string | null
+	avatar_updated_at?: number | null
+	profile_updated_at?: number | null
+}
+
+/**
+ * Returns the display name shown to the user: local alias if set, otherwise the
+ * synced remote device name (`display_name`).
+ */
+export function effectiveDisplayName(
+	device:
+		| Pick<PairedDevice, 'display_name' | 'local_alias'>
+		| Pick<DeviceInfo, 'display_name'>
+		| null
+		| undefined
+): string {
+	if (!device) return ''
+	if ('local_alias' in device) {
+		const alias = device.local_alias?.trim()
+		if (alias) return alias
+	}
+	return device.display_name.trim()
+}
+
+export function hasLocalAlias(
+	device: Pick<PairedDevice, 'local_alias'> | null | undefined
+): boolean {
+	return Boolean(device?.local_alias?.trim())
 }
 
 export interface DevicePresencePayload {
@@ -121,6 +153,34 @@ export async function setDeviceDisplayName(
 	})
 }
 
+export async function setDeviceAvatar(
+	imageBase64: string
+): Promise<DeviceInfo | null> {
+	if (!pairingCapable()) return null
+	return invoke<DeviceInfo>('set_device_avatar', {
+		imageBase64,
+	})
+}
+
+export async function clearDeviceAvatar(): Promise<DeviceInfo | null> {
+	if (!pairingCapable()) return null
+	return invoke<DeviceInfo>('clear_device_avatar')
+}
+
+export async function getAvatarDataUrl(
+	endpointId: string
+): Promise<string | null> {
+	if (!pairingCapable()) return null
+	return invoke<string | null>('get_avatar_data_url', {
+		endpointId,
+	})
+}
+
+export async function getAllAvatars(): Promise<Record<string, string>> {
+	if (!pairingCapable()) return {}
+	return invoke<Record<string, string>>('get_all_avatars')
+}
+
 export async function getPairingTicket(): Promise<string | null> {
 	if (!pairingCapable()) return null
 	return invoke<string>('get_pairing_ticket')
@@ -166,6 +226,15 @@ export async function renamePairedDevice(
 	return invoke<PairedDevice>('rename_paired_device', {
 		endpointId,
 		displayName,
+	})
+}
+
+export async function clearPairedDeviceAlias(
+	endpointId: string
+): Promise<PairedDevice | null> {
+	if (!pairingCapable()) return null
+	return invoke<PairedDevice>('clear_paired_device_alias', {
+		endpointId,
 	})
 }
 
@@ -339,7 +408,9 @@ export function matchesPairedDeviceSearch(
 	if (!normalizedQuery) return true
 
 	const searchable = [
+		effectiveDisplayName(device),
 		device.display_name,
+		device.local_alias ?? '',
 		device.device_type,
 		device.os,
 		formatDeviceTypeLabel(device.device_type),
@@ -398,14 +469,14 @@ export function comparePairedDevicesForList(
 		const countA = sendCounts[a.endpoint_id.toLowerCase()] ?? 0
 		const countB = sendCounts[b.endpoint_id.toLowerCase()] ?? 0
 		if (countA !== countB) return countB - countA
-		return a.display_name.localeCompare(b.display_name)
+		return effectiveDisplayName(a).localeCompare(effectiveDisplayName(b))
 	}
 
 	// Offline / unpaired: most recently seen first so a device that just went
 	// offline lands immediately after the last online device.
 	const seenDiff = (b.last_seen_at ?? 0) - (a.last_seen_at ?? 0)
 	if (seenDiff !== 0) return seenDiff
-	return a.display_name.localeCompare(b.display_name)
+	return effectiveDisplayName(a).localeCompare(effectiveDisplayName(b))
 }
 
 export function sortPairedDevicesForList(
@@ -426,7 +497,7 @@ export function sortPairedDevicesForSettings(
 		const countA = sendCounts[a.endpoint_id.toLowerCase()] ?? 0
 		const countB = sendCounts[b.endpoint_id.toLowerCase()] ?? 0
 		if (countA !== countB) return countB - countA
-		return a.display_name.localeCompare(b.display_name)
+		return effectiveDisplayName(a).localeCompare(effectiveDisplayName(b))
 	})
 }
 

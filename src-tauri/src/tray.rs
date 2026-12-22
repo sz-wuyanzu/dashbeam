@@ -124,7 +124,7 @@ fn sorted_online_names(devices: &[engine::PairedDeviceInfo]) -> Vec<String> {
     let mut names: Vec<String> = devices
         .iter()
         .filter(|d| d.pairing_status.is_active() && d.online)
-        .map(|d| d.display_name.clone())
+        .map(|d| d.effective_display_name().to_string())
         .collect();
     names.sort_by_key(|a| a.to_lowercase());
     names
@@ -708,6 +708,10 @@ mod online_names_tests {
             relay_url: None,
             pairing_status: status,
             trusted: false,
+            local_alias: None,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
             online,
         }
     }

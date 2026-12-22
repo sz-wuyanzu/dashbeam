@@ -185,6 +185,26 @@ pub fn is_screen_locked() -> bool {
     platform_impl::is_screen_locked()
 }
 
+/// Returns true when the OS session is no longer on the active console desktop
+/// and the Controlled host must pause/disconnect (macOS Fast User Switch off-console,
+/// or Windows Winlogon/UAC Secure Desktop). On macOS, active-user lock screen stays
+/// on-console so KVM keeps the connection alive.
+pub fn should_disconnect_for_session_lock() -> bool {
+    platform_impl::should_disconnect_for_session_lock()
+}
+
+/// Declares local user activity to wake a sleeping or dimmed display on the Controlled
+/// host. When `force` is false, platform backends throttle repeated calls.
+pub fn wake_display(force: bool) {
+    platform_impl::wake_display(force)
+}
+
+/// Detects whether macOS Secure Event Input is currently active and, if available,
+/// the owning process name (e.g. "1Password", "Terminal", "loginwindow").
+pub fn detect_secure_input() -> (bool, Option<String>) {
+    platform_impl::detect_secure_input()
+}
+
 /// Anchors `HeldInputState` to the current OS pointer coordinates so relative
 /// mobile touchpad movement starts seamlessly from where the cursor already is.
 pub fn sync_cursor_from_os(screen: KvmScreenMetrics, held: &mut HeldInputState) {

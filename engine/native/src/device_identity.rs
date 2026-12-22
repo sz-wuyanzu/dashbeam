@@ -6,7 +6,8 @@ use data_encoding::HEXLOWER;
 use iroh::SecretKey;
 use protocol::{
     default_device_type, default_display_name, detect_os, is_placeholder_display_name,
-    normalize_display_name, DeviceMetaFile, PairedDevice, PairedDeviceList, PairingStatus,
+    is_valid_avatar_hash, normalize_display_name, DeviceMetaFile, PairedDevice, PairedDeviceList,
+    PairingStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,17 +48,63 @@ impl DeviceIdentity {
         self.meta.read().expect("device meta lock").os.clone()
     }
 
+    pub fn avatar_hash(&self) -> Option<String> {
+        self.meta
+            .read()
+            .expect("device meta lock")
+            .avatar_hash
+            .clone()
+    }
+
+    pub fn avatar_updated_at(&self) -> Option<u64> {
+        self.meta.read().expect("device meta lock").avatar_updated_at
+    }
+
+    pub fn profile_updated_at(&self) -> u64 {
+        self.meta
+            .read()
+            .expect("device meta lock")
+            .profile_updated_at
+    }
+
     pub fn set_display_name(&self, name: &str) -> anyhow::Result<DeviceInfo> {
         let normalized = normalize_display_name(name).map_err(anyhow::Error::msg)?;
         {
+            let now = protocol::identity::unix_now_ms();
             let mut meta = self.meta.write().expect("device meta lock");
             meta.display_name = normalized;
             meta.name_is_custom = true;
+            meta.profile_updated_at = meta.profile_updated_at.saturating_add(1).max(now);
             meta.migrate();
             Self::write_meta(&self.meta_path, &meta)?;
         }
         Ok(DeviceInfo::from(self))
     }
+
+    pub fn set_avatar_hash(&self, avatar_hash: Option<String>) -> anyhow::Result<DeviceInfo> {
+        if let Some(ref hash) = avatar_hash {
+            anyhow::ensure!(is_valid_avatar_hash(hash), "invalid avatar hash");
+        }
+        {
+            let now = protocol::identity::unix_now_ms();
+            let mut meta = self.meta.write().expect("device meta lock");
+            meta.avatar_hash = avatar_hash;
+            meta.avatar_updated_at = meta.avatar_hash.as_ref().map(|_| now);
+            meta.profile_updated_at = meta.profile_updated_at.saturating_add(1).max(now);
+            meta.migrate();
+            Self::write_meta(&self.meta_path, &meta)?;
+        }
+        Ok(DeviceInfo::from(self))
+    }
+}
+
+/// Outcome of applying an inbound `ProfileDigest` from a paired peer.
+#[derive(Debug, Clone)]
+pub struct RemoteProfileDigestResult {
+    pub device: PairedDevice,
+    pub changed: bool,
+    pub needs_avatar_fetch: bool,
+    pub avatar_cleared: bool,
 }
 
 pub struct PairedDeviceStore {
@@ -112,6 +159,16 @@ impl PairedDeviceStore {
             if device.relay_url.is_some() {
                 existing.relay_url = device.relay_url;
             }
+            if device.local_alias.is_some() {
+                existing.local_alias = device.local_alias;
+            }
+            if device.avatar_hash.is_some() {
+                existing.avatar_hash = device.avatar_hash;
+                existing.avatar_updated_at = device.avatar_updated_at;
+            }
+            if device.profile_updated_at > existing.profile_updated_at {
+                existing.profile_updated_at = device.profile_updated_at;
+            }
             // Refreshing an already-active pairing preserves user trust, whereas
             // reactivating a remotely-unpaired or rotated peer must start untrusted
             // (matching forget + re-pair).
@@ -130,8 +187,10 @@ impl PairedDeviceStore {
         Ok(device)
     }
 
-    pub fn rename(&self, endpoint_id: &str, display_name: &str) -> anyhow::Result<PairedDevice> {
-        let normalized = normalize_display_name(display_name).map_err(anyhow::Error::msg)?;
+    /// Sets a local remark (`local_alias`) for a paired peer without overwriting
+    /// the peer's synced remote `display_name`.
+    pub fn rename(&self, endpoint_id: &str, alias: &str) -> anyhow::Result<PairedDevice> {
+        let normalized = normalize_display_name(alias).map_err(anyhow::Error::msg)?;
         let _guard = self.lock_file();
         let mut file = self.read_file()?;
         let id = endpoint_id.to_lowercase();
@@ -140,10 +199,138 @@ impl PairedDeviceStore {
             .iter_mut()
             .find(|d| d.endpoint_id.to_lowercase() == id)
             .context("paired device not found")?;
-        existing.display_name = normalized;
+        existing.local_alias = Some(normalized);
         let saved = existing.clone();
         self.write_file(&file)?;
         Ok(saved)
+    }
+
+    /// Clears the local remark (`local_alias`) so UI automatically follows the
+    /// peer's synced remote `display_name`.
+    pub fn clear_alias(&self, endpoint_id: &str) -> anyhow::Result<PairedDevice> {
+        let _guard = self.lock_file();
+        let mut file = self.read_file()?;
+        let id = endpoint_id.to_lowercase();
+        let existing = file
+            .devices
+            .iter_mut()
+            .find(|d| d.endpoint_id.to_lowercase() == id)
+            .context("paired device not found")?;
+        existing.local_alias = None;
+        let saved = existing.clone();
+        self.write_file(&file)?;
+        Ok(saved)
+    }
+
+    /// Applies an authenticated remote `ProfileDigest` to a paired device record.
+    /// Never overwrites `local_alias`; only updates remote `display_name` and checks
+    /// whether the avatar cache needs a fetch or clear.
+    pub fn apply_remote_profile_digest(
+        &self,
+        endpoint_id: &str,
+        remote_display_name: &str,
+        remote_avatar_hash: Option<&str>,
+        profile_updated_at: u64,
+    ) -> anyhow::Result<Option<RemoteProfileDigestResult>> {
+        let _guard = self.lock_file();
+        let mut file = self.read_file()?;
+        let id = endpoint_id.to_lowercase();
+        let Some(existing) = file
+            .devices
+            .iter_mut()
+            .find(|d| d.endpoint_id.to_lowercase() == id)
+        else {
+            return Ok(None);
+        };
+
+        if existing.profile_updated_at > 0
+            && profile_updated_at > 0
+            && profile_updated_at < existing.profile_updated_at
+        {
+            return Ok(Some(RemoteProfileDigestResult {
+                device: existing.clone(),
+                changed: false,
+                needs_avatar_fetch: false,
+                avatar_cleared: false,
+            }));
+        }
+
+        let mut changed = false;
+        let mut dirty = false;
+
+        if let Ok(normalized_name) = normalize_display_name(remote_display_name) {
+            if existing.display_name != normalized_name {
+                existing.display_name = normalized_name;
+                changed = true;
+                dirty = true;
+            }
+        }
+
+        let mut needs_avatar_fetch = false;
+        let mut avatar_cleared = false;
+        match remote_avatar_hash {
+            Some(hash) if is_valid_avatar_hash(hash) => {
+                if existing.avatar_hash.as_deref() != Some(hash) {
+                    needs_avatar_fetch = true;
+                }
+            }
+            None => {
+                if existing.avatar_hash.is_some() {
+                    existing.avatar_hash = None;
+                    existing.avatar_updated_at = None;
+                    avatar_cleared = true;
+                    changed = true;
+                    dirty = true;
+                }
+            }
+            Some(_) => {
+                // Ignore malformed hash from peer.
+            }
+        }
+
+        if profile_updated_at > existing.profile_updated_at {
+            existing.profile_updated_at = profile_updated_at;
+            dirty = true;
+        }
+
+        let saved = existing.clone();
+        if dirty {
+            self.write_file(&file)?;
+        }
+
+        Ok(Some(RemoteProfileDigestResult {
+            device: saved,
+            changed,
+            needs_avatar_fetch,
+            avatar_cleared,
+        }))
+    }
+
+    /// Commits a peer's verified avatar hash after its image file is persisted (or cleared).
+    pub fn set_peer_avatar_hash(
+        &self,
+        endpoint_id: &str,
+        avatar_hash: Option<String>,
+        avatar_updated_at: Option<u64>,
+    ) -> anyhow::Result<Option<PairedDevice>> {
+        if let Some(ref hash) = avatar_hash {
+            anyhow::ensure!(is_valid_avatar_hash(hash), "invalid peer avatar hash");
+        }
+        let _guard = self.lock_file();
+        let mut file = self.read_file()?;
+        let id = endpoint_id.to_lowercase();
+        let Some(existing) = file
+            .devices
+            .iter_mut()
+            .find(|d| d.endpoint_id.to_lowercase() == id)
+        else {
+            return Ok(None);
+        };
+        existing.avatar_hash = avatar_hash;
+        existing.avatar_updated_at = avatar_updated_at;
+        let saved = existing.clone();
+        self.write_file(&file)?;
+        Ok(Some(saved))
     }
 
     pub fn trust_paired_device(
@@ -342,6 +529,14 @@ pub struct PairedDeviceInfo {
     pub pairing_status: PairingStatus,
     #[serde(default)]
     pub trusted: bool,
+    #[serde(default)]
+    pub local_alias: Option<String>,
+    #[serde(default)]
+    pub avatar_hash: Option<String>,
+    #[serde(default)]
+    pub avatar_updated_at: Option<u64>,
+    #[serde(default)]
+    pub profile_updated_at: u64,
     pub online: bool,
 }
 
@@ -357,8 +552,20 @@ impl PairedDeviceInfo {
             relay_url: device.relay_url,
             pairing_status: device.pairing_status,
             trusted: device.trusted,
+            local_alias: device.local_alias,
+            avatar_hash: device.avatar_hash,
+            avatar_updated_at: device.avatar_updated_at,
+            profile_updated_at: device.profile_updated_at,
             online,
         }
+    }
+
+    pub fn effective_display_name(&self) -> &str {
+        self.local_alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.display_name.as_str())
     }
 }
 
@@ -380,6 +587,12 @@ pub struct DeviceInfo {
     pub display_name: String,
     pub device_type: String,
     pub os: String,
+    #[serde(default)]
+    pub avatar_hash: Option<String>,
+    #[serde(default)]
+    pub avatar_updated_at: Option<u64>,
+    #[serde(default)]
+    pub profile_updated_at: u64,
 }
 
 impl From<&DeviceIdentity> for DeviceInfo {
@@ -389,6 +602,9 @@ impl From<&DeviceIdentity> for DeviceInfo {
             display_name: id.display_name(),
             device_type: id.device_type(),
             os: id.os(),
+            avatar_hash: id.avatar_hash(),
+            avatar_updated_at: id.avatar_updated_at(),
+            profile_updated_at: id.profile_updated_at(),
         }
     }
 }
@@ -409,6 +625,10 @@ mod presence_summary_tests {
             relay_url: None,
             pairing_status: status,
             trusted: false,
+            local_alias: None,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
             online,
         }
     }
@@ -457,6 +677,10 @@ mod trust_flag_tests {
             relay_url: None,
             pairing_status: PairingStatus::Active,
             trusted: false,
+            local_alias: None,
+            avatar_hash: None,
+            avatar_updated_at: None,
+            profile_updated_at: 0,
         }
     }
 
@@ -585,5 +809,86 @@ mod trust_flag_tests {
         let repaired = store.remember(device("aaaa")).unwrap();
         assert_eq!(repaired.pairing_status, PairingStatus::Active);
         assert!(!repaired.trusted);
+    }
+
+    #[test]
+    fn rename_sets_local_alias_and_clear_restores_remote_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PairedDeviceStore::new(dir.path());
+        store.remember(device("aaaa")).unwrap();
+
+        let aliased = store.rename("aaaa", "My Office Mac").unwrap();
+        assert_eq!(aliased.display_name, "Studio Mac");
+        assert_eq!(aliased.local_alias.as_deref(), Some("My Office Mac"));
+        assert_eq!(aliased.effective_display_name(), "My Office Mac");
+
+        // Remote digest updates `display_name`, while `local_alias` remains intact.
+        let res = store
+            .apply_remote_profile_digest("aaaa", "Alice Studio", None, 100)
+            .unwrap()
+            .unwrap();
+        assert!(res.changed);
+        assert_eq!(res.device.display_name, "Alice Studio");
+        assert_eq!(res.device.local_alias.as_deref(), Some("My Office Mac"));
+        assert_eq!(res.device.effective_display_name(), "My Office Mac");
+
+        // Clearing local alias restores automatic display of remote `display_name`.
+        let cleared = store.clear_alias("aaaa").unwrap();
+        assert_eq!(cleared.local_alias, None);
+        assert_eq!(cleared.display_name, "Alice Studio");
+        assert_eq!(cleared.effective_display_name(), "Alice Studio");
+    }
+
+    #[test]
+    fn apply_remote_profile_digest_guards_monotonic_clock_and_avatar_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PairedDeviceStore::new(dir.path());
+        store.remember(device("aaaa")).unwrap();
+
+        let hash_v1 = "a".repeat(64);
+        let res1 = store
+            .apply_remote_profile_digest("aaaa", "Peer v1", Some(&hash_v1), 500)
+            .unwrap()
+            .unwrap();
+        assert!(res1.changed);
+        assert!(res1.needs_avatar_fetch);
+        assert!(!res1.avatar_cleared);
+        // Avatar hash is not committed until avatar bytes are fetched & saved.
+        assert_eq!(res1.device.avatar_hash, None);
+
+        // Stale timestamp must be ignored.
+        let stale = store
+            .apply_remote_profile_digest("aaaa", "Old Name", None, 400)
+            .unwrap()
+            .unwrap();
+        assert!(!stale.changed);
+        assert!(!stale.needs_avatar_fetch);
+        assert_eq!(stale.device.display_name, "Peer v1");
+
+        // Commit fetched avatar hash.
+        let committed = store
+            .set_peer_avatar_hash("aaaa", Some(hash_v1.clone()), Some(501))
+            .unwrap()
+            .unwrap();
+        assert_eq!(committed.avatar_hash.as_deref(), Some(hash_v1.as_str()));
+
+        // Same hash on reconnect does not trigger re-fetch.
+        let same = store
+            .apply_remote_profile_digest("aaaa", "Peer v1", Some(&hash_v1), 500)
+            .unwrap()
+            .unwrap();
+        assert!(!same.changed);
+        assert!(!same.needs_avatar_fetch);
+
+        // Remote clears avatar -> `avatar_cleared = true` and `avatar_hash = None`.
+        let cleared = store
+            .apply_remote_profile_digest("aaaa", "Peer v2", None, 600)
+            .unwrap()
+            .unwrap();
+        assert!(cleared.changed);
+        assert!(cleared.avatar_cleared);
+        assert!(!cleared.needs_avatar_fetch);
+        assert_eq!(cleared.device.avatar_hash, None);
+        assert_eq!(cleared.device.display_name, "Peer v2");
     }
 }
