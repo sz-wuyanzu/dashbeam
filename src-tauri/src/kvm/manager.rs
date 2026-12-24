@@ -87,6 +87,21 @@ struct ActiveRemoteTrack {
     virtual_y: f64,
 }
 
+/// Tracks which endpoint owns a currently pressed physical key so every key-up
+/// and auto-repeat routes back to the exact endpoint & mapped HID code chosen
+/// at key-down time (preventing stuck modifiers across screen transitions and
+/// live `swap_cmd_ctrl` toggles).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeyOwner {
+    /// Key-down was delivered to the local OS; key-up must pass through locally.
+    Local,
+    /// Key-down was forwarded to `remote_id` as `mapped_hid`.
+    Remote { remote_id: String, mapped_hid: u16 },
+    /// Trigger key of a swallowed global hotkey (e.g. `S` in `Ctrl+Alt+S` or `Esc`
+    /// in Panic); its matching release must also be swallowed.
+    SwallowedHotkey,
+}
+
 /// Fast synchronous state accessed directly from the OS input-hook thread.
 struct CaptureRuntimeState {
     local_os: KvmOs,
@@ -97,6 +112,7 @@ struct CaptureRuntimeState {
     panic_chord: Option<HotkeyChord>,
     remotes: Vec<RemoteCanvasSnapshot>,
     held_local_keys: HashSet<u16>,
+    active_key_owners: HashMap<u16, KeyOwner>,
     edge_dwell: Option<EdgeDwellState>,
     crossing_pending: Option<Instant>,
     reentry_cooldown_until: Option<Instant>,
@@ -117,6 +133,7 @@ impl CaptureRuntimeState {
             preferences: prefs,
             remotes: Vec::new(),
             held_local_keys: HashSet::new(),
+            active_key_owners: HashMap::new(),
             edge_dwell: None,
             crossing_pending: None,
             reentry_cooldown_until: None,
@@ -130,6 +147,40 @@ impl CaptureRuntimeState {
         self.panic_chord = HotkeyChord::parse(&prefs.panic_hotkey);
         self.preferences = prefs;
     }
+
+    /// Removes `KeyOwner::Remote` entries (for a specific remote or all remotes)
+    /// along with their matching entries in `held_local_keys`, while preserving
+    /// keys still physically owned by the local OS.
+    fn clear_remote_key_owners(&mut self, remote_id: Option<&str>) -> usize {
+        let mut removed = Vec::new();
+        self.active_key_owners.retain(|&hid, owner| {
+            let should_remove = match owner {
+                KeyOwner::Remote { remote_id: rid, .. } => {
+                    remote_id.is_none_or(|target| rid == target)
+                }
+                KeyOwner::Local | KeyOwner::SwallowedHotkey => false,
+            };
+            if should_remove {
+                removed.push(hid);
+            }
+            !should_remove
+        });
+        for hid in &removed {
+            self.held_local_keys.remove(hid);
+        }
+        removed.len()
+    }
+
+    fn clear_all_key_state(&mut self) -> usize {
+        let count = self.active_key_owners.len().max(self.held_local_keys.len());
+        self.active_key_owners.clear();
+        self.held_local_keys.clear();
+        count
+    }
+}
+
+fn should_inject_controlled_input_batch(screen_active: bool) -> bool {
+    screen_active
 }
 
 enum ControllerSignal {
@@ -149,6 +200,7 @@ enum ControllerSignal {
     },
     QuickSwitch,
     PanicRelease,
+    ReleaseRemoteHeld,
     ForwardInput(KvmInputEvent),
     ManualSwitch {
         remote_id: String,
@@ -916,7 +968,7 @@ impl KvmManager {
         cap.active_remote = None;
         cap.edge_dwell = None;
         cap.crossing_pending = None;
-        cap.held_local_keys.clear();
+        cap.clear_all_key_state();
     }
 
     fn stop_active_controlled(&self, keep_android: bool) {
@@ -1092,7 +1144,7 @@ impl KvmManager {
                         let (active_remote, local_center) = {
                             let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
                             cap.local_screen_locked = true;
-                            cap.held_local_keys.clear();
+                            cap.clear_all_key_state();
                             cap.edge_dwell = None;
                             cap.crossing_pending = None;
                             let center = (
@@ -1123,7 +1175,7 @@ impl KvmManager {
                         {
                             let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
                             cap.local_screen_locked = false;
-                            cap.held_local_keys.clear();
+                            cap.clear_all_key_state();
                             cap.edge_dwell = None;
                             cap.crossing_pending = None;
                             cap.reentry_cooldown_until = None;
@@ -1138,7 +1190,42 @@ impl KvmManager {
                         last_secure_input_check = Instant::now();
                         let current_secure_input = backend::detect_secure_input();
                         if current_secure_input != last_secure_input {
-                            last_secure_input = current_secure_input;
+                            let entered_secure = !last_secure_input.0 && current_secure_input.0;
+                            last_secure_input = current_secure_input.clone();
+                            if entered_secure {
+                                let (active_remote, local_center, cleared) = {
+                                    let mut cap = self
+                                        .capture_state
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    let cleared = cap.clear_all_key_state();
+                                    cap.edge_dwell = None;
+                                    let center = (
+                                        cap.local_rect.width as f64 / 2.0,
+                                        cap.local_rect.height as f64 / 2.0,
+                                    );
+                                    (cap.active_remote.clone(), center, cleared)
+                                };
+                                tracing::warn!(
+                                    app = ?current_secure_input.1,
+                                    cleared_keys = cleared,
+                                    controlling_remote = active_remote.is_some(),
+                                    "OS Secure Input activated; clearing held KVM key state"
+                                );
+                                if let Some(active) = active_remote {
+                                    self.leave_remote_screen(
+                                        &mut active_link,
+                                        &active.remote_id,
+                                        active.edge_on_local,
+                                        local_center,
+                                        50.0,
+                                        false,
+                                    )
+                                    .await;
+                                } else {
+                                    self.set_local_suppression(false, None);
+                                }
+                            }
                             let mgr_broadcast = Arc::clone(&self);
                             tauri::async_runtime::spawn(async move {
                                 mgr_broadcast.broadcast_state().await;
@@ -1268,6 +1355,11 @@ impl KvmManager {
             ControllerSignal::PanicRelease | ControllerSignal::ManualRelease => {
                 self.perform_controller_release(active_link).await;
             }
+            ControllerSignal::ReleaseRemoteHeld => {
+                if let Some(link) = active_link.as_ref() {
+                    let _ = link.outbound_tx.send(KvmControlMessage::ReleaseAllKeys);
+                }
+            }
             ControllerSignal::RemoteDisconnected { remote_id } => {
                 if active_link
                     .as_ref()
@@ -1297,12 +1389,19 @@ impl KvmManager {
         self: &Arc<Self>,
         active_link: &mut Option<ActiveControllerLink>,
     ) {
-        let active = {
+        let (active, cleared) = {
             let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
             cap.edge_dwell = None;
             cap.crossing_pending = None;
-            cap.active_remote.take()
+            let cleared = cap.clear_remote_key_owners(None);
+            (cap.active_remote.take(), cleared)
         };
+        if cleared > 0 {
+            tracing::debug!(
+                cleared_keys = cleared,
+                "Cleared remote key owners during controller release"
+            );
+        }
         self.set_local_suppression(false, None);
 
         if let Some(link) = active_link.take() {
@@ -1493,8 +1592,17 @@ impl KvmManager {
 
         // Publish active_remote BEFORE enabling local suppression so the hook
         // thread can never observe `suppressed == true` with `active_remote == None`.
-        {
+        let cleared_stale = {
             let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
+            let switching_peer = cap
+                .active_remote
+                .as_ref()
+                .is_some_and(|prev| prev.remote_id != link.peer_id);
+            let cleared = if switching_peer {
+                cap.clear_remote_key_owners(None)
+            } else {
+                0
+            };
             cap.edge_dwell = None;
             cap.crossing_pending = None;
             cap.reentry_cooldown_until = None;
@@ -1506,6 +1614,14 @@ impl KvmManager {
                 virtual_x,
                 virtual_y,
             });
+            cleared
+        };
+        if cleared_stale > 0 {
+            tracing::debug!(
+                peer = %link.peer_id,
+                cleared_keys = cleared_stale,
+                "Cleared stale remote key owners before entering new remote screen"
+            );
         }
 
         self.set_local_suppression(true, Some(anchor));
@@ -1545,13 +1661,21 @@ impl KvmManager {
         disconnect: bool,
     ) {
         let prefs = self.current_preferences();
-        {
+        let cleared = {
             let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
             cap.active_remote = None;
             cap.edge_dwell = None;
             cap.crossing_pending = None;
             cap.reentry_cooldown_until =
                 Some(Instant::now() + Duration::from_millis(EDGE_REENTRY_COOLDOWN_MS));
+            cap.clear_remote_key_owners(Some(remote_id))
+        };
+        if cleared > 0 {
+            tracing::debug!(
+                peer = %remote_id,
+                cleared_keys = cleared,
+                "Cleared remote key owners when leaving remote screen"
+            );
         }
         self.set_local_suppression(false, Some(local_return));
 
@@ -1696,13 +1820,40 @@ impl KvmManager {
 
         let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<KvmControlMessage>();
 
+        let mgr_writer = Arc::clone(self);
+        let peer_id_for_writer = remote_id.to_string();
+        let peer_name_for_writer = peer_name.clone();
+        let writer_conn = conn.clone();
         let writer_task = tauri::async_runtime::spawn(async move {
+            let mut write_error: Option<String> = None;
             while let Some(msg) = outbound_rx.recv().await {
-                if write_kvm_message(&mut send, &msg).await.is_err() {
+                if let Err(err) = write_kvm_message(&mut send, &msg).await {
+                    tracing::warn!(
+                        peer = %peer_id_for_writer,
+                        %err,
+                        "KVM outbound write failed; closing connection to release remote control"
+                    );
+                    write_error = Some(err.to_string());
                     break;
                 }
             }
             let _ = send.finish();
+            if let Some(err_msg) = write_error {
+                let reason = writer_conn
+                    .close_reason()
+                    .map(|r| r.to_string())
+                    .unwrap_or_else(|| format!("write failed: {err_msg}"));
+                if writer_conn.close_reason().is_none() {
+                    writer_conn.close(0u32.into(), b"kvm_write_failed");
+                }
+                mgr_writer
+                    .handle_remote_peer_disconnected(
+                        &peer_id_for_writer,
+                        &peer_name_for_writer,
+                        Some(reason),
+                    )
+                    .await;
+            }
         });
 
         let mgr_reader = Arc::clone(self);
@@ -1863,6 +2014,7 @@ impl KvmManager {
                             cap.active_remote = None;
                             cap.edge_dwell = None;
                             cap.crossing_pending = None;
+                            cap.clear_remote_key_owners(Some(&peer_id_for_keepalive));
                             (true, center)
                         } else {
                             (false, center)
@@ -1964,8 +2116,10 @@ impl KvmManager {
                 cap.active_remote = None;
                 cap.edge_dwell = None;
                 cap.crossing_pending = None;
+                cap.clear_remote_key_owners(Some(peer_id));
                 (true, center)
             } else {
+                cap.clear_remote_key_owners(Some(peer_id));
                 (false, center)
             }
         };
@@ -2300,8 +2454,10 @@ impl KvmManager {
                 cancel_res = &mut cancel_rx => {
                     let reason = cancel_res
                         .unwrap_or_else(|_| KVM_DISCONNECT_REASON_HOST_MANUAL.to_string());
-                    let live_metrics = backend::primary_screen_metrics();
-                    backend::release_all_held(live_metrics, &mut held);
+                    if self.is_active_controlled_session(session_id) {
+                        let live_metrics = backend::primary_screen_metrics();
+                        backend::release_all_held(live_metrics, &mut held);
+                    }
                     send_final_message_and_close(
                         &mut send,
                         &incoming.connection,
@@ -2320,7 +2476,9 @@ impl KvmManager {
                             peer = %incoming.peer_endpoint_id,
                             "Controlled session moved off console or entered secure desktop; releasing held keys and pausing KVM session"
                         );
-                        backend::release_all_held(last_reported_metrics, &mut held);
+                        if self.is_active_controlled_session(session_id) {
+                            backend::release_all_held(last_reported_metrics, &mut held);
+                        }
                         send_final_message_and_close(
                             &mut send,
                             &incoming.connection,
@@ -2337,7 +2495,16 @@ impl KvmManager {
                         last_secure_input_check = Instant::now();
                         let current_secure_input = backend::detect_secure_input();
                         if current_secure_input != last_secure_input {
-                            last_secure_input = current_secure_input;
+                            let entered_secure = !last_secure_input.0 && current_secure_input.0;
+                            last_secure_input = current_secure_input.clone();
+                            if entered_secure && self.is_active_controlled_session(session_id) {
+                                tracing::warn!(
+                                    peer = %incoming.peer_endpoint_id,
+                                    app = ?current_secure_input.1,
+                                    "Controlled host entered OS Secure Input; releasing all held keys"
+                                );
+                                backend::release_all_held(last_reported_metrics, &mut held);
+                            }
                             let mgr_broadcast = Arc::clone(&self);
                             tauri::async_runtime::spawn(async move {
                                 mgr_broadcast.broadcast_state().await;
@@ -2395,14 +2562,26 @@ impl KvmManager {
                     {
                         tracing::warn!(
                             peer = %incoming.peer_endpoint_id,
-                            "KVM watchdog timeout reached; releasing all held keys and buttons"
+                            "KVM watchdog timeout reached; releasing all held keys and disconnecting session"
                         );
-                        backend::release_all_held(last_reported_metrics, &mut held);
-                        screen_active = false;
+                        if self.is_active_controlled_session(session_id) {
+                            backend::release_all_held(last_reported_metrics, &mut held);
+                        }
                         if self.is_active_controlled_session(session_id) {
                             self.set_session_status(KvmActiveSessionStatus::default())
                                 .await;
                         }
+                        send_final_message_and_close(
+                            &mut send,
+                            &incoming.connection,
+                            &KvmControlMessage::Disconnect {
+                                reason: "watchdog timeout".to_string(),
+                            },
+                            0,
+                            b"watchdog timeout",
+                        )
+                        .await;
+                        break;
                     }
                 }
                 msg = read_kvm_message(&mut recv) => {
@@ -2467,9 +2646,12 @@ impl KvmManager {
                             }
                             backend::wake_display(true);
                             last_activity = Instant::now();
+                            let live_metrics = backend::primary_screen_metrics();
+                            if self.is_active_controlled_session(session_id) {
+                                backend::release_all_held(live_metrics, &mut held);
+                            }
                             screen_active = true;
                             last_entry_edge = entry_edge;
-                            let live_metrics = backend::primary_screen_metrics();
                             if screen_metrics_changed(last_reported_metrics, live_metrics) {
                                 remap_held_pointer_for_metrics(
                                     &mut held,
@@ -2545,6 +2727,14 @@ impl KvmManager {
                             .await;
                         }
                         Ok(KvmControlMessage::InputBatch { events, .. }) => {
+                            if !should_inject_controlled_input_batch(screen_active) {
+                                tracing::debug!(
+                                    peer = %incoming.peer_endpoint_id,
+                                    count = events.len(),
+                                    "Dropping InputBatch while controlled screen is inactive"
+                                );
+                                continue;
+                            }
                             backend::wake_display(false);
                             last_activity = Instant::now();
                             let live_metrics = backend::primary_screen_metrics();
@@ -2683,10 +2873,9 @@ impl KvmManager {
             }
         }
 
-        // Guaranteed safety cleanup: NEVER leave any key or button pressed.
-        let live_metrics = backend::primary_screen_metrics();
-        backend::release_all_held(live_metrics, &mut held);
-
+        // Guaranteed safety cleanup: NEVER leave any key or button pressed,
+        // while ensuring a replaced older session draining asynchronously does
+        // not release keys held by the newer active session.
         let was_current_session = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let active_id = st.active_controlled.as_ref().map(|c| c.session_id);
@@ -2698,6 +2887,8 @@ impl KvmManager {
             }
         };
         if was_current_session {
+            let live_metrics = backend::primary_screen_metrics();
+            backend::release_all_held(live_metrics, &mut held);
             self.set_session_status(KvmActiveSessionStatus::default())
                 .await;
         }
@@ -2741,7 +2932,43 @@ fn handle_captured_event(
         return false;
     }
 
-    // Track local keys & evaluate highest-priority Panic / Quick-Switch hotkeys first.
+    // Handle platform capture resets (tap disabled / recreated) before anything else.
+    if let KvmCapturedEvent::ResetState { reason } = event {
+        let cleared = state.clear_all_key_state();
+        state.edge_dwell = None;
+        let had_remote = state.active_remote.is_some();
+        tracing::warn!(
+            reason,
+            cleared_keys = cleared,
+            had_remote,
+            "KVM capture state reset requested; clearing tracked key ownership"
+        );
+        if had_remote {
+            let _ = sig_tx.send(ControllerSignal::ReleaseRemoteHeld);
+        }
+        return false;
+    }
+
+    // Route macOS CapsLock toggle through `active_remote` rather than `suppression`.
+    if let KvmCapturedEvent::CapsLockToggle = event {
+        if state.active_remote.is_some() {
+            let _ = sig_tx.send(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+                hid_usage: keymap::HID_CAPSLOCK,
+                pressed: true,
+                repeat: false,
+            }));
+            let _ = sig_tx.send(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+                hid_usage: keymap::HID_CAPSLOCK,
+                pressed: false,
+                repeat: false,
+            }));
+            return true;
+        }
+        return false;
+    }
+
+    // Ownership-aware keyboard routing: every key-up and auto-repeat returns to the
+    // exact endpoint & mapped HID code recorded at key-down time.
     if let KvmCapturedEvent::Key {
         hid_usage,
         pressed,
@@ -2757,6 +2984,16 @@ fn handle_captured_event(
                 state.active_remote = None;
                 state.edge_dwell = None;
                 state.crossing_pending = None;
+                let cleared = state.clear_remote_key_owners(None);
+                // Keep any `KeyOwner::Local` modifiers intact so their upcoming
+                // releases still reach the local OS; swallow the Panic trigger key.
+                state
+                    .active_key_owners
+                    .insert(hid_usage, KeyOwner::SwallowedHotkey);
+                state.held_local_keys.insert(hid_usage);
+                if cleared > 0 {
+                    tracing::debug!(cleared_keys = cleared, "Panic hotkey cleared remote keys");
+                }
                 drop(state);
                 suppression.set_suppressed(false, None);
                 let _ = sig_tx.send(ControllerSignal::PanicRelease);
@@ -2769,16 +3006,91 @@ fn handle_captured_event(
                     .as_ref()
                     .is_some_and(|chord| chord.matches(&state.held_local_keys, hid_usage))
             {
+                state
+                    .active_key_owners
+                    .insert(hid_usage, KeyOwner::SwallowedHotkey);
+                state.held_local_keys.insert(hid_usage);
                 let _ = sig_tx.send(ControllerSignal::QuickSwitch);
                 return true;
             }
+
+            state.held_local_keys.insert(hid_usage);
+            let active = state
+                .active_remote
+                .as_ref()
+                .map(|a| (a.remote_id.clone(), a.remote_os));
+            if let Some((remote_id, remote_os)) = active {
+                let mapped = keymap::remap_hid_for_os(
+                    hid_usage,
+                    state.local_os,
+                    remote_os,
+                    state.preferences.swap_cmd_ctrl,
+                );
+                state.active_key_owners.insert(
+                    hid_usage,
+                    KeyOwner::Remote {
+                        remote_id,
+                        mapped_hid: mapped,
+                    },
+                );
+                let _ = sig_tx.send(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+                    hid_usage: mapped,
+                    pressed: true,
+                    repeat: false,
+                }));
+                return true;
+            }
+            state.active_key_owners.insert(hid_usage, KeyOwner::Local);
+            return false;
         }
 
-        if pressed {
-            state.held_local_keys.insert(hid_usage);
-        } else {
-            state.held_local_keys.remove(&hid_usage);
+        if pressed && repeat {
+            return match state.active_key_owners.get(&hid_usage).cloned() {
+                Some(KeyOwner::SwallowedHotkey) => true,
+                Some(KeyOwner::Local) | None => false,
+                Some(KeyOwner::Remote {
+                    remote_id,
+                    mapped_hid,
+                }) => {
+                    if state
+                        .active_remote
+                        .as_ref()
+                        .is_some_and(|a| a.remote_id == remote_id)
+                    {
+                        let _ = sig_tx.send(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+                            hid_usage: mapped_hid,
+                            pressed: true,
+                            repeat: true,
+                        }));
+                    }
+                    true
+                }
+            };
         }
+
+        // Key-up (`!pressed`): always route strictly to the recorded owner.
+        state.held_local_keys.remove(&hid_usage);
+        return match state.active_key_owners.remove(&hid_usage) {
+            Some(KeyOwner::SwallowedHotkey) => true,
+            Some(KeyOwner::Local) | None => false,
+            Some(KeyOwner::Remote {
+                remote_id,
+                mapped_hid,
+            }) => {
+                if state
+                    .active_remote
+                    .as_ref()
+                    .is_some_and(|a| a.remote_id == remote_id)
+                {
+                    let _ = sig_tx.send(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+                        hid_usage: mapped_hid,
+                        pressed: false,
+                        repeat: false,
+                    }));
+                }
+                true
+            }
+        };
     }
 
     // Branch A: Actively controlling a remote screen -> swallow & forward!
@@ -2870,22 +3182,12 @@ fn handle_captured_event(
                     precise,
                 }));
             }
-            KvmCapturedEvent::Key {
-                hid_usage,
-                pressed,
-                repeat,
-            } => {
-                let mapped = keymap::remap_hid_for_os(
-                    hid_usage,
-                    state.local_os,
-                    active.remote_os,
-                    state.preferences.swap_cmd_ctrl,
-                );
-                let _ = sig_tx.send(ControllerSignal::ForwardInput(KvmInputEvent::Key {
-                    hid_usage: mapped,
-                    pressed,
-                    repeat,
-                }));
+            KvmCapturedEvent::Key { .. }
+            | KvmCapturedEvent::CapsLockToggle
+            | KvmCapturedEvent::ResetState { .. } => {
+                // Already handled above via ownership-aware routing.
+                state.active_remote = Some(active);
+                return false;
             }
         }
 

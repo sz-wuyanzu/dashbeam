@@ -255,11 +255,6 @@ pub fn apply_cursor_capture_mode(_suppressed: bool, anchor: Option<(f64, f64)>) 
     if let Some(ref state) = hook_state {
         state.refresh_scale();
         *state.last_raw_abs.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        state
-            .held_keys
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
     }
     if let Some((x, y)) = anchor {
         warp_cursor_logical(x, y);
@@ -565,7 +560,7 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
     let extended = (info.flags.0 & LLKHF_EXTENDED.0) != 0;
     let scancode = (info.scanCode & 0xFF) as u16;
     let hid_usage = keymap::windows_scancode_to_hid(scancode, extended)
-        .or_else(|| keymap::windows_vk_fallback_to_hid(info.vkCode));
+        .or_else(|| keymap::windows_vk_fallback_to_hid_with_extended(info.vkCode, extended));
     if let Some(hid_usage) = hid_usage {
         let repeat = {
             let mut held = state.held_keys.lock().unwrap_or_else(|e| e.into_inner());
@@ -581,7 +576,10 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
             pressed,
             repeat,
         });
-        if swallow || state.suppression.is_suppressed() {
+        // For keyboard events, `handle_captured_event` is the single authority on
+        // ownership so a key-up for a `KeyOwner::Local` modifier always reaches
+        // the local OS even while pointer suppression is active.
+        if swallow {
             return LRESULT(1);
         }
     }

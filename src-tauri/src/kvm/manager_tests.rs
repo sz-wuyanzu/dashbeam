@@ -795,3 +795,350 @@ fn take_text_input_tx_requires_controlling_phase_and_channel() {
         if text == "482910"
     ));
 }
+
+fn make_remote_track(remote_id: &str, remote_os: KvmOs) -> ActiveRemoteTrack {
+    ActiveRemoteTrack {
+        remote_id: remote_id.to_string(),
+        remote_os,
+        edge_on_local: KvmEdge::Right,
+        remote_rect: ScreenRect {
+            id: remote_id.to_string(),
+            x: 1512,
+            y: 0,
+            width: 1707,
+            height: 960,
+        },
+        virtual_x: 1900.0,
+        virtual_y: 400.0,
+    }
+}
+
+#[test]
+fn quick_switch_local_to_remote_routes_modifier_ups_to_local() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut cap = CaptureRuntimeState::new();
+    cap.preferences.enabled = true;
+    cap.preferences.role = KvmRole::Controller;
+    cap.local_os = KvmOs::Macos;
+    let shared = Arc::new(StdMutex::new(cap));
+    let suppression = backend::CaptureSuppressionState::new_for_test(false);
+
+    // Press Ctrl, Alt on local OS
+    assert!(!handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: keymap::HID_LCTRL,
+            pressed: true,
+            repeat: false,
+        },
+    ));
+    assert!(!handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: keymap::HID_LALT,
+            pressed: true,
+            repeat: false,
+        },
+    ));
+
+    // Press S -> triggers QuickSwitch and swallows S down
+    assert!(handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: 0x16,
+            pressed: true,
+            repeat: false,
+        },
+    ));
+    assert!(matches!(rx.try_recv(), Ok(ControllerSignal::QuickSwitch)));
+
+    // Simulate async enter_remote_screen finishing before user releases keys
+    shared.lock().unwrap().active_remote = Some(make_remote_track("win-1", KvmOs::Windows));
+    suppression.set_suppressed(true, Some((756.0, 490.0)));
+
+    // S up must be swallowed (never leaked to remote or local)
+    assert!(handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: 0x16,
+            pressed: false,
+            repeat: false,
+        },
+    ));
+    assert!(rx.try_recv().is_err());
+
+    // Alt up and Ctrl up must pass through to local OS (return false) and NOT be sent to remote
+    assert!(!handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: keymap::HID_LALT,
+            pressed: false,
+            repeat: false,
+        },
+    ));
+    assert!(!handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: keymap::HID_LCTRL,
+            pressed: false,
+            repeat: false,
+        },
+    ));
+    assert!(rx.try_recv().is_err());
+
+    let st = shared.lock().unwrap();
+    assert!(st.held_local_keys.is_empty());
+    assert!(st.active_key_owners.is_empty());
+}
+
+#[test]
+fn swap_cmd_ctrl_toggle_while_held_keeps_original_remote_mapping() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut cap = CaptureRuntimeState::new();
+    cap.preferences.enabled = true;
+    cap.preferences.role = KvmRole::Controller;
+    cap.preferences.swap_cmd_ctrl = true;
+    cap.local_os = KvmOs::Macos;
+    cap.active_remote = Some(make_remote_track("win-1", KvmOs::Windows));
+    let shared = Arc::new(StdMutex::new(cap));
+    let suppression = backend::CaptureSuppressionState::new_for_test(true);
+
+    // Press Cmd on macOS -> remapped to LCTRL on Windows
+    assert!(handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: keymap::HID_LGUI,
+            pressed: true,
+            repeat: false,
+        },
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+            hid_usage,
+            pressed: true,
+            repeat: false,
+        })) if hid_usage == keymap::HID_LCTRL
+    ));
+
+    // Toggle swap_cmd_ctrl off while Cmd is still held down
+    {
+        let mut st = shared.lock().unwrap();
+        let mut prefs = st.preferences.clone();
+        prefs.swap_cmd_ctrl = false;
+        st.update_preferences(prefs);
+    }
+
+    // Auto-repeat and release must still use original mapped HID_LCTRL
+    assert!(handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: keymap::HID_LGUI,
+            pressed: true,
+            repeat: true,
+        },
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+            hid_usage,
+            pressed: true,
+            repeat: true,
+        })) if hid_usage == keymap::HID_LCTRL
+    ));
+
+    assert!(handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: keymap::HID_LGUI,
+            pressed: false,
+            repeat: false,
+        },
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+            hid_usage,
+            pressed: false,
+            repeat: false,
+        })) if hid_usage == keymap::HID_LCTRL
+    ));
+    assert!(shared.lock().unwrap().active_key_owners.is_empty());
+}
+
+#[test]
+fn edge_crossing_while_holding_modifier_preserves_local_ownership() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut cap = CaptureRuntimeState::new();
+    cap.preferences.enabled = true;
+    cap.preferences.role = KvmRole::Controller;
+    cap.local_os = KvmOs::Macos;
+    let shared = Arc::new(StdMutex::new(cap));
+    let suppression = backend::CaptureSuppressionState::new_for_test(false);
+
+    // Hold Shift on local OS
+    assert!(!handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: keymap::HID_LSHIFT,
+            pressed: true,
+            repeat: false,
+        },
+    ));
+
+    // Cross into remote
+    shared.lock().unwrap().active_remote = Some(make_remote_track("win-1", KvmOs::Windows));
+    suppression.set_suppressed(true, Some((756.0, 490.0)));
+
+    // Release Shift -> must pass through locally and never leak to remote
+    assert!(!handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::Key {
+            hid_usage: keymap::HID_LSHIFT,
+            pressed: false,
+            repeat: false,
+        },
+    ));
+    assert!(rx.try_recv().is_err());
+
+    let st = shared.lock().unwrap();
+    assert!(st.held_local_keys.is_empty());
+    assert!(st.active_key_owners.is_empty());
+}
+
+#[test]
+fn clear_remote_key_owners_preserves_local_owners() {
+    let mut cap = CaptureRuntimeState::new();
+    cap.held_local_keys.insert(keymap::HID_LCTRL);
+    cap.active_key_owners
+        .insert(keymap::HID_LCTRL, KeyOwner::Local);
+
+    cap.held_local_keys.insert(keymap::HID_LALT);
+    cap.active_key_owners.insert(
+        keymap::HID_LALT,
+        KeyOwner::Remote {
+            remote_id: "win-1".to_string(),
+            mapped_hid: keymap::HID_LALT,
+        },
+    );
+
+    let cleared = cap.clear_remote_key_owners(Some("win-1"));
+    assert_eq!(cleared, 1);
+    assert!(cap.held_local_keys.contains(&keymap::HID_LCTRL));
+    assert_eq!(
+        cap.active_key_owners.get(&keymap::HID_LCTRL),
+        Some(&KeyOwner::Local)
+    );
+    assert!(!cap.held_local_keys.contains(&keymap::HID_LALT));
+    assert!(!cap.active_key_owners.contains_key(&keymap::HID_LALT));
+}
+
+#[test]
+fn reset_state_clears_held_keys_and_emits_release_remote() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut cap = CaptureRuntimeState::new();
+    cap.preferences.enabled = true;
+    cap.preferences.role = KvmRole::Controller;
+    cap.active_remote = Some(make_remote_track("win-1", KvmOs::Windows));
+    cap.held_local_keys.insert(keymap::HID_LCTRL);
+    cap.active_key_owners.insert(
+        keymap::HID_LCTRL,
+        KeyOwner::Remote {
+            remote_id: "win-1".to_string(),
+            mapped_hid: keymap::HID_LCTRL,
+        },
+    );
+    let shared = Arc::new(StdMutex::new(cap));
+    let suppression = backend::CaptureSuppressionState::new_for_test(true);
+
+    let swallowed = handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::ResetState {
+            reason: "macos_tap_disabled_timeout",
+        },
+    );
+    assert!(!swallowed);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ControllerSignal::ReleaseRemoteHeld)
+    ));
+    let st = shared.lock().unwrap();
+    assert!(st.held_local_keys.is_empty());
+    assert!(st.active_key_owners.is_empty());
+}
+
+#[test]
+fn caps_lock_toggle_routes_via_active_remote_not_suppression_flag() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut cap = CaptureRuntimeState::new();
+    cap.preferences.enabled = true;
+    cap.preferences.role = KvmRole::Controller;
+    cap.active_remote = Some(make_remote_track("win-1", KvmOs::Windows));
+    let shared = Arc::new(StdMutex::new(cap));
+    // Simulate enter_remote_screen race where active_remote is set BEFORE suppression flips true.
+    let suppression = backend::CaptureSuppressionState::new_for_test(false);
+
+    assert!(handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::CapsLockToggle,
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+            hid_usage,
+            pressed: true,
+            repeat: false,
+        })) if hid_usage == keymap::HID_CAPSLOCK
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ControllerSignal::ForwardInput(KvmInputEvent::Key {
+            hid_usage,
+            pressed: false,
+            repeat: false,
+        })) if hid_usage == keymap::HID_CAPSLOCK
+    ));
+
+    // When controlling local screen, CapsLockToggle passes through locally even if suppression is stale true.
+    shared.lock().unwrap().active_remote = None;
+    suppression.set_suppressed(true, None);
+    assert!(!handle_captured_event(
+        &shared,
+        &suppression,
+        &tx,
+        KvmCapturedEvent::CapsLockToggle,
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn controlled_input_batch_ignored_when_screen_inactive() {
+    assert!(!should_inject_controlled_input_batch(false));
+    assert!(should_inject_controlled_input_batch(true));
+}

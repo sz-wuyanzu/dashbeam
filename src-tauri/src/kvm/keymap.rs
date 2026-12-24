@@ -162,21 +162,29 @@ pub fn windows_scancode_to_hid(scancode: u16, extended: bool) -> Option<u16> {
 }
 
 /// Fallback mapping from Win32 `KBDLLHOOKSTRUCT.vkCode` when a keyboard driver,
-/// IME, or virtual input omits a standard PS/2 scancode.
+/// IME, or virtual input omits a standard PS/2 scancode. Uses `extended` to
+/// disambiguate generic `VK_CONTROL`/`VK_MENU` right-side modifiers.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn windows_vk_fallback_to_hid(vk_code: u32) -> Option<u16> {
+pub fn windows_vk_fallback_to_hid_with_extended(vk_code: u32, extended: bool) -> Option<u16> {
     match vk_code {
         0xA0 | 0x10 => Some(HID_LSHIFT), // VK_LSHIFT / VK_SHIFT
         0xA1 => Some(HID_RSHIFT),        // VK_RSHIFT
-        0xA2 | 0x11 => Some(HID_LCTRL),  // VK_LCONTROL / VK_CONTROL
+        0xA2 => Some(HID_LCTRL),         // VK_LCONTROL
         0xA3 => Some(HID_RCTRL),         // VK_RCONTROL
-        0xA4 | 0x12 => Some(HID_LALT),   // VK_LMENU / VK_MENU
+        0x11 => Some(if extended { HID_RCTRL } else { HID_LCTRL }), // VK_CONTROL
+        0xA4 => Some(HID_LALT),          // VK_LMENU
         0xA5 => Some(HID_RALT),          // VK_RMENU
+        0x12 => Some(if extended { HID_RALT } else { HID_LALT }), // VK_MENU
         0x5B => Some(HID_LGUI),          // VK_LWIN
         0x5C => Some(HID_RGUI),          // VK_RWIN
         0x0D => Some(0x28),              // VK_RETURN
         _ => None,
     }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn windows_vk_fallback_to_hid(vk_code: u32) -> Option<u16> {
+    windows_vk_fallback_to_hid_with_extended(vk_code, false)
 }
 
 /// Returns true if the USB HID usage represents a left/right modifier key.
@@ -453,5 +461,25 @@ mod tests {
         assert!(is_modifier_hid(HID_LCTRL));
         assert!(is_modifier_hid(HID_RGUI));
         assert!(!is_modifier_hid(0x28)); // Enter
+    }
+
+    #[test]
+    fn windows_vk_fallback_disambiguates_generic_ctrl_and_alt_by_extended_flag() {
+        assert_eq!(
+            windows_vk_fallback_to_hid_with_extended(0x11, false),
+            Some(HID_LCTRL)
+        );
+        assert_eq!(
+            windows_vk_fallback_to_hid_with_extended(0x11, true),
+            Some(HID_RCTRL)
+        );
+        assert_eq!(
+            windows_vk_fallback_to_hid_with_extended(0x12, false),
+            Some(HID_LALT)
+        );
+        assert_eq!(
+            windows_vk_fallback_to_hid_with_extended(0x12, true),
+            Some(HID_RALT)
+        );
     }
 }

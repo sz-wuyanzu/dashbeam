@@ -624,6 +624,21 @@ struct TapContext {
     suppression: Arc<CaptureSuppressionState>,
     stop_requested: Arc<AtomicBool>,
     tap_port: AtomicI64,
+    modifier_held_mask: AtomicI64,
+}
+
+fn modifier_bit_for_keycode(keycode: u16) -> Option<i64> {
+    match keycode {
+        0x3B => Some(1 << 0), // LCTRL
+        0x3E => Some(1 << 1), // RCTRL
+        0x38 => Some(1 << 2), // LSHIFT
+        0x3C => Some(1 << 3), // RSHIFT
+        0x3A => Some(1 << 4), // LALT
+        0x3D => Some(1 << 5), // RALT
+        0x37 => Some(1 << 6), // LCMD
+        0x36 => Some(1 << 7), // RCMD
+        _ => None,
+    }
 }
 
 fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> &str {
@@ -690,6 +705,13 @@ fn event_tap_callback_inner(
         if !raw_tap.is_null() {
             unsafe { CGEventTapEnable(raw_tap, true) };
         }
+        ctx.modifier_held_mask.store(0, Ordering::Release);
+        let reason = if event_type == EV_TAP_DISABLED_BY_TIMEOUT {
+            "macos_tap_disabled_timeout"
+        } else {
+            "macos_tap_disabled_user_input"
+        };
+        let _ = (ctx.callback)(KvmCapturedEvent::ResetState { reason });
         return event;
     }
 
@@ -781,39 +803,39 @@ fn event_tap_callback_inner(
                 unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_EVENT_KEYCODE) } as u16;
             if keycode == 0x39 {
                 // macOS emits a single EV_FLAGS_CHANGED per CapsLock toggle.
-                // When controlling a remote machine, forward a clean press+release tap
-                // and swallow the local event so the local Mac's CapsLock/IME does not flip.
-                if ctx.suppression.is_suppressed() {
-                    let _ = (ctx.callback)(KvmCapturedEvent::Key {
-                        hid_usage: keymap::HID_CAPSLOCK,
-                        pressed: true,
-                        repeat: false,
-                    });
-                    let _ = (ctx.callback)(KvmCapturedEvent::Key {
-                        hid_usage: keymap::HID_CAPSLOCK,
-                        pressed: false,
-                        repeat: false,
-                    });
-                    return ptr::null_mut();
-                }
-                return event;
+                // Route the decision through `handle_captured_event` so ownership
+                // never races with `ctx.suppression.is_suppressed()`.
+                let swallow = (ctx.callback)(KvmCapturedEvent::CapsLockToggle);
+                return if swallow { ptr::null_mut() } else { event };
             }
             let flags = unsafe { CGEventGetFlags(event) };
-            keymap::macos_keycode_to_hid(keycode).map(|hid_usage| {
-                let pressed = modifier_is_pressed_for_keycode(keycode, flags);
-                KvmCapturedEvent::Key {
-                    hid_usage,
-                    pressed,
-                    repeat: false,
+            let mask_bit = modifier_bit_for_keycode(keycode);
+            let was_held = mask_bit
+                .is_some_and(|bit| (ctx.modifier_held_mask.load(Ordering::Acquire) & bit) != 0);
+            let pressed = modifier_is_pressed_for_keycode(keycode, flags, was_held);
+            if let Some(bit) = mask_bit {
+                if pressed {
+                    ctx.modifier_held_mask.fetch_or(bit, Ordering::Release);
+                } else {
+                    ctx.modifier_held_mask.fetch_and(!bit, Ordering::Release);
                 }
+            }
+            keymap::macos_keycode_to_hid(keycode).map(|hid_usage| KvmCapturedEvent::Key {
+                hid_usage,
+                pressed,
+                repeat: false,
             })
         }
         _ => None,
     };
 
     if let Some(ev) = captured {
+        let is_key = matches!(ev, KvmCapturedEvent::Key { .. });
         let swallow = (ctx.callback)(ev);
-        if swallow || ctx.suppression.is_suppressed() {
+        // For keyboard events, `handle_captured_event` is the single authority on
+        // ownership so a key-up for a `KeyOwner::Local` modifier always reaches
+        // the local OS even while pointer suppression is active.
+        if swallow || (!is_key && ctx.suppression.is_suppressed()) {
             return ptr::null_mut();
         }
     }
@@ -821,27 +843,32 @@ fn event_tap_callback_inner(
     event
 }
 
-fn modifier_is_pressed_for_keycode(keycode: u16, flags: CGEventFlags) -> bool {
-    match keycode {
-        0x3B => (flags & DEV_LCTL) != 0 || ((flags & FLAG_CONTROL) != 0 && (flags & DEV_RCTL) == 0),
-        0x3E => (flags & DEV_RCTL) != 0 || ((flags & FLAG_CONTROL) != 0 && (flags & DEV_LCTL) == 0),
-        0x38 => {
-            (flags & DEV_LSHIFT) != 0 || ((flags & FLAG_SHIFT) != 0 && (flags & DEV_RSHIFT) == 0)
-        }
-        0x3C => {
-            (flags & DEV_RSHIFT) != 0 || ((flags & FLAG_SHIFT) != 0 && (flags & DEV_LSHIFT) == 0)
-        }
-        0x3A => {
-            (flags & DEV_LALT) != 0 || ((flags & FLAG_ALTERNATE) != 0 && (flags & DEV_RALT) == 0)
-        }
-        0x3D => {
-            (flags & DEV_RALT) != 0 || ((flags & FLAG_ALTERNATE) != 0 && (flags & DEV_LALT) == 0)
-        }
-        0x37 => (flags & DEV_LCMD) != 0 || ((flags & FLAG_COMMAND) != 0 && (flags & DEV_RCMD) == 0),
-        0x36 => (flags & DEV_RCMD) != 0 || ((flags & FLAG_COMMAND) != 0 && (flags & DEV_LCMD) == 0),
-        0x39 => (flags & FLAG_ALPHA_SHIFT) != 0,
-        _ => false,
+fn modifier_is_pressed_for_keycode(keycode: u16, flags: CGEventFlags, was_held: bool) -> bool {
+    let (indep, dev_this, dev_other) = match keycode {
+        0x3B => (FLAG_CONTROL, DEV_LCTL, DEV_RCTL),
+        0x3E => (FLAG_CONTROL, DEV_RCTL, DEV_LCTL),
+        0x38 => (FLAG_SHIFT, DEV_LSHIFT, DEV_RSHIFT),
+        0x3C => (FLAG_SHIFT, DEV_RSHIFT, DEV_LSHIFT),
+        0x3A => (FLAG_ALTERNATE, DEV_LALT, DEV_RALT),
+        0x3D => (FLAG_ALTERNATE, DEV_RALT, DEV_LALT),
+        0x37 => (FLAG_COMMAND, DEV_LCMD, DEV_RCMD),
+        0x36 => (FLAG_COMMAND, DEV_RCMD, DEV_LCMD),
+        0x39 => return (flags & FLAG_ALPHA_SHIFT) != 0,
+        _ => return false,
+    };
+
+    // 1. Device-dependent flag present (normal hardware path): trust it directly.
+    if (flags & (dev_this | dev_other)) != 0 {
+        return (flags & dev_this) != 0;
     }
+    // 2. Device-independent flag cleared: this modifier side is definitely released.
+    if (flags & indep) == 0 {
+        return false;
+    }
+    // 3. Only the device-independent flag is set (virtual keyboards / IMEs without
+    //    DEV_L*/DEV_R* bits): toggle from the prior held state instead of reporting
+    //    both left and right sides as pressed simultaneously.
+    !was_held
 }
 
 pub struct PlatformCaptureHandle {
@@ -930,6 +957,7 @@ pub fn start_capture(
                 suppression,
                 stop_requested: Arc::clone(&stop_thread),
                 tap_port: AtomicI64::new(0),
+                modifier_held_mask: AtomicI64::new(0),
             });
             let ctx_ptr = Box::into_raw(ctx);
 
@@ -1005,8 +1033,12 @@ pub fn start_capture(
                             tap = new_tap;
                             source = new_source;
                             (*ctx_ptr).tap_port.store(tap as i64, Ordering::Release);
+                            (*ctx_ptr).modifier_held_mask.store(0, Ordering::Release);
                             CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
                             CGEventTapEnable(tap, true);
+                            let _ = ((*ctx_ptr).callback)(KvmCapturedEvent::ResetState {
+                                reason: "macos_tap_recreated",
+                            });
                             tracing::info!("Recreated macOS KVM CGEventTap after invalidation");
                         } else {
                             CFMachPortInvalidate(new_tap);
@@ -1015,6 +1047,10 @@ pub fn start_capture(
                     }
                 } else if !CGEventTapIsEnabled(tap) {
                     CGEventTapEnable(tap, true);
+                    (*ctx_ptr).modifier_held_mask.store(0, Ordering::Release);
+                    let _ = ((*ctx_ptr).callback)(KvmCapturedEvent::ResetState {
+                        reason: "macos_tap_reenabled_loop",
+                    });
                     tracing::debug!("Re-enabled macOS KVM CGEventTap in run loop");
                 }
             }
@@ -1116,6 +1152,24 @@ fn flags_from_held_keys(held: &HeldInputState) -> CGEventFlags {
         flags |= FLAG_COMMAND | DEV_RCMD;
     }
     if flags != 0 {
+        flags |= FLAG_NON_COALESCED;
+    }
+    flags
+}
+
+fn compose_injected_key_flags(
+    mut flags: CGEventFlags,
+    keycode: u16,
+    is_modifier: bool,
+    caps_lock_on: bool,
+) -> CGEventFlags {
+    if !is_modifier {
+        flags |= key_specific_flags_for_macos_keycode(keycode);
+    }
+    if caps_lock_on {
+        flags |= FLAG_ALPHA_SHIFT;
+    }
+    if is_modifier || flags != 0 {
         flags |= FLAG_NON_COALESCED;
     }
     flags
@@ -1363,18 +1417,16 @@ pub fn inject_event(event: &KvmInputEvent, screen: KvmScreenMetrics, held: &mut 
                 unsafe {
                     let ev = CGEventCreateKeyboardEvent(source, keycode, pressed);
                     if !ev.is_null() {
-                        let mut flags = flags_from_held_keys(held);
+                        let flags = compose_injected_key_flags(
+                            flags_from_held_keys(held),
+                            keycode,
+                            is_modifier,
+                            is_hardware_caps_lock_on(),
+                        );
                         if is_modifier {
                             CGEventSetType(ev, EV_FLAGS_CHANGED);
-                            CGEventSetFlags(ev, flags | FLAG_NON_COALESCED);
+                            CGEventSetFlags(ev, flags);
                         } else {
-                            flags |= key_specific_flags_for_macos_keycode(keycode);
-                            if is_hardware_caps_lock_on() {
-                                flags |= FLAG_ALPHA_SHIFT;
-                            }
-                            if flags != 0 {
-                                flags |= FLAG_NON_COALESCED;
-                            }
                             CGEventSetIntegerValueField(
                                 ev,
                                 FIELD_KEYBOARD_EVENT_AUTOREPEAT,
@@ -1442,6 +1494,59 @@ mod tests {
         assert_ne!(rshift_flags & DEV_RSHIFT, 0);
         assert_eq!(rshift_flags & DEV_LSHIFT, 0);
         assert_ne!(rshift_flags & FLAG_NON_COALESCED, 0);
+    }
+
+    #[test]
+    fn modifier_is_pressed_for_keycode_disambiguates_missing_device_flags() {
+        // 1. Device-dependent flag present -> trust it directly regardless of was_held.
+        assert!(modifier_is_pressed_for_keycode(
+            0x3B,
+            FLAG_CONTROL | DEV_LCTL,
+            false
+        ));
+        assert!(!modifier_is_pressed_for_keycode(
+            0x3E,
+            FLAG_CONTROL | DEV_LCTL,
+            true
+        ));
+        assert!(modifier_is_pressed_for_keycode(
+            0x3E,
+            FLAG_CONTROL | DEV_RCTL,
+            false
+        ));
+
+        // 2. Device-independent flag cleared -> always released.
+        assert!(!modifier_is_pressed_for_keycode(0x3B, 0, true));
+        assert!(!modifier_is_pressed_for_keycode(0x3E, 0, false));
+
+        // 3. Only device-independent flag set (no DEV_L*/DEV_R*) -> toggle from was_held
+        //    so key-up is never permanently misclassified as pressed=true.
+        assert!(modifier_is_pressed_for_keycode(0x3B, FLAG_CONTROL, false));
+        assert!(!modifier_is_pressed_for_keycode(0x3B, FLAG_CONTROL, true));
+        assert!(modifier_is_pressed_for_keycode(0x38, FLAG_SHIFT, false));
+        assert!(!modifier_is_pressed_for_keycode(0x38, FLAG_SHIFT, true));
+        assert!(modifier_is_pressed_for_keycode(0x3A, FLAG_ALTERNATE, false));
+        assert!(!modifier_is_pressed_for_keycode(0x3A, FLAG_ALTERNATE, true));
+        assert!(modifier_is_pressed_for_keycode(0x37, FLAG_COMMAND, false));
+        assert!(!modifier_is_pressed_for_keycode(0x37, FLAG_COMMAND, true));
+    }
+
+    #[test]
+    fn compose_injected_key_flags_preserves_caps_lock_on_modifiers() {
+        let base = FLAG_SHIFT | DEV_LSHIFT | FLAG_NON_COALESCED;
+        let mod_flags_caps_on = compose_injected_key_flags(base, 0x38, true, true);
+        assert_ne!(mod_flags_caps_on & FLAG_ALPHA_SHIFT, 0);
+        assert_ne!(mod_flags_caps_on & FLAG_NON_COALESCED, 0);
+        assert_ne!(mod_flags_caps_on & DEV_LSHIFT, 0);
+
+        let mod_flags_caps_off = compose_injected_key_flags(0, 0x38, true, false);
+        assert_eq!(mod_flags_caps_off & FLAG_ALPHA_SHIFT, 0);
+        assert_ne!(mod_flags_caps_off & FLAG_NON_COALESCED, 0);
+
+        let arrow_flags_caps_on = compose_injected_key_flags(0, 0x7B, false, true);
+        assert_ne!(arrow_flags_caps_on & FLAG_ALPHA_SHIFT, 0);
+        assert_ne!(arrow_flags_caps_on & FLAG_NUMERIC_PAD, 0);
+        assert_ne!(arrow_flags_caps_on & FLAG_SECONDARY_FN, 0);
     }
 
     #[test]

@@ -45,6 +45,16 @@ pub enum KvmCapturedEvent {
         pressed: bool,
         repeat: bool,
     },
+    /// macOS emits a single `EV_FLAGS_CHANGED` per CapsLock toggle; route it
+    /// through `CaptureRuntimeState` so ownership never races with `suppression`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    CapsLockToggle,
+    /// Signals that the platform capture hook was temporarily disabled, recreated,
+    /// or otherwise lost track of hardware key transitions and held state must be reset.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    ResetState {
+        reason: &'static str,
+    },
 }
 
 /// Tracks every key & mouse button currently held down on the Controlled machine
