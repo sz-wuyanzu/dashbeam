@@ -62,3 +62,13 @@ struct WriteClipboardTextArgs: Decodable {
 struct SetKeepScreenOnArgs: Decodable {
   let enabled: Bool
 }
+
+struct PhotoPermissionResponse: Encodable {
+  let status: String
+  let canRequest: Bool
+}
+
+struct SelectImagesArgs: Decodable {
+  let maxCount: Int
+  let channel: Channel
+}

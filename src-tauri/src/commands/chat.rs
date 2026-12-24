@@ -267,32 +267,179 @@ pub async fn chat_clear_group_conversation(
 }
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+pub const MAX_CHAT_IMAGE_BATCH: usize = 9;
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn is_heic_path(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("heic" | "heif")
+    )
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 fn is_previewable_image_path(path: &std::path::Path) -> bool {
     matches!(
         path.extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .as_deref(),
-        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "heic" | "heif")
     )
 }
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
 pub(super) fn generate_chat_image_data_url(file_path: &std::path::Path) -> Option<String> {
+    generate_chat_image_data_url_with_max(file_path, 640)
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+pub(super) fn generate_chat_image_data_url_with_max(
+    file_path: &std::path::Path,
+    max_dimension: u32,
+) -> Option<String> {
     use base64::{engine::general_purpose, Engine as _};
     use image::codecs::jpeg::JpegEncoder;
+    use image::ImageDecoder;
     use std::io::Cursor;
 
     if !file_path.is_file() {
         return None;
     }
-    let img = image::open(file_path).ok()?;
-    let thumb = img.thumbnail(640, 640);
+    let reader = image::ImageReader::open(file_path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
+    let thumb = if img.width() > max_dimension || img.height() > max_dimension {
+        img.thumbnail(max_dimension, max_dimension)
+    } else {
+        img
+    };
     let mut buf = Cursor::new(Vec::new());
     let mut encoder = JpegEncoder::new_with_quality(&mut buf, 78);
     encoder.encode_image(&thumb).ok()?;
     let b64 = general_purpose::STANDARD.encode(buf.into_inner());
     Some(format!("data:image/jpeg;base64,{b64}"))
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingChatImageInfo {
+    pub path: String,
+    pub original_path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub converted_from_heic: bool,
+    pub thumbnail_data_url: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+fn convert_heic_to_jpeg_temp(source: &std::path::Path) -> Result<PathBuf, String> {
+    let dir = engine::storage::temp_dir().join(format!(
+        "{}heic-{}",
+        engine::storage::SEND_DIR_PREFIX,
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("photo");
+    let dest = dir.join(format!("{stem}.jpg"));
+    let output = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "jpeg", "-s", "formatOptions", "90"])
+        .arg(source)
+        .arg("--out")
+        .arg(&dest)
+        .output()
+        .map_err(|e| format!("Failed to launch sips for HEIC conversion: {e}"))?;
+    if !output.status.success() || !dest.is_file() {
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("HEIC conversion failed: {}", stderr.trim()));
+    }
+    Ok(dest)
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+fn inspect_pending_image_path(raw_path: &str) -> Result<PendingChatImageInfo, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("Image path is empty".to_string());
+    }
+    let source = PathBuf::from(trimmed);
+    if !source.is_file() {
+        return Err(format!("Image file does not exist: {trimmed}"));
+    }
+
+    #[cfg(target_os = "macos")]
+    let (effective_path, converted_from_heic) = if is_heic_path(&source) {
+        if let Ok(converted) = convert_heic_to_jpeg_temp(&source) {
+            (converted, true)
+        } else {
+            (source.clone(), false)
+        }
+    } else {
+        (source.clone(), false)
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let (effective_path, converted_from_heic) = (source.clone(), false);
+
+    let size_bytes = std::fs::metadata(&effective_path)
+        .map(|m| m.len())
+        .map_err(|e| e.to_string())?;
+    let name = effective_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("photo")
+        .to_string();
+    let thumbnail_data_url = generate_chat_image_data_url_with_max(&effective_path, 320);
+
+    Ok(PendingChatImageInfo {
+        path: effective_path.to_string_lossy().into_owned(),
+        original_path: trimmed.to_string(),
+        name,
+        size_bytes,
+        converted_from_heic,
+        thumbnail_data_url,
+    })
+}
+
+#[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn chat_inspect_pending_images(
+    paths: Vec<String>,
+) -> Result<Vec<PendingChatImageInfo>, String> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    if paths.len() > MAX_CHAT_IMAGE_BATCH {
+        return Err(format!(
+            "At most {MAX_CHAT_IMAGE_BATCH} images can be prepared at once"
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|p| inspect_pending_image_path(p))
+            .collect::<Result<Vec<_>, String>>()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
@@ -1070,6 +1217,89 @@ mod chat_store_tests {
             after_fail.deliveries[1].status,
             engine::GroupMemberDeliveryStatus::Unpaired
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_heic_detection_exif_orientation_and_batch_inspection() {
+        use std::io::Write;
+
+        assert!(super::is_heic_path(std::path::Path::new("/tmp/a.HEIC")));
+        assert!(super::is_heic_path(std::path::Path::new("/tmp/b.heif")));
+        assert!(!super::is_heic_path(std::path::Path::new("/tmp/c.jpg")));
+        assert!(super::is_previewable_image_path(std::path::Path::new(
+            "/tmp/a.heic"
+        )));
+        assert!(super::is_previewable_image_path(std::path::Path::new(
+            "/tmp/b.HEIF"
+        )));
+
+        let dir = unique_temp_dir("pending-images");
+        let jpg_path = dir.join("wide.jpg");
+        let src = image::RgbImage::from_pixel(40, 20, image::Rgb([30, 120, 220]));
+        src.save(&jpg_path).unwrap();
+
+        // Inject minimal APP1 EXIF segment with Orientation = 6 (90 deg CW).
+        let raw_jpg = std::fs::read(&jpg_path).unwrap();
+        assert_eq!(&raw_jpg[0..2], &[0xFF, 0xD8]);
+        let mut exif_payload: Vec<u8> = Vec::new();
+        exif_payload.extend_from_slice(b"Exif\0\0");
+        // Little-endian TIFF header
+        exif_payload.extend_from_slice(b"II");
+        exif_payload.extend_from_slice(&42u16.to_le_bytes());
+        exif_payload.extend_from_slice(&8u32.to_le_bytes());
+        // IFD0: 1 entry -> Orientation (0x0112), SHORT (3), count 1, value 6
+        exif_payload.extend_from_slice(&1u16.to_le_bytes());
+        exif_payload.extend_from_slice(&0x0112u16.to_le_bytes());
+        exif_payload.extend_from_slice(&3u16.to_le_bytes());
+        exif_payload.extend_from_slice(&1u32.to_le_bytes());
+        exif_payload.extend_from_slice(&6u16.to_le_bytes());
+        exif_payload.extend_from_slice(&0u16.to_le_bytes());
+        // Next IFD offset = 0
+        exif_payload.extend_from_slice(&0u32.to_le_bytes());
+
+        let rotated_path = dir.join("rotated.jpg");
+        let mut out = std::fs::File::create(&rotated_path).unwrap();
+        out.write_all(&[0xFF, 0xD8, 0xFF, 0xE1]).unwrap();
+        let seg_len = (exif_payload.len() + 2) as u16;
+        out.write_all(&seg_len.to_be_bytes()).unwrap();
+        out.write_all(&exif_payload).unwrap();
+        out.write_all(&raw_jpg[2..]).unwrap();
+        drop(out);
+
+        let thumb_url = super::generate_chat_image_data_url_with_max(&rotated_path, 320)
+            .expect("rotated jpeg should produce thumbnail");
+        let b64 = thumb_url
+            .strip_prefix("data:image/jpeg;base64,")
+            .expect("should be jpeg data url");
+        use base64::{engine::general_purpose, Engine as _};
+        let thumb_bytes = general_purpose::STANDARD.decode(b64).unwrap();
+        let decoded = image::load_from_memory(&thumb_bytes).unwrap();
+        // Original 40x20 rotated 90 deg CW becomes portrait 20x40.
+        assert_eq!((decoded.width(), decoded.height()), (20, 40));
+
+        let inspected = super::inspect_pending_image_path(&rotated_path.to_string_lossy()).unwrap();
+        assert_eq!(inspected.name, "rotated.jpg");
+        assert!(!inspected.converted_from_heic);
+        assert!(inspected.size_bytes > 0);
+        assert!(inspected.thumbnail_data_url.is_some());
+
+        assert!(
+            super::inspect_pending_image_path(&dir.join("missing.jpg").to_string_lossy()).is_err()
+        );
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            assert!(super::chat_inspect_pending_images(Vec::new())
+                .await
+                .unwrap()
+                .is_empty());
+            let too_many: Vec<String> = (0..=super::MAX_CHAT_IMAGE_BATCH)
+                .map(|i| dir.join(format!("{i}.jpg")).to_string_lossy().into_owned())
+                .collect();
+            assert!(super::chat_inspect_pending_images(too_many).await.is_err());
+        });
 
         let _ = std::fs::remove_dir_all(&dir);
     }

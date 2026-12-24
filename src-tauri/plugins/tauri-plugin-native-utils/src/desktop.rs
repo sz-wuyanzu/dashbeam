@@ -118,4 +118,27 @@ impl<R: Runtime> NativeUtils<R> {
     pub fn set_keep_screen_on(&self, _: SetKeepScreenOnArgs) -> crate::Result<()> {
         Ok(())
     }
+
+    pub fn check_photo_permission(&self) -> crate::Result<PhotoPermissionResponse> {
+        Ok(PhotoPermissionResponse {
+            status: "granted".to_string(),
+            can_request: false,
+        })
+    }
+
+    pub fn request_photo_permission(&self) -> crate::Result<PhotoPermissionResponse> {
+        self.check_photo_permission()
+    }
+
+    pub fn manage_limited_photos(&self) -> crate::Result<PhotoPermissionResponse> {
+        self.check_photo_permission()
+    }
+
+    pub fn open_app_settings(&self) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub fn select_send_images(&self, _: u32, _: Channel) -> crate::Result<bool> {
+        Err(crate::Error::UnsupportedPlafrormError)
+    }
 }

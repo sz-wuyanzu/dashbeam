@@ -1,5 +1,6 @@
 package com.dashbeam.plugin.native_utils
 
+import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.ClipData
@@ -7,22 +8,29 @@ import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.Settings
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.annotation.Keep
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +38,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -84,6 +94,18 @@ class SetKeepScreenOnArgs {
 }
 
 @InvokeArg
+class SelectImagesArgs {
+    var maxCount: Int = 9
+    lateinit var channel: Channel
+}
+
+@Keep
+data class PhotoPermissionResponse(
+    val status: String,
+    val canRequest: Boolean,
+)
+
+@InvokeArg
 class OpenDownloadTargetArgs {
     var uri: String = ""
 
@@ -130,6 +152,283 @@ class NativeUtils(private val activity: Activity) : Plugin(activity) {
 
         /** Plenty for a manifest; stops a wrong URL from streaming into memory. */
         private const val MANIFEST_MAX_BYTES = 512 * 1024
+
+        private const val PREFS_NAME = "dashbeam_native_utils"
+        private const val PREF_PHOTO_PERM_REQUESTED = "photo_perm_requested"
+        private const val MAX_CHAT_IMAGES = 9
+    }
+
+    private fun requiredPhotoPermissions(): Array<String> {
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+            )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun computePhotoPermissionResponse(): PhotoPermissionResponse {
+        val prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val hasRequestedBefore = prefs.getBoolean(PREF_PHOTO_PERM_REQUESTED, false)
+        val perms = requiredPhotoPermissions()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fullGranted = ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.READ_MEDIA_IMAGES,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (fullGranted) {
+                return PhotoPermissionResponse(status = "granted", canRequest = false)
+            }
+            val selectedGranted = ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (selectedGranted) {
+                return PhotoPermissionResponse(status = "limited", canRequest = false)
+            }
+        } else {
+            val perm = perms.first()
+            val granted = ContextCompat.checkSelfPermission(
+                activity,
+                perm,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                return PhotoPermissionResponse(status = "granted", canRequest = false)
+            }
+        }
+
+        if (!hasRequestedBefore) {
+            return PhotoPermissionResponse(status = "prompt", canRequest = true)
+        }
+
+        val shouldShowRationale = perms.any {
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, it)
+        }
+        return if (shouldShowRationale) {
+            PhotoPermissionResponse(status = "denied", canRequest = true)
+        } else {
+            PhotoPermissionResponse(status = "permanently_denied", canRequest = false)
+        }
+    }
+
+    @Command
+    fun check_photo_permission(invoke: Invoke) {
+        activity.runOnUiThread {
+            invoke.resolveObject(computePhotoPermissionResponse())
+        }
+    }
+
+    @Command
+    fun request_photo_permission(invoke: Invoke) {
+        activity.runOnUiThread {
+            val current = computePhotoPermissionResponse()
+            if (current.status == "granted") {
+                return@runOnUiThread invoke.resolveObject(current)
+            }
+            val pluginHandle = handle
+                ?: return@runOnUiThread invoke.reject("Plugin handle unavailable")
+            activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_PHOTO_PERM_REQUESTED, true)
+                .apply()
+            pluginHandle.requestPermissions(
+                invoke,
+                requiredPhotoPermissions(),
+                this::handlePhotoPermissionResult.name,
+            )
+        }
+    }
+
+    @Command
+    fun manage_limited_photos(invoke: Invoke) {
+        request_photo_permission(invoke)
+    }
+
+    @PermissionCallback
+    fun handlePhotoPermissionResult(invoke: Invoke) {
+        activity.runOnUiThread {
+            invoke.resolveObject(computePhotoPermissionResponse())
+        }
+    }
+
+    @Command
+    fun open_app_settings(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", activity.packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(intent)
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "Failed to open app settings")
+            }
+        }
+    }
+
+    @Command
+    fun select_send_images(invoke: Invoke) {
+        val args = invoke.parseArgs(SelectImagesArgs::class.java)
+        val clampedMax = args.maxCount.coerceIn(1, MAX_CHAT_IMAGES)
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val systemLimit = try {
+                MediaStore.getPickImagesMaxLimit()
+            } catch (_: Exception) {
+                MAX_CHAT_IMAGES
+            }
+            val pickerMax = clampedMax.coerceAtMost(systemLimit.coerceAtLeast(1))
+            Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                type = "image/*"
+                if (pickerMax > 1) {
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, pickerMax)
+                }
+            }
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, clampedMax > 1)
+            }
+        }
+
+        try {
+            startActivityForResult(invoke, intent, this::handleImageSelection.name)
+        } catch (_: Exception) {
+            val fallback = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, clampedMax > 1)
+            }
+            startActivityForResult(invoke, fallback, this::handleImageSelection.name)
+        }
+    }
+
+    @ActivityCallback
+    fun handleImageSelection(invoke: Invoke, result: ActivityResult) {
+        val args = invoke.parseArgs(SelectImagesArgs::class.java)
+        val clampedMax = args.maxCount.coerceIn(1, MAX_CHAT_IMAGES)
+        if (Activity.RESULT_OK != result.resultCode) return invoke.resolveObject(false)
+
+        val uris = mutableListOf<Uri>()
+        val data = result.data
+        val clip = data?.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let(uris::add)
+            }
+        } else {
+            data?.data?.let(uris::add)
+        }
+
+        val limited = uris.distinct().take(clampedMax)
+        if (limited.isEmpty()) return invoke.resolveObject(false)
+
+        startImageUriCopy(limited, args.channel)
+        invoke.resolveObject(true)
+    }
+
+    private fun startImageUriCopy(uris: List<Uri>, channel: Channel) {
+        val path = listOf(
+            activity.cacheDir.absolutePath,
+            "file_cache",
+            System.currentTimeMillis().toString(),
+        ).joinToString(File.separator)
+
+        val tempFolder = File(path)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                tempFolder.mkdirs()
+                channel.send(
+                    JSObject().apply {
+                        put("copiedBytes", "0")
+                        put("totalBytes", "0")
+                        put("cachedPath", tempFolder.absolutePath)
+                        put("completed", false)
+                        put("progress", 0.0)
+                    }
+                )
+
+                val cachedPaths = mutableListOf<String>()
+                var totalCopied = 0L
+                val totalCount = uris.size.coerceAtLeast(1)
+
+                uris.forEachIndexed { index, uri ->
+                    currentCoroutineContext().ensureActive()
+                    val itemDir = tempFolder.resolve(index.toString())
+                    itemDir.mkdirs()
+                    val displayName = resolveDisplayName(activity, uri)
+                    val transcoded = if (isHeicImage(activity, uri, displayName)) {
+                        transcodeHeicToJpeg(activity, uri, itemDir, displayName, quality = 90)
+                    } else {
+                        null
+                    }
+
+                    val stagedPath = if (transcoded != null && transcoded.isFile) {
+                        totalCopied += transcoded.length()
+                        transcoded.absolutePath
+                    } else {
+                        var resolvedPath: String? = null
+                        var fileBytes = 0L
+                        copyUri(activity, uri, itemDir).collect { progress ->
+                            fileBytes = progress.copiedBytes
+                            progress.cachedPath?.takeIf { progress.completed }?.let {
+                                resolvedPath = it
+                            }
+                        }
+                        totalCopied += fileBytes
+                        resolvedPath
+                    }
+
+                    if (!stagedPath.isNullOrBlank()) {
+                        cachedPaths.add(stagedPath)
+                    }
+
+                    val fraction = ((index + 1).toDouble() / totalCount.toDouble()).coerceAtMost(0.99)
+                    channel.send(
+                        JSObject().apply {
+                            put("copiedBytes", totalCopied.toString())
+                            put("totalBytes", totalCopied.toString())
+                            put("completed", false)
+                            put("progress", fraction)
+                        }
+                    )
+                }
+
+                channel.send(
+                    CopyProgress(
+                        totalCopied,
+                        totalCopied,
+                        null,
+                        cachedPaths,
+                        completed = true,
+                    ).toJSObject()
+                )
+            } catch (e: CancellationException) {
+                tempFolder.deleteRecursively()
+                throw e
+            } catch (e: Exception) {
+                tempFolder.deleteRecursively()
+                channel.send(
+                    JSObject().apply {
+                        put("error", e.message ?: "Failed to prepare selected photos")
+                        put("progress", -1.0)
+                        put("copiedBytes", "0")
+                        put("totalBytes", "0")
+                    }
+                )
+            } finally {
+                jobs.remove(channel.id)
+            }
+        }
+
+        jobs[channel.id] = job to tempFolder.absolutePath
+        job.start()
     }
 
     @Command

@@ -307,6 +307,18 @@
           "markdownDescription": "Denies the cancel_job command without any pre-configured scope."
         },
         {
+          "description": "Enables the check_photo_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-photo-permission",
+          "markdownDescription": "Enables the check_photo_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_photo_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-photo-permission",
+          "markdownDescription": "Denies the check_photo_permission command without any pre-configured scope."
+        },
+        {
           "description": "Enables the consume_share_intent command without any pre-configured scope.",
           "type": "string",
           "const": "allow-consume-share-intent",
@@ -367,6 +379,30 @@
           "markdownDescription": "Denies the get_window_insets command without any pre-configured scope."
         },
         {
+          "description": "Enables the manage_limited_photos command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-manage-limited-photos",
+          "markdownDescription": "Enables the manage_limited_photos command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the manage_limited_photos command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-manage-limited-photos",
+          "markdownDescription": "Denies the manage_limited_photos command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_app_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-app-settings",
+          "markdownDescription": "Enables the open_app_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_app_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-app-settings",
+          "markdownDescription": "Denies the open_app_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_download_folder command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-download-folder",
@@ -403,6 +439,18 @@
           "markdownDescription": "Denies the read_clipboard_text command without any pre-configured scope."
         },
         {
+          "description": "Enables the request_photo_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-request-photo-permission",
+          "markdownDescription": "Enables the request_photo_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the request_photo_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-request-photo-permission",
+          "markdownDescription": "Denies the request_photo_permission command without any pre-configured scope."
+        },
+        {
           "description": "Enables the select_download_folder command without any pre-configured scope.",
           "type": "string",
           "const": "allow-select-download-folder",
@@ -437,6 +485,18 @@
           "type": "string",
           "const": "deny-select-send-folder",
           "markdownDescription": "Denies the select_send_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the select_send_images command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-select-send-images",
+          "markdownDescription": "Enables the select_send_images command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the select_send_images command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-select-send-images",
+          "markdownDescription": "Denies the select_send_images command without any pre-configured scope."
         },
         {
           "description": "Enables the set_keep_screen_on command without any pre-configured scope.",
@@ -499,10 +559,10 @@
           "markdownDescription": "Denies the write_text_to_uri command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-select-download-folder`\n- `allow-select-send-document`\n- `allow-select-send-folder`\n- `allow-consume-share-intent`\n- `allow-cancel-job`\n- `allow-export-to-tree`\n- `allow-open-download-folder`\n- `allow-export-to-media-store`\n- `allow-open-download-target`\n- `allow-get-window-insets`\n- `allow-start-presence-service`\n- `allow-stop-presence-service`\n- `allow-write-text-to-uri`\n- `allow-fetch-update-manifest`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-set-keep-screen-on`",
+          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-select-download-folder`\n- `allow-select-send-document`\n- `allow-select-send-folder`\n- `allow-consume-share-intent`\n- `allow-cancel-job`\n- `allow-export-to-tree`\n- `allow-open-download-folder`\n- `allow-export-to-media-store`\n- `allow-open-download-target`\n- `allow-get-window-insets`\n- `allow-start-presence-service`\n- `allow-stop-presence-service`\n- `allow-write-text-to-uri`\n- `allow-fetch-update-manifest`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-set-keep-screen-on`\n- `allow-check-photo-permission`\n- `allow-request-photo-permission`\n- `allow-manage-limited-photos`\n- `allow-open-app-settings`\n- `allow-select-send-images`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-select-download-folder`\n- `allow-select-send-document`\n- `allow-select-send-folder`\n- `allow-consume-share-intent`\n- `allow-cancel-job`\n- `allow-export-to-tree`\n- `allow-open-download-folder`\n- `allow-export-to-media-store`\n- `allow-open-download-target`\n- `allow-get-window-insets`\n- `allow-start-presence-service`\n- `allow-stop-presence-service`\n- `allow-write-text-to-uri`\n- `allow-fetch-update-manifest`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-set-keep-screen-on`"
+          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-select-download-folder`\n- `allow-select-send-document`\n- `allow-select-send-folder`\n- `allow-consume-share-intent`\n- `allow-cancel-job`\n- `allow-export-to-tree`\n- `allow-open-download-folder`\n- `allow-export-to-media-store`\n- `allow-open-download-target`\n- `allow-get-window-insets`\n- `allow-start-presence-service`\n- `allow-stop-presence-service`\n- `allow-write-text-to-uri`\n- `allow-fetch-update-manifest`\n- `allow-read-clipboard-text`\n- `allow-write-clipboard-text`\n- `allow-set-keep-screen-on`\n- `allow-check-photo-permission`\n- `allow-request-photo-permission`\n- `allow-manage-limited-photos`\n- `allow-open-app-settings`\n- `allow-select-send-images`"
         }
       ]
     }

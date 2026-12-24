@@ -128,3 +128,39 @@ pub(crate) async fn set_keep_screen_on<R: Runtime>(
     app.native_utils()
         .set_keep_screen_on(SetKeepScreenOnArgs { enabled })
 }
+
+#[command]
+pub(crate) async fn check_photo_permission<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<PhotoPermissionResponse> {
+    app.native_utils().check_photo_permission()
+}
+
+#[command]
+pub(crate) async fn request_photo_permission<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<PhotoPermissionResponse> {
+    app.native_utils().request_photo_permission()
+}
+
+#[command]
+pub(crate) async fn manage_limited_photos<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<PhotoPermissionResponse> {
+    app.native_utils().manage_limited_photos()
+}
+
+#[command]
+pub(crate) async fn open_app_settings<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.native_utils().open_app_settings()
+}
+
+#[command]
+pub(crate) async fn select_send_images<R: Runtime>(
+    app: AppHandle<R>,
+    max_count: u32,
+    channel: Channel,
+) -> Result<bool> {
+    app.native_utils()
+        .select_send_images(max_count.clamp(1, 9), channel)
+}

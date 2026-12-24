@@ -106,6 +106,7 @@ targets:
         # the local network permission. Nearby's raw multicast socket also
         # needs the com.apple.developer.networking.multicast entitlement.
         NSLocalNetworkUsageDescription: "{{app.stylized-name}} connects directly to your devices on the same network to transfer files faster and find nearby devices."
+        NSPhotoLibraryUsageDescription: "{{app.stylized-name}} accesses your photo library so you can pick up to 9 photos to send in chat."
         NSBonjourServices:
           - _irohv1._udp
         UIRequiredDeviceCapabilities: [arm64, metal]

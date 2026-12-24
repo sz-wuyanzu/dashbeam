@@ -29,9 +29,15 @@ import {
 } from './web-save-location'
 import { collectWebSendPayload } from './web-send-items'
 
+type DialogFilter = {
+	name: string
+	extensions: string[]
+}
+
 type DialogOptions = {
 	multiple?: boolean
 	directory?: boolean
+	filters?: DialogFilter[]
 }
 
 type TauriWindowStub = {
@@ -282,10 +288,16 @@ function invokeWebStub<T>(cmd: string, args?: Record<string, unknown>): T {
 		case 'toggle_context_menu':
 		case 'plugin:native-utils|select_send_document':
 		case 'plugin:native-utils|select_send_folder':
+		case 'plugin:native-utils|select_send_images':
 		case 'plugin:native-utils|consume_share_intent':
 		case 'plugin:native-utils|cancel_job':
 		case 'plugin:native-utils|open_download_folder':
+		case 'plugin:native-utils|open_app_settings':
 			return null as T
+		case 'plugin:native-utils|check_photo_permission':
+		case 'plugin:native-utils|request_photo_permission':
+		case 'plugin:native-utils|manage_limited_photos':
+			return { status: 'granted', canRequest: false } as unknown as T
 		case 'is_windows_portable':
 			return false as T
 		case 'check_android_update':
@@ -324,6 +336,8 @@ function invokeWebStub<T>(cmd: string, args?: Record<string, unknown>): T {
 			return false as unknown as T
 		case 'chat_resolve_attachment_target':
 			return null as unknown as T
+		case 'chat_inspect_pending_images':
+			return [] as unknown as T
 		case 'chat_send_message':
 		case 'chat_record_attachment_message':
 		case 'chat_update_message_status':
@@ -409,6 +423,17 @@ function pickPathsInBrowser(
 		if (options.directory) {
 			input.setAttribute('webkitdirectory', '')
 			input.setAttribute('directory', '')
+		} else if (options.filters?.length) {
+			const accept = options.filters
+				.flatMap((filter) =>
+					filter.extensions.map((ext) =>
+						ext.startsWith('.') ? ext : `.${ext}`
+					)
+				)
+				.join(',')
+			if (accept) {
+				input.accept = accept
+			}
 		}
 
 		const cleanup = () => {

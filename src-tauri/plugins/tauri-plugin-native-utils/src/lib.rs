@@ -53,6 +53,11 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::read_clipboard_text,
             commands::write_clipboard_text,
             commands::set_keep_screen_on,
+            commands::check_photo_permission,
+            commands::request_photo_permission,
+            commands::manage_limited_photos,
+            commands::open_app_settings,
+            commands::select_send_images,
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

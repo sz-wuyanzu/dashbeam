@@ -16,6 +16,7 @@ class NativeUtilsPlugin: Plugin {
   // `IS_ANDROID`.
 
   var pickingSession: FilePickingSession?
+  var photoPickingSession: PhotoPickingSession?
   var previewSession: PreviewSession?
 
   /// Running copies by channel id, with the folder each stages into, so

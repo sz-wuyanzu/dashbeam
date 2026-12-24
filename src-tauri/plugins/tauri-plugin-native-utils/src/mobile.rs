@@ -163,4 +163,37 @@ impl<R: Runtime> NativeUtils<R> {
             .run_mobile_plugin("set_keep_screen_on", args)
             .map_err(Into::into)
     }
+
+    pub fn check_photo_permission(&self) -> crate::Result<PhotoPermissionResponse> {
+        self.0
+            .run_mobile_plugin("check_photo_permission", ())
+            .map_err(Into::into)
+    }
+
+    pub fn request_photo_permission(&self) -> crate::Result<PhotoPermissionResponse> {
+        self.0
+            .run_mobile_plugin("request_photo_permission", ())
+            .map_err(Into::into)
+    }
+
+    pub fn manage_limited_photos(&self) -> crate::Result<PhotoPermissionResponse> {
+        self.0
+            .run_mobile_plugin("manage_limited_photos", ())
+            .map_err(Into::into)
+    }
+
+    pub fn open_app_settings(&self) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin("open_app_settings", ())
+            .map_err(Into::into)
+    }
+
+    pub fn select_send_images(&self, max_count: u32, channel: Channel) -> crate::Result<bool> {
+        self.0
+            .run_mobile_plugin(
+                "select_send_images",
+                SelectImagesArgs { max_count, channel },
+            )
+            .map_err(Into::into)
+    }
 }

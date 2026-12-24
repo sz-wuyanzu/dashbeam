@@ -16,6 +16,11 @@ const COMMANDS: &[&str] = &[
     "read_clipboard_text",
     "write_clipboard_text",
     "set_keep_screen_on",
+    "check_photo_permission",
+    "request_photo_permission",
+    "manage_limited_photos",
+    "open_app_settings",
+    "select_send_images",
 ];
 
 fn main() {

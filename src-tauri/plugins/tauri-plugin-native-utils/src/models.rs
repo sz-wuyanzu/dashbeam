@@ -110,3 +110,18 @@ pub struct WriteClipboardTextArgs {
 pub struct SetKeepScreenOnArgs {
     pub enabled: bool,
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoPermissionResponse {
+    /// One of: "granted", "limited", "denied", "prompt", "permanently_denied", "unavailable".
+    pub status: String,
+    pub can_request: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectImagesArgs {
+    pub max_count: u32,
+    pub channel: Channel,
+}

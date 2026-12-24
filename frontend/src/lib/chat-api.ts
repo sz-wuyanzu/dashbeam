@@ -235,6 +235,24 @@ export async function resolveChatAttachmentTarget(
 	return invoke<string | null>('chat_resolve_attachment_target', { paths })
 }
 
+export type PendingChatImageInfo = {
+	path: string
+	originalPath: string
+	name: string
+	sizeBytes: number
+	convertedFromHeic: boolean
+	thumbnailDataUrl: string | null
+}
+
+export async function inspectPendingChatImages(
+	paths: string[]
+): Promise<PendingChatImageInfo[]> {
+	if (!IS_PAIRING_CAPABLE || paths.length === 0) return []
+	return invoke<PendingChatImageInfo[]>('chat_inspect_pending_images', {
+		paths,
+	})
+}
+
 export async function stageClipboardImage(
 	bytes: Uint8Array,
 	mimeType?: string

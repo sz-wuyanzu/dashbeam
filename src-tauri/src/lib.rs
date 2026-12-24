@@ -322,6 +322,8 @@ pub fn run() {
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_resolve_attachment_target,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_inspect_pending_images,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_list_groups,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_create_group,

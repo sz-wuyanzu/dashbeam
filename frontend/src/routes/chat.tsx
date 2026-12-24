@@ -40,6 +40,15 @@ import {
 } from 'react'
 import { Link } from 'react-router-dom'
 import { ChatMessageBody } from '@/components/chat/ChatMessageBody'
+import {
+	type ChatImageBatchProgress,
+	ChatPendingImagesStrip,
+	type PendingChatImageItem,
+} from '@/components/chat/ChatPendingImagesStrip'
+import {
+	ChatPhotoPermissionDialog,
+	type ChatPhotoPermissionDialogMode,
+} from '@/components/chat/ChatPhotoPermissionDialog'
 import { ChatSearchBar } from '@/components/chat/ChatSearchBar'
 import {
 	ForwardMessagesDialog,
@@ -106,9 +115,18 @@ import {
 	type ChatMessageRecord,
 	type GroupMemberDelivery,
 	type GroupMemberDeliveryStatus,
+	inspectPendingChatImages,
 	resolveChatAttachmentTarget,
 	stageClipboardImage,
 } from '@/lib/chat-api'
+import {
+	CHAT_IMAGE_EXTENSIONS,
+	clampImageBatch,
+	dedupeImagePaths,
+	isSupportedChatImagePath,
+	MAX_CHAT_IMAGES_PER_BATCH,
+	shouldShowPhotoRationale,
+} from '@/lib/chat-images'
 import {
 	type ChatInviteAttachment,
 	clearDeviceAvatar,
@@ -122,6 +140,15 @@ import {
 	setDeviceAvatar,
 } from '@/lib/pairing-api'
 import { IS_ANDROID, IS_IOS, IS_MOBILE } from '@/lib/platform'
+import { openDialog } from '@/lib/platform-api'
+import {
+	checkPhotoPermission,
+	manageLimitedPhotos,
+	openAppSettings,
+	type PhotoPermissionStatus,
+	requestPhotoPermission,
+	selectSendImages,
+} from '@/plugins/nativeUtils'
 import { revealItemInDir } from '@/lib/platform-api'
 import { cn, copyTextToClipboard, formatFileSize } from '@/lib/utils'
 import { openDownloadFolder, openDownloadTarget } from '@/plugins/nativeUtils'
@@ -258,6 +285,54 @@ export function ChatPage() {
 			{ messageKey: string; senderName: string; excerpt: string } | null
 		>
 	>({})
+	const [pendingImagesByConversation, setPendingImagesByConversation] =
+		useState<Record<string, PendingChatImageItem[]>>({})
+	const pendingImagesByConversationRef = useRef(pendingImagesByConversation)
+	pendingImagesByConversationRef.current = pendingImagesByConversation
+	const [isPreparingImages, setIsPreparingImages] = useState(false)
+	const [isPickingImages, setIsPickingImages] = useState(false)
+	const [photoPermissionStatus, setPhotoPermissionStatus] =
+		useState<PhotoPermissionStatus | null>(null)
+	const [photoPermissionDialogMode, setPhotoPermissionDialogMode] =
+		useState<ChatPhotoPermissionDialogMode>(null)
+	useEffect(() => {
+		if (!IS_MOBILE) return
+		let cancelled = false
+		const refreshPhotoPermission = () => {
+			void checkPhotoPermission()
+				.then((perm) => {
+					if (cancelled) return
+					setPhotoPermissionStatus(perm.status)
+					if (perm.status === 'granted' || perm.status === 'limited') {
+						setPhotoPermissionDialogMode(null)
+					}
+				})
+				.catch(() => {})
+		}
+		refreshPhotoPermission()
+		const handleVisibility = () => {
+			if (document.visibilityState === 'visible') {
+				refreshPhotoPermission()
+			}
+		}
+		document.addEventListener('visibilitychange', handleVisibility)
+		window.addEventListener('focus', refreshPhotoPermission)
+		return () => {
+			cancelled = true
+			document.removeEventListener('visibilitychange', handleVisibility)
+			window.removeEventListener('focus', refreshPhotoPermission)
+		}
+	}, [])
+	const [imageBatchProgress, setImageBatchProgress] =
+		useState<ChatImageBatchProgress | null>(null)
+	const [imageCopyProgress, setImageCopyProgress] = useState<{
+		fileName: string
+		progress: number
+		totalBytes: string
+	} | null>(null)
+	const imageCopyCancelRef = useRef<(() => Promise<void>) | null>(null)
+	const cancelImageBatchRef = useRef(false)
+	const cancelBatchWaiterRef = useRef<(() => void) | null>(null)
 
 	const {
 		isSharing,
@@ -568,6 +643,9 @@ export function ChatPage() {
 	const activeReplyTarget = draftKey
 		? (replyTargetByConversation[draftKey] ?? null)
 		: null
+	const activePendingImages = draftKey
+		? (pendingImagesByConversation[draftKey] ?? [])
+		: []
 
 	const searchMatches = useMemo(
 		() =>
@@ -2090,6 +2168,678 @@ export function ChatPage() {
 		cancelCopy,
 		browseFile,
 	} = useDragDrop(handleChatSingleFile, handleChatFilesSelected)
+
+	const appendPendingImagePaths = useCallback(
+		async (targetKey: string, rawPaths: string[]) => {
+			if (!targetKey || rawPaths.length === 0) return
+
+			const supported = rawPaths.filter(isSupportedChatImagePath)
+			if (supported.length < rawPaths.length) {
+				toastManager.add({
+					title: t('common:chat.photos.unsupportedSkippedTitle'),
+					description: t('common:chat.photos.unsupportedSkippedDesc'),
+					type: 'warning',
+				})
+			}
+			if (supported.length === 0) return
+
+			const existing = pendingImagesByConversationRef.current[targetKey] ?? []
+			const existingPaths = existing.flatMap((item) => [
+				item.originalPath,
+				item.path,
+			])
+			const uniqueIncoming = dedupeImagePaths(existingPaths, supported)
+			if (uniqueIncoming.length === 0) return
+
+			const { accepted, droppedCount } = clampImageBatch(
+				existing,
+				uniqueIncoming,
+				MAX_CHAT_IMAGES_PER_BATCH
+			)
+			if (droppedCount > 0) {
+				toastManager.add({
+					title: t('common:chat.photos.limitReachedTitle'),
+					description: t('common:chat.photos.limitReachedDesc', {
+						dropped: droppedCount,
+					}),
+					type: 'warning',
+				})
+			}
+			if (accepted.length === 0) return
+
+			setIsPreparingImages(true)
+			try {
+				const inspected = await inspectPendingChatImages(accepted)
+				const now = Date.now()
+				const nextItems: PendingChatImageItem[] =
+					inspected.length > 0
+						? inspected.map((info, idx) => ({
+								id: `${now}-${idx}-${info.path}`,
+								path: info.path,
+								originalPath: info.originalPath,
+								name: info.name,
+								sizeBytes: info.sizeBytes,
+								convertedFromHeic: info.convertedFromHeic,
+								thumbnailDataUrl: info.thumbnailDataUrl,
+							}))
+						: accepted.map((rawPath, idx) => {
+								const segments = rawPath.split(/[/\\]/)
+								const name = segments[segments.length - 1] || rawPath
+								return {
+									id: `${now}-${idx}-${rawPath}`,
+									path: rawPath,
+									originalPath: rawPath,
+									name,
+									sizeBytes: 0,
+									convertedFromHeic: false,
+									thumbnailDataUrl: null,
+								}
+							})
+
+				setPendingImagesByConversation((prev) => {
+					const current = prev[targetKey] ?? []
+					const currentKeys = current.flatMap((item) => [
+						item.originalPath,
+						item.path,
+					])
+					const deduped = nextItems.filter(
+						(item) =>
+							!currentKeys.includes(item.originalPath) &&
+							!currentKeys.includes(item.path)
+					)
+					if (deduped.length === 0) return prev
+					const merged = [
+						...current,
+						...deduped.slice(
+							0,
+							Math.max(0, MAX_CHAT_IMAGES_PER_BATCH - current.length)
+						),
+					]
+					return { ...prev, [targetKey]: merged }
+				})
+			} catch (error) {
+				toastManager.add({
+					title: t('common:chat.photos.prepareFailedTitle'),
+					description:
+						error instanceof Error
+							? error.message
+							: t('common:chat.photos.prepareFailedDesc'),
+					type: 'error',
+				})
+			} finally {
+				setIsPreparingImages(false)
+			}
+		},
+		[t]
+	)
+
+	const openImagePickerForConversation = useCallback(
+		async (targetKey: string, remainingSlots: number) => {
+			if (!targetKey || remainingSlots <= 0 || isPickingImages) return
+			setIsPickingImages(true)
+			try {
+				if (!IS_MOBILE) {
+					const selected = await openDialog({
+						multiple: remainingSlots > 1,
+						directory: false,
+						filters: [
+							{
+								name: 'Images',
+								extensions: [...CHAT_IMAGE_EXTENSIONS],
+							},
+						],
+					})
+					if (!selected) return
+					const paths = Array.isArray(selected) ? selected : [selected]
+					await appendPendingImagePaths(targetKey, paths)
+					return
+				}
+
+				const handler = await selectSendImages(
+					remainingSlots,
+					(path, totalBytes) => {
+						const fileName =
+							path.split(/[/\\]/).filter(Boolean).pop() ?? 'photo'
+						setImageCopyProgress({
+							fileName,
+							progress: 0,
+							totalBytes: totalBytes.toString(),
+						})
+					},
+					(event) => {
+						setImageCopyProgress((prev) => ({
+							fileName: prev?.fileName ?? 'photo',
+							progress: event.progress >= 0 ? event.progress : 0,
+							totalBytes: event.totalBytes || prev?.totalBytes || '0',
+						}))
+					},
+					(paths) => {
+						imageCopyCancelRef.current = null
+						setImageCopyProgress(null)
+						void appendPendingImagePaths(targetKey, paths)
+					},
+					(message) => {
+						imageCopyCancelRef.current = null
+						setImageCopyProgress(null)
+						toastManager.add({
+							title: t('common:chat.photos.pickerErrorTitle'),
+							description: message || t('common:chat.photos.pickerErrorDesc'),
+							type: 'error',
+						})
+					}
+				)
+				if (handler) {
+					imageCopyCancelRef.current = async () => {
+						try {
+							await handler.cancelJob()
+						} finally {
+							imageCopyCancelRef.current = null
+							setImageCopyProgress(null)
+						}
+					}
+				}
+			} catch (error) {
+				imageCopyCancelRef.current = null
+				setImageCopyProgress(null)
+				toastManager.add({
+					title: t('common:chat.photos.pickerErrorTitle'),
+					description:
+						error instanceof Error
+							? error.message
+							: t('common:chat.photos.pickerErrorDesc'),
+					type: 'error',
+				})
+			} finally {
+				setIsPickingImages(false)
+			}
+		},
+		[appendPendingImagePaths, isPickingImages, t]
+	)
+
+	const handleCancelImageCopy = useCallback(async () => {
+		const cancel = imageCopyCancelRef.current
+		if (cancel) {
+			await cancel()
+		} else {
+			setImageCopyProgress(null)
+		}
+	}, [])
+
+	const handlePhotoButtonClick = useCallback(async () => {
+		if (!draftKey) return
+		if (!canSendFiles) {
+			toastManager.add({
+				title: t('common:chat.fileSendRequiresOnlineTitle'),
+				description: selectedGroup
+					? t('common:chat.groupAttachmentRequiresOnlineDesc')
+					: t('common:chat.fileSendRequiresOnlineDesc'),
+				type: 'warning',
+			})
+			return
+		}
+		const currentCount = (
+			pendingImagesByConversationRef.current[draftKey] ?? []
+		).length
+		const remainingSlots = MAX_CHAT_IMAGES_PER_BATCH - currentCount
+		if (remainingSlots <= 0) {
+			toastManager.add({
+				title: t('common:chat.photos.limitReachedTitle'),
+				description: t('common:chat.photos.limitFullDesc'),
+				type: 'warning',
+			})
+			return
+		}
+
+		if (!IS_MOBILE) {
+			await openImagePickerForConversation(draftKey, remainingSlots)
+			return
+		}
+
+		try {
+			const perm = await checkPhotoPermission()
+			setPhotoPermissionStatus(perm.status)
+			if (perm.status === 'granted' || perm.status === 'limited') {
+				await openImagePickerForConversation(draftKey, remainingSlots)
+			} else if (shouldShowPhotoRationale(perm.status)) {
+				setPhotoPermissionDialogMode('rationale')
+			} else if (perm.status === 'denied') {
+				setPhotoPermissionDialogMode('denied')
+			} else if (perm.status === 'permanently_denied') {
+				setPhotoPermissionDialogMode('permanently_denied')
+			} else {
+				await browseFile()
+			}
+		} catch {
+			await browseFile()
+		}
+	}, [
+		browseFile,
+		canSendFiles,
+		draftKey,
+		openImagePickerForConversation,
+		selectedGroup,
+		t,
+	])
+
+	const handleRequestPhotoPermission = useCallback(async () => {
+		if (!draftKey) return
+		const currentCount = (
+			pendingImagesByConversationRef.current[draftKey] ?? []
+		).length
+		const remainingSlots = Math.max(1, MAX_CHAT_IMAGES_PER_BATCH - currentCount)
+		try {
+			const perm = await requestPhotoPermission()
+			setPhotoPermissionStatus(perm.status)
+			if (perm.status === 'granted' || perm.status === 'limited') {
+				await openImagePickerForConversation(draftKey, remainingSlots)
+			} else if (perm.status === 'permanently_denied') {
+				setPhotoPermissionDialogMode('permanently_denied')
+			} else if (perm.status === 'denied') {
+				setPhotoPermissionDialogMode('denied')
+			} else {
+				await browseFile()
+			}
+		} catch {
+			await browseFile()
+		}
+	}, [browseFile, draftKey, openImagePickerForConversation])
+
+	const handleManageLimitedPhotos = useCallback(async () => {
+		try {
+			const perm = await manageLimitedPhotos()
+			setPhotoPermissionStatus(perm.status)
+			if (
+				draftKey &&
+				(perm.status === 'granted' || perm.status === 'limited')
+			) {
+				const remainingSlots = Math.max(
+					0,
+					MAX_CHAT_IMAGES_PER_BATCH -
+						(pendingImagesByConversationRef.current[draftKey] ?? []).length
+				)
+				if (remainingSlots > 0) {
+					await openImagePickerForConversation(draftKey, remainingSlots)
+				}
+			}
+		} catch (error) {
+			toastManager.add({
+				title: t('common:chat.photos.pickerErrorTitle'),
+				description:
+					error instanceof Error
+						? error.message
+						: t('common:chat.photos.pickerErrorDesc'),
+				type: 'error',
+			})
+		}
+	}, [draftKey, openImagePickerForConversation, t])
+
+	const handleOpenAppSettings = useCallback(async () => {
+		try {
+			await openAppSettings()
+		} catch {
+			// Best-effort system navigation.
+		}
+	}, [])
+
+	const waitForCurrentShareToSettle = useCallback((timeoutMs: number) => {
+		return new Promise<void>((resolve) => {
+			if (cancelImageBatchRef.current) {
+				resolve()
+				return
+			}
+			let settled = false
+			let unsub: (() => void) | null = null
+			const finish = () => {
+				if (settled) return
+				settled = true
+				window.clearTimeout(timer)
+				unsub?.()
+				cancelBatchWaiterRef.current = null
+				resolve()
+			}
+			cancelBatchWaiterRef.current = finish
+			const timer = window.setTimeout(finish, timeoutMs)
+			unsub = useSenderStore.subscribe((state) => {
+				if (
+					cancelImageBatchRef.current ||
+					state.viewState === 'SUCCESS' ||
+					state.viewState === 'IDLE' ||
+					!state.ticket
+				) {
+					finish()
+				}
+			})
+			const initial = useSenderStore.getState()
+			if (
+				cancelImageBatchRef.current ||
+				initial.viewState === 'SUCCESS' ||
+				initial.viewState === 'IDLE' ||
+				!initial.ticket
+			) {
+				finish()
+			}
+		})
+	}, [])
+
+	const handleCancelImageBatch = useCallback(() => {
+		cancelImageBatchRef.current = true
+		cancelBatchWaiterRef.current?.()
+	}, [])
+
+	const handleRemovePendingImage = useCallback(
+		(id: string) => {
+			if (!draftKey) return
+			setPendingImagesByConversation((prev) => {
+				const current = prev[draftKey] ?? []
+				return { ...prev, [draftKey]: current.filter((item) => item.id !== id) }
+			})
+		},
+		[draftKey]
+	)
+
+	const handleClearPendingImages = useCallback(() => {
+		if (!draftKey) return
+		setPendingImagesByConversation((prev) => ({ ...prev, [draftKey]: [] }))
+	}, [draftKey])
+
+	const handleSendPendingImages = useCallback(async () => {
+		if (!draftKey || activePendingImages.length === 0) return
+		const targetKey = draftKey
+		const targetGroup = selectedGroup
+		const targetDevice = targetGroup ? null : selectedDevice
+		if (!targetGroup && !targetDevice) return
+
+		if (targetGroup) {
+			if (targetGroup.left || groupOnlinePeerMembers.length === 0) {
+				toastManager.add({
+					title: t('common:chat.fileSendRequiresOnlineTitle'),
+					description: t('common:chat.groupAttachmentRequiresOnlineDesc'),
+					type: 'warning',
+				})
+				return
+			}
+		} else if (!targetDevice?.online) {
+			toastManager.add({
+				title: t('common:chat.fileSendRequiresOnlineTitle'),
+				description: t('common:chat.fileSendRequiresOnlineDesc'),
+				type: 'warning',
+			})
+			return
+		}
+
+		if (
+			isSharing ||
+			isTransporting ||
+			isSendingFiles ||
+			imageBatchProgress !== null
+		) {
+			toastManager.add({
+				title: t('common:chat.fileTransferBusyTitle'),
+				description: t('common:chat.fileTransferBusyDesc'),
+				type: 'warning',
+			})
+			return
+		}
+
+		const itemsToSend = [...activePendingImages]
+		const onlineMemberIds = targetGroup
+			? groupOnlinePeerMembers.map((m) => m.endpointId.toLowerCase())
+			: []
+
+		cancelImageBatchRef.current = false
+		setIsSendingFiles(true)
+		setImageBatchProgress({ current: 1, total: itemsToSend.length })
+
+		let sentCount = 0
+		const failedItems: PendingChatImageItem[] = []
+		const unsentItems: PendingChatImageItem[] = []
+
+		const cleanupAbandonedShare = async () => {
+			const senderState = useSenderStore.getState()
+			if (
+				senderState.viewState === 'SHARING' ||
+				(Boolean(senderState.ticket) &&
+					senderState.viewState !== 'TRANSPORTING')
+			) {
+				await stopSharing()
+			} else {
+				clearSelectedPath()
+			}
+		}
+
+		try {
+			for (let idx = 0; idx < itemsToSend.length; idx += 1) {
+				if (cancelImageBatchRef.current) {
+					unsentItems.push(...itemsToSend.slice(idx))
+					break
+				}
+				const item = itemsToSend[idx]
+				setImageBatchProgress({ current: idx + 1, total: itemsToSend.length })
+
+				let recordedId: string | null = null
+				let inviteDelivered = false
+				try {
+					let attachmentMeta: ChatMessageRecord['attachment'] | null = null
+					let attachmentKind: ChatMessageRecord['kind'] = 'image'
+
+					if (targetGroup) {
+						const created = await recordGroupAttachmentMessage(
+							targetGroup.id,
+							[item.path],
+							null
+						)
+						recordedId = created.id
+						attachmentMeta = created.attachment ?? null
+						attachmentKind = created.kind ?? 'image'
+					} else if (targetDevice) {
+						const created = await recordAttachmentMessage(
+							targetDevice.endpoint_id,
+							[item.path],
+							'sending',
+							null
+						)
+						recordedId = created.id
+						attachmentMeta = created.attachment ?? null
+						attachmentKind = created.kind ?? 'image'
+					}
+
+					if (
+						useSenderStore.getState().viewState === 'SUCCESS' ||
+						useSenderStore.getState().ticket
+					) {
+						await resetForNewTransfer()
+					}
+					clearSelectedPath()
+					await handleFilesSelect([item.path], 'file')
+
+					const chatAttachment: ChatInviteAttachment | undefined =
+						attachmentMeta
+							? {
+									messageId: recordedId ?? '',
+									kind: attachmentKind === 'image' ? 'image' : 'file',
+									name: attachmentMeta.name,
+									itemCount: attachmentMeta.itemCount,
+									totalBytes: attachmentMeta.totalBytes,
+									thumbnailDataUrl: attachmentMeta.thumbnailDataUrl ?? null,
+									...(targetGroup
+										? {
+												groupId: targetGroup.id,
+												groupName: targetGroup.name,
+											}
+										: {}),
+								}
+							: undefined
+
+					if (targetGroup) {
+						const outcomes = await sendToPairedGroup(onlineMemberIds, {
+							chatAttachment,
+							suppressToast: true,
+						})
+						if (recordedId) {
+							await Promise.all(
+								onlineMemberIds.map((memberId) =>
+									updateGroupMemberStatus(
+										targetGroup.id,
+										recordedId!,
+										memberId,
+										outcomes[memberId] ? 'delivered' : 'failed',
+										outcomes[memberId]
+											? null
+											: t('common:chat.fileSendFailedDesc')
+									)
+								)
+							)
+						}
+						if (Object.values(outcomes).some(Boolean)) {
+							inviteDelivered = true
+							sentCount += 1
+						} else {
+							failedItems.push(item)
+							await cleanupAbandonedShare()
+						}
+					} else if (targetDevice) {
+						const ok = await sendToPairedDevice(targetDevice.endpoint_id, {
+							chatAttachment,
+							suppressToast: true,
+							suppressErrorToast: true,
+						})
+						if (ok) {
+							inviteDelivered = true
+							sentCount += 1
+							if (recordedId) {
+								await updateMessageStatus(
+									targetDevice.endpoint_id,
+									recordedId,
+									'delivered',
+									null,
+									'send'
+								)
+							}
+						} else {
+							failedItems.push(item)
+							if (recordedId) {
+								await updateMessageStatus(
+									targetDevice.endpoint_id,
+									recordedId,
+									'failed',
+									t('common:chat.fileSendFailedDesc'),
+									'send'
+								)
+							}
+							await cleanupAbandonedShare()
+						}
+					}
+
+					// Wait for the current single-slot Iroh share to finish before replacing
+					// it with the next image in the serial queue.
+					if (
+						inviteDelivered &&
+						idx < itemsToSend.length - 1 &&
+						!cancelImageBatchRef.current
+					) {
+						const waitMs =
+							targetGroup && onlineMemberIds.length > 1 ? 10_000 : 60_000
+						await waitForCurrentShareToSettle(waitMs)
+					}
+				} catch (error) {
+					failedItems.push(item)
+					const errMsg =
+						error instanceof Error
+							? error.message
+							: t('common:chat.fileSendFailedDesc')
+					if (recordedId) {
+						if (targetGroup && onlineMemberIds.length > 0) {
+							await Promise.all(
+								onlineMemberIds.map((memberId) =>
+									updateGroupMemberStatus(
+										targetGroup.id,
+										recordedId!,
+										memberId,
+										'failed',
+										errMsg
+									).catch(() => {})
+								)
+							)
+						} else if (targetDevice) {
+							await updateMessageStatus(
+								targetDevice.endpoint_id,
+								recordedId,
+								'failed',
+								errMsg,
+								'send'
+							).catch(() => {})
+						}
+					}
+					if (!inviteDelivered) {
+						await cleanupAbandonedShare().catch(() => {})
+					}
+				}
+			}
+
+			const remaining = [...failedItems, ...unsentItems]
+			setPendingImagesByConversation((prev) => ({
+				...prev,
+				[targetKey]: remaining,
+			}))
+
+			if (cancelImageBatchRef.current) {
+				toastManager.add({
+					title: t('common:chat.photos.batchCancelledTitle'),
+					description: t('common:chat.photos.batchCancelledDesc', {
+						sent: sentCount,
+						total: itemsToSend.length,
+					}),
+					type: 'warning',
+				})
+			} else if (failedItems.length > 0) {
+				toastManager.add({
+					title: t('common:chat.photos.batchPartialTitle'),
+					description: t('common:chat.photos.batchPartialDesc', {
+						sent: sentCount,
+						total: itemsToSend.length,
+						failed: failedItems.length,
+					}),
+					type: 'warning',
+				})
+			} else {
+				toastManager.add({
+					title: t('common:chat.photos.batchSentTitle'),
+					description: t('common:chat.photos.batchSentDesc', {
+						sent: sentCount,
+						total: itemsToSend.length,
+					}),
+					type: 'success',
+				})
+			}
+		} finally {
+			cancelImageBatchRef.current = false
+			cancelBatchWaiterRef.current = null
+			setImageBatchProgress(null)
+			setIsSendingFiles(false)
+		}
+	}, [
+		activePendingImages,
+		clearSelectedPath,
+		draftKey,
+		groupOnlinePeerMembers,
+		handleFilesSelect,
+		imageBatchProgress,
+		isSendingFiles,
+		isSharing,
+		isTransporting,
+		recordAttachmentMessage,
+		recordGroupAttachmentMessage,
+		resetForNewTransfer,
+		selectedDevice,
+		selectedGroup,
+		sendToPairedDevice,
+		sendToPairedGroup,
+		stopSharing,
+		t,
+		updateGroupMemberStatus,
+		updateMessageStatus,
+		waitForCurrentShareToSettle,
+	])
 
 	const handlePaste = useCallback(
 		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -3873,7 +4623,51 @@ export function ChatPage() {
 											</div>
 										) : null}
 
+										<ChatPendingImagesStrip
+											items={activePendingImages}
+											maxCount={MAX_CHAT_IMAGES_PER_BATCH}
+											isPreparing={isPreparingImages}
+											isLimitedAccess={
+												photoPermissionStatus === 'limited' &&
+												(activePendingImages.length > 0 || isPreparingImages)
+											}
+											isBusy={isSendingFiles || isSharing || isTransporting}
+											canSend={canSendFiles}
+											sendProgress={imageBatchProgress}
+											onRemove={handleRemovePendingImage}
+											onAddMore={() => void handlePhotoButtonClick()}
+											onClear={handleClearPendingImages}
+											onSendAll={() => void handleSendPendingImages()}
+											onCancelSend={handleCancelImageBatch}
+											onManageLimitedPhotos={() =>
+												void handleManageLimitedPhotos()
+											}
+										/>
+
 										<div className="flex items-end gap-2">
+											<Button
+												type="button"
+												variant="outline"
+												size="icon"
+												disabled={
+													!canSendFiles ||
+													isSendingFiles ||
+													isSharing ||
+													isTransporting ||
+													isPickingImages ||
+													isPreparingImages
+												}
+												onClick={() => void handlePhotoButtonClick()}
+												className="shrink-0 h-10 w-10"
+												title={t('common:chat.photos.buttonLabel')}
+												aria-label={t('common:chat.photos.buttonLabel')}
+											>
+												{isPickingImages || isPreparingImages ? (
+													<Loader2 className="h-4 w-4 animate-spin" />
+												) : (
+													<ImageIcon className="h-4 w-4" />
+												)}
+											</Button>
 											<Button
 												type="button"
 												variant="outline"
@@ -4139,11 +4933,23 @@ export function ChatPage() {
 			</Dialog>
 
 			<FileCopyProgressDialog
-				open={isCopying}
-				fileName={copyFileName}
-				progress={copyProgress}
-				totalBytes={copyTotalBytes}
-				onCancel={cancelCopy}
+				open={isCopying || imageCopyProgress !== null}
+				fileName={imageCopyProgress?.fileName ?? copyFileName}
+				progress={imageCopyProgress?.progress ?? copyProgress}
+				totalBytes={imageCopyProgress?.totalBytes ?? copyTotalBytes}
+				onCancel={
+					imageCopyProgress !== null ? handleCancelImageCopy : cancelCopy
+				}
+			/>
+
+			<ChatPhotoPermissionDialog
+				mode={photoPermissionDialogMode}
+				onOpenChange={(open) => {
+					if (!open) setPhotoPermissionDialogMode(null)
+				}}
+				onContinueRequest={() => void handleRequestPhotoPermission()}
+				onOpenSettings={() => void handleOpenAppSettings()}
+				onFallbackFilePicker={() => void browseFile()}
 			/>
 
 			<Dialog

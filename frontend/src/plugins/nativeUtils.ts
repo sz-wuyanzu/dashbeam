@@ -235,3 +235,101 @@ export async function setKeepScreenOn(enabled: boolean): Promise<void> {
 		// Best-effort on unsupported platforms.
 	}
 }
+
+export type PhotoPermissionStatus =
+	| 'granted'
+	| 'limited'
+	| 'prompt'
+	| 'denied'
+	| 'permanently_denied'
+	| 'unavailable'
+
+export type PhotoPermissionResponse = {
+	status: PhotoPermissionStatus
+	canRequest: boolean
+}
+
+export async function checkPhotoPermission(): Promise<PhotoPermissionResponse> {
+	if (!IS_TAURI) {
+		return { status: 'granted', canRequest: false }
+	}
+	return await invoke<PhotoPermissionResponse>(
+		'plugin:native-utils|check_photo_permission'
+	)
+}
+
+export async function requestPhotoPermission(): Promise<PhotoPermissionResponse> {
+	if (!IS_TAURI) {
+		return { status: 'granted', canRequest: false }
+	}
+	return await invoke<PhotoPermissionResponse>(
+		'plugin:native-utils|request_photo_permission'
+	)
+}
+
+export async function manageLimitedPhotos(): Promise<PhotoPermissionResponse> {
+	if (!IS_TAURI) {
+		return { status: 'granted', canRequest: false }
+	}
+	return await invoke<PhotoPermissionResponse>(
+		'plugin:native-utils|manage_limited_photos'
+	)
+}
+
+export async function openAppSettings(): Promise<void> {
+	if (!IS_TAURI) return
+	await invoke<void>('plugin:native-utils|open_app_settings')
+}
+
+export async function selectSendImages(
+	maxCount: number,
+	onStart: (path: string, size: bigint) => void,
+	onEvent: (event: CopyProgress) => void,
+	onComplete: (paths: string[]) => void,
+	onError?: (message: string) => void
+): Promise<FileSelectedHandler | null> {
+	const clamped = Math.max(1, Math.min(9, Math.floor(maxCount)))
+	if (!IS_TAURI) {
+		const selected = await openDialog({
+			multiple: clamped > 1,
+			directory: false,
+			filters: [
+				{
+					name: 'Images',
+					extensions: [
+						'png',
+						'jpg',
+						'jpeg',
+						'webp',
+						'gif',
+						'bmp',
+						'heic',
+						'heif',
+					],
+				},
+			],
+		})
+		if (!selected) return null
+		const paths = (Array.isArray(selected) ? selected : [selected]).slice(
+			0,
+			clamped
+		)
+		if (paths.length === 0) return null
+		onStart(paths[0], BigInt(0))
+		onComplete(paths)
+		return null
+	}
+
+	const { Channel } = await import('@tauri-apps/api/core')
+	const channel = new Channel<CopyProgress>()
+	bindCopyChannel(channel, { onStart, onEvent, onComplete, onError })
+	const response = await invoke<boolean | undefined>(
+		'plugin:native-utils|select_send_images',
+		{
+			maxCount: clamped,
+			channel,
+		}
+	)
+	if (!response) return null
+	return new FileSelectedHandler(String(channel.id))
+}

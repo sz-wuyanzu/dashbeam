@@ -10,6 +10,8 @@ const CHAT_SOURCE_FILES = [
 	'frontend/src/routes/chat.tsx',
 	'frontend/src/routes/overview.tsx',
 	'frontend/src/components/chat/ChatMessageBody.tsx',
+	'frontend/src/components/chat/ChatPendingImagesStrip.tsx',
+	'frontend/src/components/chat/ChatPhotoPermissionDialog.tsx',
 	'frontend/src/components/chat/ChatSearchBar.tsx',
 	'frontend/src/components/chat/GroupChatDialogs.tsx',
 	'frontend/src/components/chat/ForwardMessagesDialog.tsx',
