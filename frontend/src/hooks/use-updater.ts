@@ -6,6 +6,7 @@ import {
 	useQueryClient,
 } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
+import { check } from '@tauri-apps/plugin-updater'
 import { toastManager } from '../components/ui/toast'
 import { useTranslation } from '../i18n/react-i18next-compat'
 import {
@@ -28,17 +29,7 @@ import { useUpdaterStore } from '../store/updater-store'
 import { useTransferBusy } from './use-transfer-busy'
 import { isWindowsPortableBuild } from './use-windows-portable'
 
-type TauriUpdate = {
-	download: (
-		onEvent?: (
-			event:
-				| { event: 'Started'; data: { contentLength?: number } }
-				| { event: 'Progress'; data: { chunkLength: number } }
-				| { event: 'Finished' }
-		) => void
-	) => Promise<void>
-	install: () => Promise<void>
-}
+type TauriUpdate = NonNullable<Awaited<ReturnType<typeof check>>>
 
 /**
  * What the Android native update check yields: a newer release tag, optional
@@ -52,9 +43,9 @@ type AndroidUpdate = {
 }
 
 /**
- * One shape for all platforms. In lightweight GitHub Releases mode every
- * platform sets `url` (the GitHub Release page) and leaves `handle` null so
- * clicking Download opens the browser to grab the matching installer.
+ * One shape for all platforms. `handle` is the plugin's `Update`, present only
+ * on desktop where the app can download and install the release itself; `url`
+ * is set instead on mobile where it points at the GitHub Release page.
  */
 export type UpdateInfo = {
 	version: string
@@ -106,13 +97,13 @@ async function checkForUpdate(): Promise<UpdateInfo> {
 	if (await isWindowsPortableBuild()) {
 		return null
 	}
-	const release = await fetchLatestRelease(VERSION)
-	return release
+	const update = await check()
+	return update
 		? {
-				version: release.version,
-				handle: null,
-				url: release.url,
-				notes: release.notes,
+				version: update.version,
+				handle: update,
+				url: null,
+				notes: update.body || null,
 			}
 		: null
 }

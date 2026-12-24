@@ -156,6 +156,14 @@ fn init_chat_store(app: &tauri::App) {
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_store::Builder::new().build());
 
+    // Skip in-app updater under Flatpak (`flatpak update` handles it).
+    #[cfg(desktop)]
+    let builder = if std::env::var_os("FLATPAK_ID").is_none() {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
+
     #[cfg(desktop)]
     let builder = if std::env::var("ALT_SENDME_ALLOW_MULTI_INSTANCE").unwrap_or_default() == "1" {
         builder
