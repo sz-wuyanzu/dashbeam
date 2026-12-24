@@ -28,6 +28,16 @@ let cargoToml = fs.readFileSync(cargoTomlPath, 'utf8')
 cargoToml = cargoToml.replace(/^version = "[\d.]+"/m, `version = "${version}"`)
 fs.writeFileSync(cargoTomlPath, cargoToml)
 
+const cargoLockPath = path.join(__dirname, '../src-tauri/Cargo.lock')
+if (fs.existsSync(cargoLockPath)) {
+	let cargoLock = fs.readFileSync(cargoLockPath, 'utf8')
+	cargoLock = cargoLock.replace(
+		/(name = "dashbeam"\r?\nversion = ")[\d.]+(")/,
+		`$1${version}$2`
+	)
+	fs.writeFileSync(cargoLockPath, cargoLock)
+}
+
 let readme = fs.readFileSync(readmePath, 'utf8')
 readme = readme.replace(/\/download\/v[\d.]+/g, `/download/v${version}`)
 // Release artifacts are named from tauri productName ("DashBeam").
