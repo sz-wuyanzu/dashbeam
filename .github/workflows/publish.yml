@@ -393,8 +393,9 @@ jobs:
             "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${RENAME}" >/dev/null
 
   ios-unsigned-ipa:
-    name: iOS · arm64 (unsigned IPA)
+    name: iOS · arm64 (unsigned IPA, opt-in)
     needs: prepare-release
+    if: ${{ vars.ENABLE_IOS_RELEASE == 'true' }}
     permissions:
       contents: write
     runs-on: macos-26-intel
@@ -576,6 +577,15 @@ jobs:
   finalize-release:
     name: Publish GitHub release
     needs: [prepare-release, publish-tauri, android-release-apks, ios-unsigned-ipa, deploy-web]
+    if: >-
+      ${{
+        always() &&
+        needs.prepare-release.result == 'success' &&
+        needs.publish-tauri.result == 'success' &&
+        needs.android-release-apks.result == 'success' &&
+        (needs.ios-unsigned-ipa.result == 'success' || needs.ios-unsigned-ipa.result == 'skipped') &&
+        (needs.deploy-web.result == 'success' || needs.deploy-web.result == 'skipped')
+      }}
     permissions:
       contents: write
     runs-on: ubuntu-latest

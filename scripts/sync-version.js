@@ -22,7 +22,10 @@ if (!version) {
 
 const tauriConfig = JSON.parse(fs.readFileSync(tauriConfigPath, 'utf8'))
 tauriConfig.version = version
-fs.writeFileSync(tauriConfigPath, `${JSON.stringify(tauriConfig, null, 2)}\n`)
+fs.writeFileSync(
+	tauriConfigPath,
+	`${JSON.stringify(tauriConfig, null, '\t')}\n`
+)
 
 let cargoToml = fs.readFileSync(cargoTomlPath, 'utf8')
 cargoToml = cargoToml.replace(/^version = "[\d.]+"/m, `version = "${version}"`)
