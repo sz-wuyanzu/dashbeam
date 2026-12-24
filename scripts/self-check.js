@@ -112,6 +112,11 @@ const steps = hostsOnly
 						'--manifest-path',
 						'src-tauri/Cargo.toml',
 						'--lib',
+						// Public iroh relay e2e relies on external network access;
+						// it stays covered by CI and can be run explicitly.
+						'--',
+						'--skip',
+						'fetch_ticket_metadata_command_e2e',
 					]),
 			},
 			{
@@ -126,6 +131,9 @@ const steps = hostsOnly
 						'-p',
 						'sendme-native',
 						'--lib',
+						'--',
+						'--skip',
+						'test_fetch_metadata_e2e',
 					]),
 			},
 			{
