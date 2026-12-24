@@ -127,7 +127,7 @@
       </div>
       <div class="actions">
         <span class="pill"><span class="dot" id="net-dot"></span><span id="net-text">启动中</span></span>
-        <button id="rename-btn">改名</button>
+        <button type="button" id="rename-btn">改名</button>
       </div>
     </header>
     <div class="stats">
@@ -152,18 +152,18 @@
       </h2>
       <div id="pair-closed">
         <p class="sub" style="margin:0 0 12px">默认关闭配对窗口，防止陌生人连接。点击下方开启 5 分钟配对，然后用桌面端或手机 DashBeam 扫码 / 粘贴配对码。</p>
-        <button class="primary" id="open-pair-btn">开启配对（5 分钟）</button>
+        <button type="button" class="primary" id="open-pair-btn">开启配对（5 分钟）</button>
       </div>
       <div id="pair-open" style="display:none">
         <div class="qr-box">
           <div id="qr-container"></div>
           <div class="code">
             <span id="pair-ticket"></span>
-            <button id="copy-ticket-btn">复制</button>
+            <button type="button" id="copy-ticket-btn">复制</button>
           </div>
         </div>
         <div style="display:flex;justify-content:flex-end;margin-top:8px">
-          <button id="close-pair-btn">关闭配对</button>
+          <button type="button" id="close-pair-btn">关闭配对</button>
         </div>
       </div>
     </section>
@@ -186,8 +186,8 @@
     <h2>
       <span>接收记录</span>
       <span class="tabs">
-        <button class="tab active" data-tab="files">最近文件</button>
-        <button class="tab" data-tab="history">传输历史</button>
+        <button type="button" class="tab active" data-tab="files">最近文件</button>
+        <button type="button" class="tab" data-tab="history">传输历史</button>
       </span>
     </h2>
     <div id="files-list"><div class="empty">还没有收到文件</div></div>
@@ -214,7 +214,7 @@ function fmtBytes(n) {
   if (!Number.isFinite(n) || n <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
-  return (n / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+  return `${(n / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
 function fmtTime(ms) {
@@ -242,15 +242,15 @@ async function api(path, opts) {
   const res = await fetch(path, opts);
   if (res.status === 401) { location.reload(); throw new Error('unauthorized'); }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  if (!res.ok) throw new Error(data.error || (`HTTP ${res.status}`));
   return data;
 }
 
 function renderStatus(s) {
   currentDeviceName = s.device.display_name || 'DashBeam NAS';
   $('device-name').textContent = currentDeviceName;
-  $('endpoint-short').textContent = 'EndpointId: ' + s.device.endpoint_id.slice(0, 12) + '…';
-  $('net-dot').className = 'dot ' + (s.networkReady ? 'ok' : 'warn');
+  $('endpoint-short').textContent = `EndpointId: ${s.device.endpoint_id.slice(0, 12)}…`;
+  $('net-dot').className = `dot ${s.networkReady ? 'ok' : 'warn'}`;
   $('net-text').textContent = s.networkReady ? '在线' : '连接中';
   $('stat-paired').textContent = s.pairedCount;
   $('stat-online').textContent = s.onlineCount;
@@ -259,8 +259,8 @@ function renderStatus(s) {
   if (s.disk && s.disk.totalBytes > 0) {
     const used = Math.max(0, s.disk.totalBytes - s.disk.availableBytes);
     const pct = Math.min(100, Math.round((used / s.disk.totalBytes) * 100));
-    $('stat-disk').textContent = fmtBytes(s.disk.availableBytes) + ' / ' + fmtBytes(s.disk.totalBytes);
-    $('disk-bar').style.width = pct + '%';
+    $('stat-disk').textContent = `${fmtBytes(s.disk.availableBytes)} / ${fmtBytes(s.disk.totalBytes)}`;
+    $('disk-bar').style.width = `${pct}%`;
   } else {
     $('stat-disk').textContent = '--';
   }
@@ -337,12 +337,12 @@ function renderPaired(devices) {
     return;
   }
   for (const d of devices) {
-    const name = (d.local_alias && d.local_alias.trim()) || d.display_name || d.endpoint_id.slice(0, 8);
+    const name = (d.local_alias?.trim()) || d.display_name || d.endpoint_id.slice(0, 8);
     const chk = el('input', { type: 'checkbox' });
     chk.checked = !!d.trusted;
     chk.addEventListener('change', async () => {
       try {
-        await api('/api/paired/' + encodeURIComponent(d.endpoint_id) + '/trust', {
+        await api(`/api/paired/${encodeURIComponent(d.endpoint_id)}/trust`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ trusted: chk.checked }),
@@ -351,14 +351,14 @@ function renderPaired(devices) {
         refresh();
       } catch (e) {
         chk.checked = !chk.checked;
-        toast('操作失败: ' + e.message);
+        toast(`操作失败: ${e.message}`);
       }
     });
     const label = el('label', { class: 'switch' }, chk, '信任');
     list.appendChild(el('div', { class: 'row' },
       el('div', { class: 'row-main' },
         el('div', { class: 'row-title' },
-          el('span', { class: 'dot ' + (d.online ? 'ok' : ''), style: 'display:inline-block;margin-right:6px;vertical-align:middle' }),
+          el('span', { class: `dot ${d.online ? 'ok' : ''}`, style: 'display:inline-block;margin-right:6px;vertical-align:middle' }),
           name
         ),
         el('div', { class: 'row-sub' }, `${d.os || d.device_type || 'device'} · ${d.endpoint_id.slice(0, 10)}…`)
@@ -404,20 +404,20 @@ function renderHistory(records) {
       interrupted: ['已中断', 'warn'],
     };
     const [label, cls] = statusMap[r.status] || [r.status, ''];
-    const peer = (r.peer && r.peer.displayName) || '未知设备';
+    const peer = (r.peer?.displayName) || '未知设备';
     list.appendChild(el('div', { class: 'row' },
       el('div', { class: 'row-main' },
         el('div', { class: 'row-title' }, r.rootName),
-        el('div', { class: 'row-sub' }, `${peer} · ${fmtBytes(r.bytesTransferred || r.payloadBytes)} · ${fmtTime(r.startedAt)}${r.error ? ' · ' + r.error : ''}`)
+        el('div', { class: 'row-sub' }, `${peer} · ${fmtBytes(r.bytesTransferred || r.payloadBytes)} · ${fmtTime(r.startedAt)}${r.error ? ` · ${r.error}` : ''}`)
       ),
-      el('span', { class: 'badge ' + cls }, label)
+      el('span', { class: `badge ${cls}` }, label)
     ));
   }
 }
 
 async function respondPending(id, accepted) {
   try {
-    await api('/api/pending/' + encodeURIComponent(id) + '/respond', {
+    await api(`/api/pending/${encodeURIComponent(id)}/respond`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ accepted }),
@@ -425,18 +425,18 @@ async function respondPending(id, accepted) {
     toast(accepted ? '开始接收' : '已拒绝');
     refresh();
   } catch (e) {
-    toast('操作失败: ' + e.message);
+    toast(`操作失败: ${e.message}`);
   }
 }
 
 async function forgetDevice(id, name) {
   if (!confirm(`确定移除已配对设备「${name}」吗？`)) return;
   try {
-    await api('/api/paired/' + encodeURIComponent(id), { method: 'DELETE' });
+    await api(`/api/paired/${encodeURIComponent(id)}`, { method: 'DELETE' });
     toast('已移除设备');
     refresh();
   } catch (e) {
-    toast('移除失败: ' + e.message);
+    toast(`移除失败: ${e.message}`);
   }
 }
 
@@ -467,7 +467,7 @@ $('open-pair-btn').addEventListener('click', async () => {
     toast('配对窗口已开启');
     refresh();
   } catch (e) {
-    toast('开启失败: ' + e.message);
+    toast(`开启失败: ${e.message}`);
   }
 });
 
@@ -477,7 +477,7 @@ $('close-pair-btn').addEventListener('click', async () => {
     toast('配对窗口已关闭');
     refresh();
   } catch (e) {
-    toast('关闭失败: ' + e.message);
+    toast(`关闭失败: ${e.message}`);
   }
 });
 
@@ -493,7 +493,7 @@ $('copy-ticket-btn').addEventListener('click', async () => {
 
 $('rename-btn').addEventListener('click', async () => {
   const next = prompt('设置此 NAS 的显示名称', currentDeviceName);
-  if (!next || !next.trim()) return;
+  if (!next?.trim()) return;
   try {
     await api('/api/device/name', {
       method: 'POST',
@@ -503,14 +503,16 @@ $('rename-btn').addEventListener('click', async () => {
     toast('名称已更新');
     refresh();
   } catch (e) {
-    toast('修改失败: ' + e.message);
+    toast(`修改失败: ${e.message}`);
   }
 });
 
 document.querySelectorAll('.tab').forEach((btn) => {
   btn.addEventListener('click', () => {
     currentTab = btn.dataset.tab;
-    document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.tab').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
     $('files-list').style.display = currentTab === 'files' ? '' : 'none';
     $('history-list').style.display = currentTab === 'history' ? '' : 'none';
   });
