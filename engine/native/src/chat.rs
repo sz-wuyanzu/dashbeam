@@ -104,6 +104,84 @@ pub struct ChatConversationSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChatMessagePage<T> {
+    pub items: Vec<T>,
+    pub has_more: bool,
+    pub next_before_created_at: Option<u64>,
+    pub next_before_id: Option<String>,
+}
+
+fn paginate_messages<T: Clone, FTime, FId>(
+    list: &[T],
+    limit: usize,
+    before_created_at: Option<u64>,
+    before_id: Option<&str>,
+    get_time: FTime,
+    get_id: FId,
+) -> ChatMessagePage<T>
+where
+    FTime: Fn(&T) -> u64,
+    FId: Fn(&T) -> &str,
+{
+    if list.is_empty() {
+        return ChatMessagePage {
+            items: Vec::new(),
+            has_more: false,
+            next_before_created_at: None,
+            next_before_id: None,
+        };
+    }
+
+    let clamped = limit.clamp(1, MAX_MESSAGES_PER_PEER);
+    let mut ordered: Vec<&T> = list.iter().collect();
+    ordered.sort_by_key(|m| get_time(m));
+
+    let eligible: Vec<&T> = match before_created_at {
+        None => ordered,
+        Some(cursor_ts) => {
+            let trimmed_id = before_id.map(str::trim).filter(|id| !id.is_empty());
+            if let Some(cursor_id) = trimmed_id {
+                if let Some(pos) = ordered
+                    .iter()
+                    .rposition(|m| get_time(m) == cursor_ts && get_id(m) == cursor_id)
+                {
+                    ordered[..pos].to_vec()
+                } else {
+                    ordered
+                        .into_iter()
+                        .filter(|m| {
+                            let ts = get_time(m);
+                            ts < cursor_ts || (ts == cursor_ts && get_id(m) < cursor_id)
+                        })
+                        .collect()
+                }
+            } else {
+                ordered
+                    .into_iter()
+                    .filter(|m| get_time(m) < cursor_ts)
+                    .collect()
+            }
+        }
+    };
+
+    let has_more = eligible.len() > clamped;
+    let start = eligible.len().saturating_sub(clamped);
+    let items: Vec<T> = eligible[start..].iter().map(|m| (*m).clone()).collect();
+    let (next_before_created_at, next_before_id) = match items.first() {
+        Some(oldest) => (Some(get_time(oldest)), Some(get_id(oldest).to_string())),
+        None => (None, None),
+    };
+
+    ChatMessagePage {
+        items,
+        has_more,
+        next_before_created_at,
+        next_before_id,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatGroupMember {
     pub endpoint_id: String,
     #[serde(default)]
@@ -596,6 +674,33 @@ impl ChatStore {
         let doc = self.load_unlocked()?;
         let key = Self::normalize_peer(peer_endpoint_id);
         Ok(doc.conversations.get(&key).cloned().unwrap_or_default())
+    }
+
+    /// Returns a chronological ascending page of messages strictly older than
+    /// the optional `(before_created_at, before_id)` cursor.
+    pub fn list_messages_page(
+        &self,
+        peer_endpoint_id: &str,
+        limit: usize,
+        before_created_at: Option<u64>,
+        before_id: Option<&str>,
+    ) -> anyhow::Result<ChatMessagePage<ChatMessageRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        let key = Self::normalize_peer(peer_endpoint_id);
+        let list = doc
+            .conversations
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        Ok(paginate_messages(
+            list,
+            limit,
+            before_created_at,
+            before_id,
+            |m| m.created_at,
+            |m| m.id.as_str(),
+        ))
     }
 
     /// Attachments waiting for the desktop sender. Text has its own engine outbox.
@@ -1556,6 +1661,32 @@ impl ChatStore {
             .get(group_id.trim())
             .cloned()
             .unwrap_or_default())
+    }
+
+    /// Returns a chronological ascending page of group messages strictly older
+    /// than the optional `(before_created_at, before_id)` cursor.
+    pub fn list_group_messages_page(
+        &self,
+        group_id: &str,
+        limit: usize,
+        before_created_at: Option<u64>,
+        before_id: Option<&str>,
+    ) -> anyhow::Result<ChatMessagePage<ChatGroupMessageRecord>> {
+        let _guard = self.lock.lock().expect("chat store lock");
+        let doc = self.load_unlocked()?;
+        let list = doc
+            .group_conversations
+            .get(group_id.trim())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        Ok(paginate_messages(
+            list,
+            limit,
+            before_created_at,
+            before_id,
+            |m| m.created_at,
+            |m| m.id.as_str(),
+        ))
     }
 
     /// Appends a message to a group conversation, deduplicating `(direction, sender, id)`.
@@ -2756,5 +2887,173 @@ mod tests {
         assert!(store.get_group(&g1.id).unwrap().is_none());
         assert_eq!(store.list_active_groups_for_peer(&carol).unwrap().len(), 1);
         assert_eq!(store.list_active_groups_for_peer(&carol).unwrap()[0].id, g2.id);
+    }
+
+    #[test]
+    fn list_messages_page_paginates_without_gaps_or_duplicates() {
+        let dir = tempdir().unwrap();
+        let store = ChatStore::new(dir.path());
+        let peer = "ee".repeat(32);
+
+        // Empty conversation.
+        let empty = store.list_messages_page(&peer, 5, None, None).unwrap();
+        assert!(empty.items.is_empty());
+        assert!(!empty.has_more);
+        assert_eq!(empty.next_before_created_at, None);
+        assert_eq!(empty.next_before_id, None);
+
+        // Insert 7 messages, including identical timestamps with non-sorted IDs.
+        let spec = [
+            ("z1", 100u64),
+            ("a2", 100),
+            ("m3", 100),
+            ("k4", 200),
+            ("b5", 200),
+            ("q6", 300),
+            ("c7", 400),
+        ];
+        for (id, ts) in spec {
+            let mut msg = sample_msg(id, ChatDirection::Send, false);
+            msg.peer_endpoint_id = peer.clone();
+            msg.created_at = ts;
+            store.append_message(msg).unwrap();
+        }
+
+        // Page 1: newest 3 -> k4/b5/q6/c7 tail = [b5, q6, c7]
+        let p1 = store.list_messages_page(&peer, 3, None, None).unwrap();
+        assert!(p1.has_more);
+        assert_eq!(
+            p1.items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["b5", "q6", "c7"]
+        );
+        assert_eq!(p1.next_before_created_at, Some(200));
+        assert_eq!(p1.next_before_id.as_deref(), Some("b5"));
+
+        // Page 2: strictly older than (200, "b5") -> [a2, m3, k4]
+        let p2 = store
+            .list_messages_page(
+                &peer,
+                3,
+                p1.next_before_created_at,
+                p1.next_before_id.as_deref(),
+            )
+            .unwrap();
+        assert!(p2.has_more);
+        assert_eq!(
+            p2.items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["a2", "m3", "k4"]
+        );
+        assert_eq!(p2.next_before_created_at, Some(100));
+        assert_eq!(p2.next_before_id.as_deref(), Some("a2"));
+
+        // Page 3: final page -> [z1]
+        let p3 = store
+            .list_messages_page(
+                &peer,
+                3,
+                p2.next_before_created_at,
+                p2.next_before_id.as_deref(),
+            )
+            .unwrap();
+        assert!(!p3.has_more);
+        assert_eq!(
+            p3.items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["z1"]
+        );
+        assert_eq!(p3.next_before_created_at, Some(100));
+        assert_eq!(p3.next_before_id.as_deref(), Some("z1"));
+
+        // Reconstructing full list from pages produces exact chronological order with zero gaps/dupes.
+        let mut reconstructed = Vec::new();
+        reconstructed.extend(p3.items.into_iter().map(|m| m.id));
+        reconstructed.extend(p2.items.into_iter().map(|m| m.id));
+        reconstructed.extend(p1.items.into_iter().map(|m| m.id));
+        assert_eq!(
+            reconstructed,
+            vec!["z1", "a2", "m3", "k4", "b5", "q6", "c7"]
+        );
+
+        // Limit clamps to >= 1.
+        let clamped_min = store.list_messages_page(&peer, 0, None, None).unwrap();
+        assert_eq!(clamped_min.items.len(), 1);
+        assert_eq!(clamped_min.items[0].id, "c7");
+        assert!(clamped_min.has_more);
+
+        // Limit clamps to <= MAX_MESSAGES_PER_PEER and returns full set here.
+        let clamped_max = store.list_messages_page(&peer, 999, None, None).unwrap();
+        assert_eq!(clamped_max.items.len(), 7);
+        assert!(!clamped_max.has_more);
+
+        // Deleted cursor falls back cleanly to `(created_at, id)` comparison.
+        let fallback = store
+            .list_messages_page(&peer, 10, Some(200), Some("c0"))
+            .unwrap();
+        assert_eq!(
+            fallback
+                .items
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["z1", "a2", "m3", "b5"]
+        );
+    }
+
+    #[test]
+    fn list_group_messages_page_handles_empty_and_identical_timestamps() {
+        let dir = tempdir().unwrap();
+        let store = ChatStore::new(dir.path());
+        let group_id = "grp-page-1";
+        let sender = "ff".repeat(32);
+
+        let empty = store
+            .list_group_messages_page(group_id, 2, None, None)
+            .unwrap();
+        assert!(empty.items.is_empty());
+        assert!(!empty.has_more);
+
+        for (id, ts) in [("g1", 500u64), ("g2", 500), ("g3", 500), ("g4", 600)] {
+            store
+                .append_group_message(ChatGroupMessageRecord {
+                    id: id.to_string(),
+                    group_id: group_id.to_string(),
+                    sender_endpoint_id: sender.clone(),
+                    sender_name: "Alice".to_string(),
+                    direction: ChatDirection::Receive,
+                    text: format!("group {id}"),
+                    created_at: ts,
+                    status: ChatDeliveryStatus::Delivered,
+                    error: None,
+                    unread: false,
+                    kind: ChatMessageKind::Text,
+                    attachment: None,
+                    deliveries: Vec::new(),
+                })
+                .unwrap();
+        }
+
+        let p1 = store
+            .list_group_messages_page(group_id, 2, None, None)
+            .unwrap();
+        assert!(p1.has_more);
+        assert_eq!(
+            p1.items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["g3", "g4"]
+        );
+
+        let p2 = store
+            .list_group_messages_page(
+                group_id,
+                2,
+                p1.next_before_created_at,
+                p1.next_before_id.as_deref(),
+            )
+            .unwrap();
+        assert!(!p2.has_more);
+        assert_eq!(
+            p2.items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["g1", "g2"]
+        );
+        assert_eq!(p2.next_before_created_at, Some(500));
+        assert_eq!(p2.next_before_id.as_deref(), Some("g1"));
     }
 }

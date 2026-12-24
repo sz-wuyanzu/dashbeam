@@ -622,11 +622,51 @@ pub fn apply_cursor_capture_mode(suppressed: bool, anchor: Option<(f64, f64)>) {
 struct TapContext {
     callback: CaptureCallback,
     suppression: Arc<CaptureSuppressionState>,
+    stop_requested: Arc<AtomicBool>,
     tap_port: AtomicI64,
+}
+
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        s
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.as_str()
+    } else {
+        "unknown panic payload"
+    }
+}
+
+/// Runs a closure inside `catch_unwind` so a Rust panic can never unwind across
+/// an `extern "C"` FFI boundary (which is immediate UB). Returns `fallback` if
+/// a panic is caught.
+fn catch_ffi_panic<T, F>(fallback: T, f: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(payload) => {
+            tracing::error!(
+                panic = %panic_payload_message(payload.as_ref()),
+                "caught panic inside macOS KVM C FFI callback; returning fallback"
+            );
+            fallback
+        }
+    }
 }
 
 extern "C" fn event_tap_callback(
     _proxy: CGEventTapProxy,
+    event_type: CGEventType,
+    event: CGEventRef,
+    user_info: *mut c_void,
+) -> CGEventRef {
+    catch_ffi_panic(event, || {
+        event_tap_callback_inner(event_type, event, user_info)
+    })
+}
+
+fn event_tap_callback_inner(
     event_type: CGEventType,
     event: CGEventRef,
     user_info: *mut c_void,
@@ -636,6 +676,14 @@ extern "C" fn event_tap_callback(
     }
 
     let ctx = unsafe { &*(user_info as *const TapContext) };
+
+    if ctx.stop_requested.load(Ordering::Acquire) {
+        let raw_tap = ctx.tap_port.load(Ordering::Acquire) as CFMachPortRef;
+        if !raw_tap.is_null() {
+            unsafe { CGEventTapEnable(raw_tap, false) };
+        }
+        return event;
+    }
 
     if event_type == EV_TAP_DISABLED_BY_TIMEOUT || event_type == EV_TAP_DISABLED_BY_USER_INPUT {
         let raw_tap = ctx.tap_port.load(Ordering::Acquire) as CFMachPortRef;
@@ -802,8 +850,24 @@ pub struct PlatformCaptureHandle {
     join: Option<JoinHandle<()>>,
 }
 
-impl Drop for PlatformCaptureHandle {
-    fn drop(&mut self) {
+fn reap_capture_thread(join: JoinHandle<()>) {
+    if join.is_finished() {
+        let _ = join.join();
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(move || {
+            let _ = join.join();
+        });
+    } else {
+        let _ = join.join();
+    }
+}
+
+impl PlatformCaptureHandle {
+    /// Signals the macOS CGEventTap run loop to stop and reaps the capture
+    /// thread without blocking a Tokio worker thread.
+    pub fn stop_nonblocking(&mut self) {
         self.stop_requested.store(true, Ordering::SeqCst);
         if self.run_loop_addr != 0 {
             unsafe {
@@ -815,8 +879,14 @@ impl Drop for PlatformCaptureHandle {
             self.run_loop_addr = 0;
         }
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            reap_capture_thread(join);
         }
+    }
+}
+
+impl Drop for PlatformCaptureHandle {
+    fn drop(&mut self) {
+        self.stop_nonblocking();
     }
 }
 
@@ -858,6 +928,7 @@ pub fn start_capture(
             let ctx = Box::new(TapContext {
                 callback,
                 suppression,
+                stop_requested: Arc::clone(&stop_thread),
                 tap_port: AtomicI64::new(0),
             });
             let ctx_ptr = Box::into_raw(ctx);
@@ -970,11 +1041,11 @@ pub fn start_capture(
             join: Some(join),
         }),
         Ok(Err(err)) => {
-            let _ = join.join();
+            reap_capture_thread(join);
             Err(err)
         }
         Err(_) => {
-            let _ = join.join();
+            reap_capture_thread(join);
             Err("macOS KVM event tap thread terminated during startup".to_string())
         }
     }
@@ -1463,5 +1534,95 @@ mod tests {
         if !sec_enabled {
             assert!(sec_app.is_none());
         }
+    }
+
+    #[test]
+    fn catch_ffi_panic_returns_value_and_catches_unwind() {
+        let ok_val = catch_ffi_panic(99usize, || 42usize);
+        assert_eq!(ok_val, 42usize);
+
+        let fallback_str = catch_ffi_panic(77usize, || -> usize {
+            panic!("simulated FFI callback panic");
+        });
+        assert_eq!(fallback_str, 77usize);
+
+        let fallback_string = catch_ffi_panic(88usize, || -> usize {
+            panic!("{}", String::from("formatted panic payload"));
+        });
+        assert_eq!(fallback_string, 88usize);
+    }
+
+    #[test]
+    fn platform_capture_handle_drop_does_not_block_tokio_worker_thread() {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let stop_worker = Arc::clone(&stop_flag);
+        let finished_worker = Arc::clone(&finished);
+
+        let join = thread::spawn(move || {
+            while !stop_worker.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(Duration::from_millis(120));
+            finished_worker.store(true, Ordering::SeqCst);
+        });
+
+        let handle = PlatformCaptureHandle {
+            run_loop_addr: 0,
+            stop_requested: Arc::clone(&stop_flag),
+            join: Some(join),
+        };
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("build tokio runtime");
+
+        let drop_elapsed = rt.block_on(async move {
+            let start = Instant::now();
+            drop(handle);
+            start.elapsed()
+        });
+
+        assert!(stop_flag.load(Ordering::SeqCst));
+        assert!(
+            drop_elapsed < Duration::from_millis(80),
+            "PlatformCaptureHandle::drop blocked Tokio thread for {:?}",
+            drop_elapsed
+        );
+
+        // Shut down runtime gracefully and wait briefly for background thread to exit.
+        rt.shutdown_timeout(Duration::from_secs(1));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(finished.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn platform_capture_handle_drop_joins_synchronously_outside_tokio() {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let stop_worker = Arc::clone(&stop_flag);
+        let finished_worker = Arc::clone(&finished);
+
+        let join = thread::spawn(move || {
+            while !stop_worker.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(Duration::from_millis(25));
+            finished_worker.store(true, Ordering::SeqCst);
+        });
+
+        let handle = PlatformCaptureHandle {
+            run_loop_addr: 0,
+            stop_requested: Arc::clone(&stop_flag),
+            join: Some(join),
+        };
+
+        drop(handle);
+        assert!(stop_flag.load(Ordering::SeqCst));
+        assert!(finished.load(Ordering::SeqCst));
     }
 }

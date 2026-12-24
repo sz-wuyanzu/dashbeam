@@ -10,6 +10,7 @@ import {
 	MEDIA_STORE_DEFAULT_VERSION,
 	migrateDownloadFolder,
 } from '../lib/download-folder-migration'
+import { normalizeOtpAutoClearSeconds } from '../lib/otp'
 import { IS_DESKTOP } from '../lib/platform'
 import { isFloatingWindowPathname } from '../lib/platformStyles'
 import {
@@ -78,6 +79,11 @@ export type AppSettingsState = {
 	 * plaintext code when the window is in the background.
 	 */
 	otpShowSystemNotification: boolean
+	/**
+	 * Seconds after copying an OTP before attempting to clear it from the
+	 * clipboard (0 disables auto-clear).
+	 */
+	otpAutoClearClipboardSeconds: number
 	/** Desktop floating ball (air-drop orb + dynamic status capsule). */
 	floatingBallEnabled: boolean
 	floatingBallMode: FloatingBallMode
@@ -123,6 +129,7 @@ export type AppSettingsActions = {
 	setAutostartInitialized: (value: boolean) => void
 	setEnableTransferHistory: (value: boolean) => void
 	setOtpShowSystemNotification: (value: boolean) => void
+	setOtpAutoClearClipboardSeconds: (value: number) => void
 	setFloatingBallEnabled: (value: boolean) => void
 	setFloatingBallMode: (value: FloatingBallMode) => void
 	setFloatingBallPrivacy: (value: boolean) => void
@@ -233,6 +240,10 @@ export const useAppSettingStore = create<AppSettings>()(
 				set({ enableTransferHistory: value }),
 			setOtpShowSystemNotification: (value: boolean) =>
 				set({ otpShowSystemNotification: value }),
+			setOtpAutoClearClipboardSeconds: (value: number) =>
+				set({
+					otpAutoClearClipboardSeconds: normalizeOtpAutoClearSeconds(value),
+				}),
 			setFloatingBallEnabled: (value: boolean) =>
 				set({ floatingBallEnabled: value }),
 			setFloatingBallMode: (value: FloatingBallMode) =>
@@ -282,6 +293,9 @@ export const useAppSettingStore = create<AppSettings>()(
 					),
 					mutedChatConversations: normalizeMutedChatConversations(
 						persisted.mutedChatConversations
+					),
+					otpAutoClearClipboardSeconds: normalizeOtpAutoClearSeconds(
+						persisted.otpAutoClearClipboardSeconds
 					),
 				}
 			},

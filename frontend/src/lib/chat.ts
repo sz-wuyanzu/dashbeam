@@ -10,6 +10,7 @@ import type {
 
 export const CHAT_MAX_TEXT_BYTES = 64 * 1024
 export const CHAT_MAX_MESSAGES_PER_PEER = 200
+export const CHAT_PAGE_SIZE = 50
 
 const textEncoder = new TextEncoder()
 
@@ -638,4 +639,275 @@ export function buildMergedForwardChunks(params: {
 			: `(${idx + 1}/${total})`
 		return truncateToUtf8Bytes(`${partHeader}\n${part}`, maxBytes)
 	})
+}
+
+export type ChatMessageBlock =
+	| { type: 'text'; text: string }
+	| { type: 'quote'; lines: string[] }
+	| { type: 'code'; language: string | null; code: string }
+
+/**
+ * Parses a chat message into structured quote, fenced code, and plain text
+ * blocks without ever emitting raw HTML.
+ */
+export function parseChatMessageBlocks(text: string): ChatMessageBlock[] {
+	if (!text) return []
+	const lines = text.replace(/\r\n/g, '\n').split('\n')
+	const blocks: ChatMessageBlock[] = []
+	let textBuffer: string[] = []
+	let quoteBuffer: string[] = []
+	let inCode = false
+	let codeLanguage: string | null = null
+	let codeBuffer: string[] = []
+
+	const flushText = () => {
+		if (textBuffer.length === 0) return
+		// Trim only boundary blank lines that separate adjacent quote/code blocks.
+		let start = 0
+		let end = textBuffer.length
+		if (blocks.length > 0) {
+			while (start < end && textBuffer[start].trim() === '') start++
+		}
+		while (end > start && textBuffer[end - 1].trim() === '') end--
+		if (start < end) {
+			blocks.push({
+				type: 'text',
+				text: textBuffer.slice(start, end).join('\n'),
+			})
+		}
+		textBuffer = []
+	}
+
+	const flushQuote = () => {
+		if (quoteBuffer.length === 0) return
+		blocks.push({ type: 'quote', lines: quoteBuffer })
+		quoteBuffer = []
+	}
+
+	const flushCode = () => {
+		blocks.push({
+			type: 'code',
+			language: codeLanguage,
+			code: codeBuffer.join('\n'),
+		})
+		codeLanguage = null
+		codeBuffer = []
+		inCode = false
+	}
+
+	for (const line of lines) {
+		if (inCode) {
+			if (/^\s*```\s*$/.test(line)) {
+				flushCode()
+			} else {
+				codeBuffer.push(line)
+			}
+			continue
+		}
+
+		const fenceMatch = line.match(/^\s*```([^\s`]*)\s*$/)
+		if (fenceMatch) {
+			flushQuote()
+			flushText()
+			inCode = true
+			codeLanguage = fenceMatch[1] ? fenceMatch[1].trim() : null
+			continue
+		}
+
+		const quoteMatch = line.match(/^>(?:\s?(.*))?$/)
+		if (quoteMatch) {
+			flushText()
+			quoteBuffer.push(quoteMatch[1] ?? '')
+			continue
+		}
+
+		if (quoteBuffer.length > 0) {
+			flushQuote()
+		}
+		textBuffer.push(line)
+	}
+
+	if (inCode) {
+		flushCode()
+	}
+	flushQuote()
+	if (textBuffer.length > 0) {
+		// Trailing blank lines after a non-text block should not emit an empty text block.
+		const hasNonEmpty = textBuffer.some((l) => l.trim() !== '')
+		if (hasNonEmpty) {
+			flushText()
+		} else {
+			textBuffer = []
+		}
+	}
+
+	return blocks
+}
+
+/**
+ * Extracts a clean single-line excerpt for quote previews, stripping any
+ * leading blockquote prefix so nested quotes stay readable.
+ */
+export function extractQuoteExcerpt(text: string, maxChars = 120): string {
+	const normalized = text.replace(/\r\n/g, '\n').trim()
+	if (!normalized) return ''
+
+	const blocks = parseChatMessageBlocks(normalized)
+	const nonQuoteParts: string[] = []
+	for (const block of blocks) {
+		if (block.type === 'text') {
+			nonQuoteParts.push(block.text)
+		} else if (block.type === 'code') {
+			nonQuoteParts.push(
+				block.language ? `[${block.language}] ${block.code}` : block.code
+			)
+		}
+	}
+
+	const candidate = (nonQuoteParts.join(' ').trim() || normalized)
+		.replace(/^>\s?/gm, '')
+		.replace(/\s+/g, ' ')
+		.trim()
+
+	if (maxChars <= 0) return ''
+	const chars = Array.from(candidate)
+	if (chars.length <= maxChars) return candidate
+	if (maxChars === 1) return '…'
+	return `${chars
+		.slice(0, maxChars - 1)
+		.join('')
+		.trimEnd()}…`
+}
+
+/**
+ * Formats a quoted reply using standard Markdown blockquote syntax so legacy
+ * peers without quote rendering still display it cleanly.
+ */
+export function formatQuotedReplyText(params: {
+	senderName: string
+	excerpt: string
+	replyText: string
+}): string {
+	const sender = params.senderName.trim()
+	const excerptLines = params.excerpt.replace(/\r\n/g, '\n').trim().split('\n')
+	const reply = params.replyText
+	if (
+		excerptLines.length === 0 ||
+		(excerptLines.length === 1 && !excerptLines[0])
+	) {
+		return reply
+	}
+	const quotedHeader = excerptLines
+		.map((line, index) => {
+			if (index === 0 && sender) {
+				return `> ${sender}: ${line}`
+			}
+			return line ? `> ${line}` : '>'
+		})
+		.join('\n')
+	return `${quotedHeader}\n\n${reply}`
+}
+
+export interface ChatDateGroup<T> {
+	dateKey: string
+	kind: 'today' | 'yesterday' | 'date'
+	timestampMs: number
+	messages: T[]
+}
+
+function localDateKey(timestampMs: number): string {
+	const d = new Date(timestampMs)
+	const year = d.getFullYear()
+	const month = String(d.getMonth() + 1).padStart(2, '0')
+	const day = String(d.getDate()).padStart(2, '0')
+	return `${year}-${month}-${day}`
+}
+
+/**
+ * Groups consecutive messages by local calendar day and classifies each bucket
+ * relative to `nowMs`.
+ */
+export function groupMessagesByDate<T extends { createdAt: number }>(
+	messages: readonly T[],
+	nowMs = Date.now()
+): ChatDateGroup<T>[] {
+	if (messages.length === 0) return []
+	const now = new Date(nowMs)
+	const todayKey = localDateKey(now.getTime())
+	const yesterday = new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate() - 1
+	)
+	const yesterdayKey = localDateKey(yesterday.getTime())
+
+	const groups: ChatDateGroup<T>[] = []
+	for (const msg of messages) {
+		const dateKey = localDateKey(msg.createdAt)
+		const last = groups[groups.length - 1]
+		if (last && last.dateKey === dateKey) {
+			last.messages.push(msg)
+			continue
+		}
+		const kind: 'today' | 'yesterday' | 'date' =
+			dateKey === todayKey
+				? 'today'
+				: dateKey === yesterdayKey
+					? 'yesterday'
+					: 'date'
+		groups.push({
+			dateKey,
+			kind,
+			timestampMs: msg.createdAt,
+			messages: [msg],
+		})
+	}
+	return groups
+}
+
+/**
+ * Returns direction-scoped selection keys for messages whose text matches
+ * `query` case-insensitively.
+ */
+export function findChatSearchMatches<
+	T extends { id: string; direction: ChatDirection; text: string },
+>(messages: readonly T[], query: string): string[] {
+	const needle = query.trim().toLowerCase()
+	if (!needle) return []
+	const matches: string[] = []
+	for (const msg of messages) {
+		if (msg.text?.toLowerCase().includes(needle)) {
+			matches.push(chatMessageSelectionKey(msg))
+		}
+	}
+	return matches
+}
+
+/**
+ * Matches Cmd+F (macOS) or Ctrl+F (Windows/Linux) without Alt or Shift.
+ */
+export function isChatSearchShortcut(event: KeyEventLike): boolean {
+	if (!(event.metaKey || event.ctrlKey)) return false
+	if (event.altKey || event.shiftKey) return false
+	return event.key.toLowerCase() === 'f'
+}
+
+/**
+ * Prepends an older page of messages onto the current list, deduplicating by
+ * `(direction, id)` while preserving chronological order.
+ */
+export function mergeOlderMessagesPage<
+	T extends { id: string; direction: ChatDirection },
+>(existing: readonly T[], olderItems: readonly T[]): T[] {
+	if (olderItems.length === 0) return [...existing]
+	const existingKeys = new Set(existing.map(chatMessageSelectionKey))
+	const uniqueOlder: T[] = []
+	for (const item of olderItems) {
+		const key = chatMessageSelectionKey(item)
+		if (existingKeys.has(key)) continue
+		existingKeys.add(key)
+		uniqueOlder.push(item)
+	}
+	if (uniqueOlder.length === 0) return [...existing]
+	return [...uniqueOlder, ...existing]
 }

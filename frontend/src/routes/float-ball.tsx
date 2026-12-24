@@ -1,12 +1,12 @@
 import { emitTo } from '@tauri-apps/api/event'
 import { Check, MessageCircle, UploadCloud, Zap } from 'lucide-react'
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { type PointerEvent, useEffect, useRef, useState } from 'react'
 import { useTranslation } from '@/i18n'
 import {
 	COMPLETION_CAPSULE_MS,
 	NOTIFICATION_CAPSULE_MS,
-	TRANSFER_INTRO_MS,
 	selectCapsule,
+	TRANSFER_INTRO_MS,
 } from '@/lib/floating-ball'
 import { useFloatingWindow } from '@/lib/floating-ball-api'
 import { formatFileSize } from '@/lib/utils'
@@ -16,8 +16,8 @@ import {
 	percent,
 	run,
 	TransferDetail,
-	useNativeDrop,
 	useDeadline,
+	useNativeDrop,
 } from './float-shared'
 import './float-windows.css'
 
@@ -389,16 +389,37 @@ export function FloatBallPage() {
 							</>
 						)}
 						{capsule === 'otp' && otp && (
-							<div className="fb-copy">
-								<small>
-									{t('floatingBall.capsule.otpTitle', { service: otp.service })}
-								</small>
-								<CodeButton
-									key={`${otp.id}-${placement.privacy}`}
-									otp={otp}
-									privacy={placement.privacy}
-								/>
-							</div>
+							<>
+								<div className="fb-copy">
+									<small>
+										{t('floatingBall.capsule.otpTitle', {
+											service: otp.service,
+										})}
+									</small>
+									<CodeButton
+										key={`${otp.id}-${placement.privacy}`}
+										otp={otp}
+										privacy={placement.privacy}
+									/>
+								</div>
+								{kvm?.role === 'controlling' && (
+									<button
+										type="button"
+										className="fb-chip fb-accent fb-otp-type"
+										title={t('floatingBall.capsule.typeToKvm', {
+											defaultValue: 'Type to KVM',
+										})}
+										aria-label={t('floatingBall.capsule.typeToKvm', {
+											defaultValue: 'Type to KVM',
+										})}
+										onClick={() => act({ type: 'kvm-type-otp', id: otp.id })}
+									>
+										{t('floatingBall.capsule.typeToKvmShort', {
+											defaultValue: 'Type',
+										})}
+									</button>
+								)}
+							</>
 						)}
 						{capsule === 'chat' && chat && (
 							<button

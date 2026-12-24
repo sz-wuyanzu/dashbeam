@@ -26,6 +26,30 @@ export const TRANSFER_STATUS_FILTERS: TransferStatusFilter[] = [
 	'interrupted',
 ]
 
+export const TRANSFER_DIRECTION_FILTERS = ['all', 'send', 'receive'] as const
+export type TransferDirectionFilter =
+	(typeof TRANSFER_DIRECTION_FILTERS)[number]
+
+export interface TransferHistoryFilterOptions {
+	status: TransferStatusFilter
+	direction: TransferDirectionFilter
+	query: string
+}
+
+export type TransferHistoryDateGroupKind =
+	| 'today'
+	| 'yesterday'
+	| 'thisWeek'
+	| 'earlier'
+	| 'month'
+
+export interface TransferHistoryDateGroup {
+	key: string
+	kind: TransferHistoryDateGroupKind
+	label?: string
+	records: TransferRecord[]
+}
+
 export interface TransferHistoryPeer {
 	endpointId: string
 	displayName?: string
@@ -78,6 +102,166 @@ export function filterTransferHistory(
 ): TransferRecord[] {
 	return records.filter(
 		(record) => status === 'all' || record.status === status
+	)
+}
+
+/**
+ * Filters history records by status, direction, and a case-insensitive trimmed
+ * search query matching item names, resolved peer label, endpoint ID, or error.
+ */
+export function filterHistoryRecords(
+	records: TransferRecord[],
+	{ status, direction, query }: TransferHistoryFilterOptions,
+	pairedDevices: KnownDevice[] = []
+): TransferRecord[] {
+	const normalizedQuery = query.trim().toLowerCase()
+
+	return records.filter((record) => {
+		if (status !== 'all' && record.status !== status) {
+			return false
+		}
+		if (direction !== 'all' && record.direction !== direction) {
+			return false
+		}
+		if (!normalizedQuery) {
+			return true
+		}
+
+		if (record.rootName.toLowerCase().includes(normalizedQuery)) {
+			return true
+		}
+		if (
+			record.fileNames.some((name) =>
+				name.toLowerCase().includes(normalizedQuery)
+			)
+		) {
+			return true
+		}
+		const peerLabel = resolvePeerLabel(record, pairedDevices)
+		if (peerLabel?.toLowerCase().includes(normalizedQuery)) {
+			return true
+		}
+		if (record.peer?.endpointId.toLowerCase().includes(normalizedQuery)) {
+			return true
+		}
+		if (record.error?.toLowerCase().includes(normalizedQuery)) {
+			return true
+		}
+		return false
+	})
+}
+
+const DATE_GROUP_ORDER: Record<TransferHistoryDateGroupKind, number> = {
+	today: 0,
+	yesterday: 1,
+	thisWeek: 2,
+	month: 3,
+	earlier: 4,
+}
+
+/**
+ * Groups transfer records into ordered local-calendar date buckets while
+ * preserving the input order within each bucket. `thisWeek` covers the 5 local
+ * calendar days preceding yesterday (a rolling 7-day window including today),
+ * avoiding locale-specific week-start ambiguity. Older records fall into
+ * descending calendar-month buckets.
+ */
+export function groupTransferHistoryByDate(
+	records: TransferRecord[],
+	nowMs: number = Date.now()
+): TransferHistoryDateGroup[] {
+	if (records.length === 0) {
+		return []
+	}
+
+	const now = new Date(nowMs)
+	const startOfToday = new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate()
+	).getTime()
+	const startOfYesterday = new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate() - 1
+	).getTime()
+	const startOfThisWeek = new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate() - 6
+	).getTime()
+
+	const buckets = new Map<string, TransferHistoryDateGroup>()
+
+	for (const record of records) {
+		let key: string
+		let kind: TransferHistoryDateGroupKind
+		let label: string | undefined
+
+		if (!Number.isFinite(record.startedAt)) {
+			key = 'earlier'
+			kind = 'earlier'
+		} else {
+			const started = new Date(record.startedAt)
+			const recordDayStart = new Date(
+				started.getFullYear(),
+				started.getMonth(),
+				started.getDate()
+			).getTime()
+
+			if (recordDayStart >= startOfToday) {
+				key = 'today'
+				kind = 'today'
+			} else if (recordDayStart >= startOfYesterday) {
+				key = 'yesterday'
+				kind = 'yesterday'
+			} else if (recordDayStart >= startOfThisWeek) {
+				key = 'thisWeek'
+				kind = 'thisWeek'
+			} else {
+				const year = started.getFullYear()
+				const month = String(started.getMonth() + 1).padStart(2, '0')
+				key = `month-${year}-${month}`
+				kind = 'month'
+				label = `${year}-${month}`
+			}
+		}
+
+		const existing = buckets.get(key)
+		if (existing) {
+			existing.records.push(record)
+		} else {
+			buckets.set(key, {
+				key,
+				kind,
+				...(label ? { label } : {}),
+				records: [record],
+			})
+		}
+	}
+
+	return Array.from(buckets.values()).sort((a, b) => {
+		const orderDiff = DATE_GROUP_ORDER[a.kind] - DATE_GROUP_ORDER[b.kind]
+		if (orderDiff !== 0) {
+			return orderDiff
+		}
+		if (a.kind === 'month' && b.kind === 'month') {
+			return b.key.localeCompare(a.key)
+		}
+		return 0
+	})
+}
+
+/**
+ * Whether a transfer ended unsuccessfully and can surface a retry/resend entry
+ * point. Transfer records do not persist original send source paths, so callers
+ * route the user back to the transfer screen to re-select items.
+ */
+export function canRetryTransfer(record: TransferRecord): boolean {
+	return (
+		record.status === 'failed' ||
+		record.status === 'cancelled' ||
+		record.status === 'interrupted'
 	)
 }
 

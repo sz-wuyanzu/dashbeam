@@ -14,9 +14,9 @@ use super::{
     canonical_host, entries_in_block, entries_in_block_lossy, normalize_entries, parse,
     plan_import, Entry, HostsFile, ValidationError,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// Name of the app's own entry list, inside the app data directory.
 const LIST_FILE: &str = "hosts-entries.json";
@@ -69,9 +69,94 @@ impl Locations {
     }
 }
 
-/// Serialises writers. A save is several steps (read, stage backup, write,
-/// prune, persist list) and must not interleave with another save of the same file.
+/// Serialises short local metadata/backup critical sections. Never held across
+/// external or elevated `writer` calls (which may wait on interactive OS auth prompts).
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Tracks target hosts file paths that currently have an update in flight so
+/// concurrent callers fail fast instead of stalling behind an OS auth dialog.
+static IN_FLIGHT_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+/// Non-blocking RAII guard for an in-flight update targeting a specific hosts file.
+/// Always releases on drop, including on early error returns or panics.
+struct StoreWriteGuard {
+    key: PathBuf,
+}
+
+impl StoreWriteGuard {
+    fn try_acquire(hosts_file: &Path) -> Result<Self, Error> {
+        let key = std::fs::canonicalize(hosts_file).unwrap_or_else(|_| hosts_file.to_path_buf());
+        let set = IN_FLIGHT_PATHS.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.insert(key.clone()) {
+            return Err(Error::new(
+                "A hosts update is already in progress. Try again once it finishes.",
+            ));
+        }
+        Ok(Self { key })
+    }
+}
+
+impl Drop for StoreWriteGuard {
+    fn drop(&mut self) {
+        if let Some(set) = IN_FLIGHT_PATHS.get() {
+            let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(&self.key);
+        }
+    }
+}
+
+/// Removes a temporary file on drop unless disarmed after a successful rename.
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Removes a staged backup on drop unless disarmed after the write succeeds.
+struct BackupRollbackGuard {
+    staged: PathBuf,
+    armed: bool,
+}
+
+impl BackupRollbackGuard {
+    fn new(staged: PathBuf) -> Self {
+        Self {
+            staged,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BackupRollbackGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            remove_backup(&self.staged);
+        }
+    }
+}
 
 /// Why an operation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,9 +263,26 @@ fn write_list(loc: &Locations, list: &SavedList) -> Result<(), Error> {
     std::fs::create_dir_all(&loc.data_dir)?;
     let json = serde_json::to_string_pretty(list).map_err(|e| Error::new(e.to_string()))?;
     // Write beside the target and rename, so a failure halfway cannot leave an empty list.
-    let tmp = loc.list_file().with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    let tmp = loc
+        .data_dir
+        .join(format!(".hosts-entries.{}.tmp", uuid::Uuid::new_v4()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp)?;
+    let mut guard = TempFileGuard::new(tmp.clone());
+    {
+        use std::io::Write;
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+    }
+    drop(file);
     std::fs::rename(&tmp, loc.list_file())?;
+    guard.disarm();
     Ok(())
 }
 
@@ -399,50 +501,118 @@ where
     F: FnOnce(&HostsFile, &SavedList) -> Result<(Vec<Entry>, String, bool), Error>,
     W: FnOnce(&Path, &str) -> Result<(), Error>,
 {
-    let _guard = WRITE_LOCK
-        .lock()
-        .map_err(|_| Error::new("The hosts file is busy. Try again."))?;
-    let list = read_list(loc)?;
-    let hosts =
-        read_hosts(loc).map_err(|e| Error::new(format!("Could not read the hosts file. {e}")))?;
-    let (entries, text, next_imported) = apply(&hosts, &list)?;
-    let now = now_secs();
-    let staged = stage_backup(loc, now, &list)?;
-    if let Err(err) = writer(&loc.hosts_file, &text) {
-        remove_backup(&staged);
-        return Err(err);
-    }
-    prune_backups(loc);
-    write_list(
-        loc,
-        &SavedList {
+    let _in_flight = StoreWriteGuard::try_acquire(&loc.hosts_file)?;
+
+    let (entries, text, next_imported, now, mut backup_guard) = {
+        let _guard = WRITE_LOCK
+            .lock()
+            .map_err(|_| Error::new("The hosts file is busy. Try again."))?;
+        let list = read_list(loc)?;
+        let hosts = read_hosts(loc)
+            .map_err(|e| Error::new(format!("Could not read the hosts file. {e}")))?;
+        let (entries, text, next_imported) = apply(&hosts, &list)?;
+        let now = now_secs();
+        let staged = stage_backup(loc, now, &list)?;
+        (
             entries,
-            imported: next_imported,
-            last_applied_at: Some(now),
-        },
-    )?;
+            text,
+            next_imported,
+            now,
+            BackupRollbackGuard::new(staged),
+        )
+    };
+
+    // `WRITE_LOCK` is intentionally released across `writer(...)`, which may wait
+    // indefinitely on an interactive OS privilege elevation dialog. `_in_flight`
+    // prevents overlapping writes non-blockingly and resets on drop/error/panic.
+    writer(&loc.hosts_file, &text)?;
+    backup_guard.disarm();
+
+    {
+        let _guard = WRITE_LOCK
+            .lock()
+            .map_err(|_| Error::new("The hosts file is busy. Try again."))?;
+        prune_backups(loc);
+        write_list(
+            loc,
+            &SavedList {
+                entries,
+                imported: next_imported,
+                last_applied_at: Some(now),
+            },
+        )?;
+    }
     load(loc)
 }
 
-/// Replace the file's contents in place. Writing a new file and renaming it
-/// over the old one would change the file's owner/permissions, so we rewrite
-/// the existing file directly.
+/// Atomically replace `path` using a unique same-directory temp file,
+/// `sync_all()`, and `fs::rename()`, ensuring `0o644` permissions on Unix and
+/// cleaning up the temporary file on any error.
 pub(crate) fn write_text(path: &Path, text: &str) -> Result<(), Error> {
-    let mut file = match std::fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(path)
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let tmp_path = parent.join(format!(".dashbeam-hosts.{}.tmp", uuid::Uuid::new_v4()));
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o644);
+    }
+
+    let mut file = match opts.open(&tmp_path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            return Err(Error::NeedsElevation)
+            return Err(Error::NeedsElevation);
         }
         Err(e) => return Err(e.into()),
     };
-    use std::io::Write;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    Ok(())
+
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+
+    {
+        use std::io::Write;
+        file.write_all(text.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        }
+        file.sync_all()?;
+    }
+    drop(file);
+
+    #[cfg(windows)]
+    {
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                if let Err(e) = std::fs::set_permissions(path, perms) {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        return Err(Error::NeedsElevation);
+                    }
+                    return Err(e.into());
+                }
+            }
+        }
+    }
+
+    match std::fs::rename(&tmp_path, path) {
+        Ok(()) => {
+            guard.disarm();
+            #[cfg(unix)]
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(Error::NeedsElevation),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Save user-edited entries with a custom writer (e.g. elevated write + DNS flush).
@@ -553,6 +723,7 @@ pub fn restore(loc: &Locations, backup: &str) -> Result<Snapshot, Error> {
 /// `hosts-entries.json`, preserving groups/notes where hostnames still match.
 /// Does not touch the system hosts file and requires no elevation.
 pub fn accept_file(loc: &Locations) -> Result<Snapshot, Error> {
+    let _in_flight = StoreWriteGuard::try_acquire(&loc.hosts_file)?;
     let _guard = WRITE_LOCK
         .lock()
         .map_err(|_| Error::new("The hosts file is busy. Try again."))?;
@@ -1090,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_saves_serialize_cleanly_without_corruption() {
+    fn concurrent_saves_reject_overlap_cleanly_without_corruption() {
         let t = Temp::new();
         let loc = t.loc();
         write_hosts(&loc, SYSTEM);
@@ -1099,18 +1270,137 @@ mod tests {
             .map(|i| {
                 let loc = loc.clone();
                 std::thread::spawn(move || {
-                    save(&loc, &[e("127.0.0.1", &format!("worker-{i}.local.test"))]).unwrap();
+                    save(&loc, &[e("127.0.0.1", &format!("worker-{i}.local.test"))])
                 })
             })
             .collect();
 
+        let mut succeeded = 0usize;
         for h in handles {
-            h.join().unwrap();
+            match h.join().unwrap() {
+                Ok(_) => succeeded += 1,
+                Err(Error::Message(msg)) if msg.contains("already in progress") => {}
+                Err(other) => panic!("unexpected error during concurrent save: {other}"),
+            }
         }
 
+        assert!(succeeded >= 1, "at least one concurrent save must succeed");
         let snap = load(&loc).unwrap();
         assert_eq!(snap.entries.len(), 1);
         assert!(!snap.external_modified);
-        assert_eq!(snap.backups.len(), 8);
+        assert_eq!(snap.backups.len(), succeeded);
+    }
+
+    #[test]
+    fn write_text_is_atomic_preserves_permissions_and_leaves_no_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosts_path = dir.path().join("hosts");
+        std::fs::write(&hosts_path, "127.0.0.1 localhost\n").unwrap();
+
+        let updated = "127.0.0.1 localhost\n10.0.0.42 app.local.test\n";
+        write_text(&hosts_path, updated).unwrap();
+        assert_eq!(std::fs::read_to_string(&hosts_path).unwrap(), updated);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&hosts_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o644, "atomic hosts write must preserve 0o644 mode");
+        }
+
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            entries,
+            vec!["hosts"],
+            "no temporary files may remain in target directory: {entries:?}"
+        );
+    }
+
+    #[test]
+    fn in_flight_write_releases_write_lock_and_rejects_overlap_immediately() {
+        use std::sync::{Arc, Barrier};
+
+        let t = Temp::new();
+        let loc = t.loc();
+        write_hosts(&loc, SYSTEM);
+
+        let other = Temp::new();
+        let other_loc = other.loc();
+        write_hosts(&other_loc, SYSTEM);
+
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let loc_bg = loc.clone();
+        let entered_bg = Arc::clone(&entered);
+        let release_bg = Arc::clone(&release);
+        let handle = std::thread::spawn(move || {
+            save_with(&loc_bg, &[e("127.0.0.1", "first.local.test")], |p, text| {
+                entered_bg.wait();
+                release_bg.wait();
+                write_text(p, text)
+            })
+        });
+
+        // Wait until background thread is paused inside `writer(...)` (simulating an OS auth dialog).
+        entered.wait();
+
+        // WRITE_LOCK must NOT be held while `writer(...)` is awaiting interactive authorization.
+        // Acquiring it here before `release.wait()` would deadlock if the paused writer held it.
+        {
+            let _lock = WRITE_LOCK
+                .lock()
+                .expect("WRITE_LOCK must not be poisoned or held by paused writer");
+        }
+
+        // Concurrent save on the same target must fail immediately without blocking.
+        let overlap_err = save(&loc, &[e("127.0.0.1", "second.local.test")]).unwrap_err();
+        assert!(
+            overlap_err.to_string().contains("already in progress"),
+            "expected in-progress error, got: {overlap_err}"
+        );
+
+        // Concurrent accept_file on the same target must also fail fast without blocking.
+        let accept_err = accept_file(&loc).unwrap_err();
+        assert!(
+            accept_err.to_string().contains("already in progress"),
+            "expected in-progress error from accept_file, got: {accept_err}"
+        );
+
+        // An independent target file is unaffected and proceeds immediately.
+        save(&other_loc, &[e("127.0.0.1", "other.local.test")]).unwrap();
+
+        // Allow the first writer to finish; subsequent saves must succeed cleanly.
+        release.wait();
+        let snap = handle.join().unwrap().unwrap();
+        assert_eq!(snap.entries.len(), 1);
+        assert_eq!(snap.entries[0].host, "first.local.test");
+
+        let next = save(&loc, &[e("127.0.0.1", "after.local.test")]).unwrap();
+        assert_eq!(next.entries[0].host, "after.local.test");
+    }
+
+    #[test]
+    fn in_flight_write_guard_and_backup_clean_up_on_writer_panic() {
+        let t = Temp::new();
+        let loc = t.loc();
+        write_hosts(&loc, SYSTEM);
+
+        let loc_panic = loc.clone();
+        let panic_res = std::panic::catch_unwind(move || {
+            let _ = save_with(&loc_panic, &[e("127.0.0.1", "panic.local.test")], |_, _| {
+                panic!("simulated writer panic");
+            });
+        });
+        assert!(panic_res.is_err());
+
+        // Staged backup must have been rolled back and guard released.
+        assert!(load(&loc).unwrap().backups.is_empty());
+        let snap = save(&loc, &[e("127.0.0.1", "recovered.local.test")]).unwrap();
+        assert_eq!(snap.entries[0].host, "recovered.local.test");
+        assert_eq!(snap.backups.len(), 1);
     }
 }

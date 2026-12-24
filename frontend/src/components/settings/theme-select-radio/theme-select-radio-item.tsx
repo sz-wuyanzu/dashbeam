@@ -1,14 +1,13 @@
+import { AnimatePresence, motion } from 'motion/react'
 import type React from 'react'
-import { motion } from 'framer-motion'
 import { cn } from '../../../lib/utils'
-import { LazyIcon } from '../../icons'
 import {
-	DARK_BASE_THEMES,
-	THEME_LABELS,
-	isNamedTheme,
 	type AppTheme,
+	DARK_BASE_THEMES,
+	isNamedTheme,
+	THEME_LABELS,
 } from '../../../types/app'
-import { AnimatePresence } from 'framer-motion'
+import { LazyIcon } from '../../icons'
 
 export type Props = {
 	theme: AppTheme
@@ -134,11 +133,7 @@ export function ThemeSelectRadioItem(props: Props) {
 							transition={{ duration: 0.325, ease: 'easeInOut' }}
 							className="absolute -top-3 -right-3 rounded-full border-card border-2 bg-card"
 						>
-							<LazyIcon
-								name="CheckCircle"
-								weight="fill"
-								className="text-success size-6"
-							/>
+							<LazyIcon name="CheckCircle" className="text-success size-6" />
 						</motion.div>
 					)}
 				</AnimatePresence>

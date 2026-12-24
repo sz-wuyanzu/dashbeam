@@ -49,6 +49,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3.8"
+rcgen = "0.14"
 
 [features]
 default = ["custom-protocol", "default-tls", "dialog-gtk3"]
@@ -63,6 +64,7 @@ dialog-xdg-portal = ["tauri-plugin-dialog/xdg-portal"]
 # additionally gated on `target_os = "linux"`.
 autostart-portal = ["dep:ashpd"]
 linux-gstreamer = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video"]
+# Silences `unexpected_cfgs` warnings emitted by `objc` 0.2's `class!` / `msg_send!` macros.
 cargo-clippy = []
 
 [target.'cfg(target_os = "linux")'.dependencies]

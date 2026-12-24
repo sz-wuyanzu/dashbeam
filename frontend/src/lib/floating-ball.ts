@@ -56,16 +56,25 @@ export const emptySnapshot: Snapshot = {
 	kvm: null,
 }
 
-export type FloatRoute = '/' | '/chat' | '/otp' | '/transfer' | '/settings'
+export type FloatRoute =
+	| '/'
+	| '/chat'
+	| '/otp'
+	| '/transfer'
+	| '/kvm'
+	| '/hosts'
+	| '/settings'
 export type FloatingAction =
 	| { type: 'navigate'; route: FloatRoute; peer?: string; groupId?: string }
 	| { type: 'invite'; id: string; accept: boolean }
 	| { type: 'copy-otp'; id: string }
+	| { type: 'kvm-type-otp'; id: string }
 	| { type: 'files'; paths: string[]; peer?: string }
 	| { type: 'clipboard'; peer?: string }
 	| { type: 'cancel'; direction: 'send' | 'receive' }
 	| { type: 'open-location' }
 	| { type: 'kvm-release' }
+	| { type: 'kvm-switch'; peer: string }
 
 export const TRANSFER_INTRO_MS = 2000
 export const NOTIFICATION_CAPSULE_MS = 5000

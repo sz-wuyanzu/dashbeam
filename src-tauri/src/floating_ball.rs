@@ -1439,6 +1439,8 @@ mod macos_pasteboard {
     use std::path::Path;
 
     const NS_UTF8_STRING_ENCODING: usize = 4;
+    const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+    const MAX_TIFF_BYTES: usize = 64 * 1024 * 1024;
 
     struct ObjcOwned {
         ptr: *mut Object,
@@ -1493,99 +1495,135 @@ mod macos_pasteboard {
         })
     }
 
-    pub fn read_payload() -> Result<FloatingClipboardPayload, String> {
+    pub fn read_payload(plain_text_only: bool) -> Result<FloatingClipboardPayload, String> {
         autoreleasepool(|| unsafe {
             let pb: *mut Object = msg_send![class!(NSPasteboard), generalPasteboard];
             if pb.is_null() {
                 return Err("NSPasteboard unavailable".to_string());
             }
 
-            // 1. Check copied Finder files first (before TIFF, as Finder also writes file icons as TIFF).
-            let filenames_type = ObjcOwned::nsstring("NSFilenamesPboardType");
-            if !filenames_type.ptr.is_null() {
-                let list: *mut Object = msg_send![pb, propertyListForType: filenames_type.ptr];
-                if !list.is_null() {
-                    let count: usize = msg_send![list, count];
-                    let mut paths = Vec::new();
-                    for idx in 0..count {
-                        let item: *mut Object = msg_send![list, objectAtIndex: idx];
-                        if !item.is_null() {
-                            let utf8: *const c_char = msg_send![item, UTF8String];
-                            if !utf8.is_null() {
-                                let path_str = CStr::from_ptr(utf8).to_string_lossy().into_owned();
-                                if Path::new(&path_str).exists() {
-                                    paths.push(path_str);
+            // 0. Never expose password manager / concealed / transient pasteboard entries.
+            let types: *mut Object = msg_send![pb, types];
+            if !types.is_null() {
+                let count: usize = msg_send![types, count];
+                for idx in 0..count {
+                    let item: *mut Object = msg_send![types, objectAtIndex: idx];
+                    if item.is_null() {
+                        continue;
+                    }
+                    let utf8: *const c_char = msg_send![item, UTF8String];
+                    if utf8.is_null() {
+                        continue;
+                    }
+                    if let Ok(uti) = CStr::from_ptr(utf8).to_str() {
+                        if crate::kvm::clipboard::is_macos_concealed_pasteboard_type(uti) {
+                            return Ok(FloatingClipboardPayload::Empty);
+                        }
+                    }
+                }
+            }
+
+            if !plain_text_only {
+                // 1. Check copied Finder files first (before TIFF, as Finder also writes file icons as TIFF).
+                let filenames_type = ObjcOwned::nsstring("NSFilenamesPboardType");
+                if !filenames_type.ptr.is_null() {
+                    let list: *mut Object = msg_send![pb, propertyListForType: filenames_type.ptr];
+                    if !list.is_null() {
+                        let count: usize = msg_send![list, count];
+                        let mut paths = Vec::new();
+                        for idx in 0..count {
+                            let item: *mut Object = msg_send![list, objectAtIndex: idx];
+                            if !item.is_null() {
+                                let utf8: *const c_char = msg_send![item, UTF8String];
+                                if !utf8.is_null() {
+                                    let path_str =
+                                        CStr::from_ptr(utf8).to_string_lossy().into_owned();
+                                    if Path::new(&path_str).exists() {
+                                        paths.push(path_str);
+                                    }
+                                }
+                            }
+                        }
+                        if !paths.is_empty() {
+                            return Ok(FloatingClipboardPayload::Files { paths });
+                        }
+                    }
+                }
+
+                // 2. Check PNG image bytes on pasteboard.
+                let png_type = ObjcOwned::nsstring("public.png");
+                if !png_type.ptr.is_null() {
+                    let data: *mut Object = msg_send![pb, dataForType: png_type.ptr];
+                    if !data.is_null() {
+                        let len: usize = msg_send![data, length];
+                        let bytes_ptr: *const u8 = msg_send![data, bytes];
+                        if len > 0 && len <= MAX_IMAGE_BYTES && !bytes_ptr.is_null() {
+                            let slice = std::slice::from_raw_parts(bytes_ptr, len);
+                            let staged = crate::commands::write_staged_clipboard_image(
+                                &engine::storage::temp_dir(),
+                                slice,
+                                Some("image/png"),
+                            )?;
+                            return Ok(FloatingClipboardPayload::Image {
+                                path: staged.to_string_lossy().into_owned(),
+                            });
+                        }
+                    }
+                }
+
+                // 3. Check TIFF image bytes (common for macOS screenshots / Preview copies) and transcode to PNG.
+                let tiff_type = ObjcOwned::nsstring("public.tiff");
+                if !tiff_type.ptr.is_null() {
+                    let data: *mut Object = msg_send![pb, dataForType: tiff_type.ptr];
+                    if !data.is_null() {
+                        let len: usize = msg_send![data, length];
+                        let bytes_ptr: *const u8 = msg_send![data, bytes];
+                        if len > 0 && len <= MAX_TIFF_BYTES && !bytes_ptr.is_null() {
+                            let slice = std::slice::from_raw_parts(bytes_ptr, len);
+                            if let Ok(decoded) = image::load_from_memory(slice) {
+                                let mut png_buf = Vec::new();
+                                if decoded
+                                    .write_to(
+                                        &mut Cursor::new(&mut png_buf),
+                                        image::ImageFormat::Png,
+                                    )
+                                    .is_ok()
+                                    && png_buf.len() <= MAX_IMAGE_BYTES
+                                {
+                                    let staged = crate::commands::write_staged_clipboard_image(
+                                        &engine::storage::temp_dir(),
+                                        &png_buf,
+                                        Some("image/png"),
+                                    )?;
+                                    return Ok(FloatingClipboardPayload::Image {
+                                        path: staged.to_string_lossy().into_owned(),
+                                    });
                                 }
                             }
                         }
                     }
-                    if !paths.is_empty() {
-                        return Ok(FloatingClipboardPayload::Files { paths });
-                    }
                 }
             }
 
-            // 2. Check PNG image bytes on pasteboard.
-            let png_type = ObjcOwned::nsstring("public.png");
-            if !png_type.ptr.is_null() {
-                let data: *mut Object = msg_send![pb, dataForType: png_type.ptr];
-                if !data.is_null() {
-                    let len: usize = msg_send![data, length];
-                    let bytes_ptr: *const u8 = msg_send![data, bytes];
-                    if len > 0 && !bytes_ptr.is_null() {
-                        let slice = std::slice::from_raw_parts(bytes_ptr, len);
-                        let staged = crate::commands::write_staged_clipboard_image(
-                            &engine::storage::temp_dir(),
-                            slice,
-                            Some("image/png"),
-                        )?;
-                        return Ok(FloatingClipboardPayload::Image {
-                            path: staged.to_string_lossy().into_owned(),
-                        });
-                    }
-                }
-            }
-
-            // 3. Check TIFF image bytes (common for macOS screenshots / Preview copies) and transcode to PNG.
-            let tiff_type = ObjcOwned::nsstring("public.tiff");
-            if !tiff_type.ptr.is_null() {
-                let data: *mut Object = msg_send![pb, dataForType: tiff_type.ptr];
-                if !data.is_null() {
-                    let len: usize = msg_send![data, length];
-                    let bytes_ptr: *const u8 = msg_send![data, bytes];
-                    if len > 0 && !bytes_ptr.is_null() {
-                        let slice = std::slice::from_raw_parts(bytes_ptr, len);
-                        if let Ok(decoded) = image::load_from_memory(slice) {
-                            let mut png_buf = Vec::new();
-                            if decoded
-                                .write_to(&mut Cursor::new(&mut png_buf), image::ImageFormat::Png)
-                                .is_ok()
-                            {
-                                let staged = crate::commands::write_staged_clipboard_image(
-                                    &engine::storage::temp_dir(),
-                                    &png_buf,
-                                    Some("image/png"),
-                                )?;
-                                return Ok(FloatingClipboardPayload::Image {
-                                    path: staged.to_string_lossy().into_owned(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. Check UTF-8 plain text.
+            // 4. Check UTF-8 plain text (fallback NSStringPboardType).
             let text_type = ObjcOwned::nsstring("public.utf8-plain-text");
-            if !text_type.ptr.is_null() {
-                let ns_str: *mut Object = msg_send![pb, stringForType: text_type.ptr];
-                if !ns_str.is_null() {
-                    let utf8: *const c_char = msg_send![ns_str, UTF8String];
-                    if !utf8.is_null() {
-                        let text = CStr::from_ptr(utf8).to_string_lossy().into_owned();
-                        if !text.trim().is_empty() {
-                            return Ok(FloatingClipboardPayload::Text { text });
-                        }
+            let mut ns_str: *mut Object = if !text_type.ptr.is_null() {
+                msg_send![pb, stringForType: text_type.ptr]
+            } else {
+                std::ptr::null_mut()
+            };
+            if ns_str.is_null() {
+                let legacy_type = ObjcOwned::nsstring("NSStringPboardType");
+                if !legacy_type.ptr.is_null() {
+                    ns_str = msg_send![pb, stringForType: legacy_type.ptr];
+                }
+            }
+            if !ns_str.is_null() {
+                let utf8: *const c_char = msg_send![ns_str, UTF8String];
+                if !utf8.is_null() {
+                    let text = CStr::from_ptr(utf8).to_string_lossy().into_owned();
+                    if !text.trim().is_empty() {
+                        return Ok(FloatingClipboardPayload::Text { text });
                     }
                 }
             }
@@ -1629,12 +1667,14 @@ pub async fn floating_ball_copy_text(app: AppHandle, text: String) -> Result<boo
 #[tauri::command]
 pub async fn floating_ball_read_clipboard(
     app: AppHandle,
+    plain_text_only: Option<bool>,
 ) -> Result<FloatingClipboardPayload, String> {
+    let plain_text_only = plain_text_only.unwrap_or(false);
     #[cfg(target_os = "macos")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
-            let _ = tx.send(macos_pasteboard::read_payload());
+            let _ = tx.send(macos_pasteboard::read_payload(plain_text_only));
         })
         .map_err(|e| e.to_string())?;
         rx.await.map_err(|e| e.to_string())?
@@ -1643,7 +1683,7 @@ pub async fn floating_ball_read_clipboard(
     #[cfg(windows)]
     {
         let _ = app;
-        tokio::task::spawn_blocking(windows_clipboard::read)
+        tokio::task::spawn_blocking(move || windows_clipboard::read(plain_text_only))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())
@@ -1651,7 +1691,7 @@ pub async fn floating_ball_read_clipboard(
 
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = app;
+        let _ = (app, plain_text_only);
         Ok(FloatingClipboardPayload::Fallback)
     }
 }

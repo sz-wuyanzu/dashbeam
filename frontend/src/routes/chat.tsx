@@ -16,8 +16,11 @@ import {
 	Loader2,
 	MessageSquare,
 	Paperclip,
+	Pencil,
 	Plus,
+	Reply,
 	RotateCcw,
+	Search,
 	Send,
 	Settings2,
 	ShieldCheck,
@@ -27,8 +30,17 @@ import {
 	WifiOff,
 	X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import { Link } from 'react-router-dom'
+import { ChatMessageBody } from '@/components/chat/ChatMessageBody'
+import { ChatSearchBar } from '@/components/chat/ChatSearchBar'
 import {
 	ForwardMessagesDialog,
 	type ForwardMode,
@@ -65,18 +77,26 @@ import { toastManager } from '@/components/ui/toast'
 import { useDragDrop } from '@/hooks/useDragDrop'
 import { useTranslation } from '@/i18n'
 import {
+	normalizeEndpointId,
+	shouldGroupConsecutiveChatMessage,
+} from '@/lib/avatar-utils'
+import {
 	buildMergedForwardChunks,
 	buildSelectedMessagesCopyText,
 	CHAT_MAX_TEXT_BYTES,
 	chatMessageSelectionKey,
+	extractQuoteExcerpt,
 	type ForwardTranscriptEntry,
+	findChatSearchMatches,
 	formatChatBytes,
 	formatChatMessagePreview,
 	formatChatTimestamp,
+	formatQuotedReplyText,
 	getGroupDeliveryCounts,
+	groupMessagesByDate,
 	isChatConversationMuted,
+	isChatSearchShortcut,
 	shouldSendOnKeyDown,
-	splitTextSegments,
 	validateChatDraft,
 } from '@/lib/chat'
 import {
@@ -89,11 +109,6 @@ import {
 	resolveChatAttachmentTarget,
 	stageClipboardImage,
 } from '@/lib/chat-api'
-import {
-	normalizeEndpointId,
-	shouldGroupConsecutiveChatMessage,
-} from '@/lib/avatar-utils'
-import { handleExternalLinkClick } from '@/lib/openExternalUrl'
 import {
 	type ChatInviteAttachment,
 	clearDeviceAvatar,
@@ -154,39 +169,8 @@ function getGroupDeliveryLabelKey(
 	}
 }
 
-function ChatMessageBody({ text }: { text: string }) {
-	const keyedSegments = useMemo(() => {
-		let offset = 0
-		return splitTextSegments(text).map((seg) => {
-			const item = { ...seg, key: `${offset}-${seg.type}` }
-			offset += seg.value.length
-			return item
-		})
-	}, [text])
-	return (
-		<div className="whitespace-pre-wrap break-words text-sm leading-relaxed select-text">
-			{keyedSegments.map((seg) =>
-				seg.type === 'url' ? (
-					<a
-						key={seg.key}
-						href={seg.value}
-						target="_blank"
-						rel="noopener noreferrer"
-						onClick={(e) => handleExternalLinkClick(e, seg.value)}
-						className="underline underline-offset-2 decoration-current/60 hover:opacity-80 break-all"
-					>
-						{seg.value}
-					</a>
-				) : (
-					<span key={seg.key}>{seg.value}</span>
-				)
-			)}
-		</div>
-	)
-}
-
 export function ChatPage() {
-	const { t } = useTranslation()
+	const { t, i18n } = useTranslation()
 	const pairedDevices = usePairingDataStore((s) => s.devices)
 	const thisDevice = usePairingDataStore((s) => s.thisDevice)
 	const setThisDevice = usePairingDataStore((s) => s.setThisDevice)
@@ -194,9 +178,15 @@ export function ChatPage() {
 	const summariesByPeer = useChatStore((s) => s.summariesByPeer)
 	const messagesByPeer = useChatStore((s) => s.messagesByPeer)
 	const loadedPeers = useChatStore((s) => s.loadedPeers)
+	const hasMoreByPeer = useChatStore((s) => s.hasMoreByPeer)
+	const loadingMoreByPeer = useChatStore((s) => s.loadingMoreByPeer)
+	const loadMoreMessages = useChatStore((s) => s.loadMoreMessages)
 	const groupsById = useChatStore((s) => s.groupsById)
 	const groupMessagesById = useChatStore((s) => s.groupMessagesById)
 	const loadedGroups = useChatStore((s) => s.loadedGroups)
+	const hasMoreByGroup = useChatStore((s) => s.hasMoreByGroup)
+	const loadingMoreByGroup = useChatStore((s) => s.loadingMoreByGroup)
+	const loadMoreGroupMessages = useChatStore((s) => s.loadMoreGroupMessages)
 	const selectedConversation = useChatStore((s) => s.selectedConversation)
 	const selectPeer = useChatStore((s) => s.selectPeer)
 	const selectGroup = useChatStore((s) => s.selectGroup)
@@ -259,6 +249,15 @@ export function ChatPage() {
 	} | null>(null)
 	const [showScrollToBottom, setShowScrollToBottom] = useState(false)
 	const [pendingBelowCount, setPendingBelowCount] = useState(0)
+	const [searchOpen, setSearchOpen] = useState(false)
+	const [searchQuery, setSearchQuery] = useState('')
+	const [activeMatchIndex, setActiveMatchIndex] = useState(0)
+	const [replyTargetByConversation, setReplyTargetByConversation] = useState<
+		Record<
+			string,
+			{ messageKey: string; senderName: string; excerpt: string } | null
+		>
+	>({})
 
 	const {
 		isSharing,
@@ -282,6 +281,11 @@ export function ChatPage() {
 	const needsInitialScrollRef = useRef(true)
 	const prevLastMessageIdRef = useRef<string | null>(null)
 	const prevMessageCountRef = useRef(0)
+	const pendingScrollRestoreRef = useRef<{
+		prevScrollHeight: number
+		prevScrollTop: number
+	} | null>(null)
+	const loadingMoreRef = useRef(false)
 
 	useEffect(() => {
 		if (thisDevice?.endpoint_id) return
@@ -549,6 +553,98 @@ export function ChatPage() {
 			? Boolean(loadedPeers[selectedKey])
 			: false
 
+	const hasMoreActive = selectedGroup
+		? Boolean(hasMoreByGroup[selectedGroup.id])
+		: selectedKey
+			? Boolean(hasMoreByPeer[selectedKey])
+			: false
+
+	const isLoadingMoreActive = selectedGroup
+		? Boolean(loadingMoreByGroup[selectedGroup.id])
+		: selectedKey
+			? Boolean(loadingMoreByPeer[selectedKey])
+			: false
+
+	const activeReplyTarget = draftKey
+		? (replyTargetByConversation[draftKey] ?? null)
+		: null
+
+	const searchMatches = useMemo(
+		() =>
+			searchOpen
+				? findChatSearchMatches<ChatMessageRecord | ChatGroupMessageRecord>(
+						activeMessages,
+						searchQuery
+					)
+				: [],
+		[activeMessages, searchOpen, searchQuery]
+	)
+	const activeSearchMatchKey =
+		searchOpen && searchMatches.length > 0
+			? (searchMatches[activeMatchIndex] ?? searchMatches[0] ?? null)
+			: null
+
+	const dateGroups = useMemo(
+		() =>
+			groupMessagesByDate<ChatMessageRecord | ChatGroupMessageRecord>(
+				activeMessages
+			),
+		[activeMessages]
+	)
+
+	const dateFormatter = useMemo(
+		() =>
+			new Intl.DateTimeFormat(i18n.language || undefined, {
+				year: 'numeric',
+				month: 'short',
+				day: 'numeric',
+			}),
+		[i18n.language]
+	)
+
+	const handleLoadMore = useCallback(async () => {
+		if (!hasMoreActive || isLoadingMoreActive || loadingMoreRef.current) return
+		const container = scrollContainerRef.current
+		if (container) {
+			pendingScrollRestoreRef.current = {
+				prevScrollHeight: container.scrollHeight,
+				prevScrollTop: container.scrollTop,
+			}
+		}
+		loadingMoreRef.current = true
+		try {
+			const added = selectedGroup
+				? await loadMoreGroupMessages(selectedGroup.id)
+				: selectedKey
+					? await loadMoreMessages(selectedKey)
+					: 0
+			if (added === 0) {
+				pendingScrollRestoreRef.current = null
+			}
+		} finally {
+			loadingMoreRef.current = false
+		}
+	}, [
+		hasMoreActive,
+		isLoadingMoreActive,
+		loadMoreGroupMessages,
+		loadMoreMessages,
+		selectedGroup,
+		selectedKey,
+	])
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: restore scrollTop after prepending older messages
+	useLayoutEffect(() => {
+		const restore = pendingScrollRestoreRef.current
+		const container = scrollContainerRef.current
+		if (!restore || !container) return
+		const delta = container.scrollHeight - restore.prevScrollHeight
+		if (delta > 0) {
+			container.scrollTop = restore.prevScrollTop + delta
+		}
+		pendingScrollRestoreRef.current = null
+	}, [activeMessages.length])
+
 	const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
 		const container = scrollContainerRef.current
 		if (!container) return
@@ -583,10 +679,73 @@ export function ChatPage() {
 		if (nearBottom) {
 			setPendingBelowCount(0)
 		}
-	}, [])
+		if (
+			container.scrollTop <= 80 &&
+			hasMoreActive &&
+			!isLoadingMoreActive &&
+			!loadingMoreRef.current &&
+			!needsInitialScrollRef.current
+		) {
+			void handleLoadMore()
+		}
+	}, [handleLoadMore, hasMoreActive, isLoadingMoreActive])
 
 	const activeDetailKey =
 		(!IS_MOBILE || mobileShowDetail) && draftKey ? draftKey : null
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reset search state when switching conversations
+	useEffect(() => {
+		setSearchOpen(false)
+		setSearchQuery('')
+		setActiveMatchIndex(0)
+	}, [activeDetailKey])
+
+	useEffect(() => {
+		if (!activeDetailKey) return
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (!isChatSearchShortcut(e)) return
+			e.preventDefault()
+			setSearchOpen(true)
+		}
+		window.addEventListener('keydown', onKeyDown)
+		return () => window.removeEventListener('keydown', onKeyDown)
+	}, [activeDetailKey])
+
+	useEffect(() => {
+		if (searchMatches.length === 0) {
+			setActiveMatchIndex(0)
+		} else {
+			setActiveMatchIndex((cur) => Math.min(cur, searchMatches.length - 1))
+		}
+	}, [searchMatches.length])
+
+	useEffect(() => {
+		if (!searchOpen || !activeSearchMatchKey) return
+		const container = scrollContainerRef.current
+		if (!container) return
+		const target = container.querySelector<HTMLElement>(
+			`[data-msg-key="${CSS.escape(activeSearchMatchKey)}"]`
+		)
+		target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+	}, [activeSearchMatchKey, searchOpen])
+
+	const handleSearchPrev = useCallback(() => {
+		if (searchMatches.length === 0) return
+		setActiveMatchIndex(
+			(cur) => (cur - 1 + searchMatches.length) % searchMatches.length
+		)
+	}, [searchMatches.length])
+
+	const handleSearchNext = useCallback(() => {
+		if (searchMatches.length === 0) return
+		setActiveMatchIndex((cur) => (cur + 1) % searchMatches.length)
+	}, [searchMatches.length])
+
+	const handleSearchClose = useCallback(() => {
+		setSearchOpen(false)
+		setSearchQuery('')
+		setActiveMatchIndex(0)
+	}, [])
 	const lastActiveMessage =
 		activeMessages.length > 0 ? activeMessages[activeMessages.length - 1] : null
 	const lastActiveMessageId = lastActiveMessage?.id ?? null
@@ -713,6 +872,37 @@ export function ChatPage() {
 		window.requestAnimationFrame(applyFocus)
 	}, [])
 
+	const handleReplyMessage = useCallback(
+		(msg: ChatMessageRecord | ChatGroupMessageRecord, senderName: string) => {
+			if (!draftKey) return
+			setReplyTargetByConversation((prev) => ({
+				...prev,
+				[draftKey]: {
+					messageKey: chatMessageSelectionKey(msg),
+					senderName,
+					excerpt: extractQuoteExcerpt(msg.text),
+				},
+			}))
+			focusComposer()
+		},
+		[draftKey, focusComposer]
+	)
+
+	const handleEditAndResend = useCallback(
+		(msg: ChatMessageRecord | ChatGroupMessageRecord) => {
+			if (!draftKey) return
+			setDraftByConversation((prev) => ({ ...prev, [draftKey]: msg.text }))
+			window.requestAnimationFrame(() => {
+				const el = composerRef.current
+				if (!el || el.disabled) return
+				el.focus({ preventScroll: true })
+				const end = el.value.length
+				el.setSelectionRange(end, end)
+			})
+		},
+		[draftKey]
+	)
+
 	const handleSend = useCallback(async () => {
 		if (!draftKey || isSending || sendingRef.current) {
 			return
@@ -723,8 +913,30 @@ export function ChatPage() {
 		if (!selectedDevice && !selectedGroup) {
 			return
 		}
-		const text = draftByConversation[draftKey] ?? ''
-		const check = validateChatDraft(text)
+		const rawDraft = draftByConversation[draftKey] ?? ''
+		const draftCheck = validateChatDraft(rawDraft)
+		if (!draftCheck.ok) {
+			if (draftCheck.reason === 'too_long') {
+				toastManager.add({
+					title: t('common:chat.tooLongTitle'),
+					description: t('common:chat.tooLongDesc', {
+						limit: formatChatBytes(CHAT_MAX_TEXT_BYTES),
+					}),
+					type: 'warning',
+				})
+			}
+			return
+		}
+
+		const replyTarget = replyTargetByConversation[draftKey] ?? null
+		const payloadText = replyTarget
+			? formatQuotedReplyText({
+					senderName: replyTarget.senderName,
+					excerpt: replyTarget.excerpt,
+					replyText: rawDraft,
+				})
+			: rawDraft
+		const check = validateChatDraft(payloadText)
 		if (!check.ok) {
 			if (check.reason === 'too_long') {
 				toastManager.add({
@@ -741,11 +953,14 @@ export function ChatPage() {
 		sendingRef.current = true
 		setIsSending(true)
 		setDraftByConversation((prev) => ({ ...prev, [draftKey]: '' }))
+		if (replyTarget) {
+			setReplyTargetByConversation((prev) => ({ ...prev, [draftKey]: null }))
+		}
 		focusComposer()
 		try {
 			const record = selectedGroup
-				? await sendGroupMessage(selectedGroup.id, text)
-				: await sendMessage(selectedDevice!.endpoint_id, text)
+				? await sendGroupMessage(selectedGroup.id, payloadText)
+				: await sendMessage(selectedDevice!.endpoint_id, payloadText)
 			if (record.status === 'failed') {
 				toastManager.add({
 					title: t('common:chat.sendFailedTitle'),
@@ -755,7 +970,13 @@ export function ChatPage() {
 			}
 		} catch (error) {
 			// Restore draft on pre-send rejection (e.g., device went offline right before send).
-			setDraftByConversation((prev) => ({ ...prev, [draftKey]: text }))
+			setDraftByConversation((prev) => ({ ...prev, [draftKey]: rawDraft }))
+			if (replyTarget) {
+				setReplyTargetByConversation((prev) => ({
+					...prev,
+					[draftKey]: replyTarget,
+				}))
+			}
 			toastManager.add({
 				title: t('common:chat.sendFailedTitle'),
 				description:
@@ -774,6 +995,7 @@ export function ChatPage() {
 		draftKey,
 		focusComposer,
 		isSending,
+		replyTargetByConversation,
 		selectedDevice,
 		selectedGroup,
 		sendGroupMessage,
@@ -2415,6 +2637,30 @@ export function ChatPage() {
 									</div>
 
 									<div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+										{activeMessages.length > 0 ? (
+											<Button
+												type="button"
+												variant={searchOpen ? 'secondary' : 'ghost'}
+												size="sm"
+												onClick={() =>
+													searchOpen ? handleSearchClose() : setSearchOpen(true)
+												}
+												aria-pressed={searchOpen}
+												className={cn(
+													'h-8 w-8 px-0 sm:w-auto sm:px-2.5 text-xs',
+													searchOpen
+														? 'text-primary'
+														: 'text-muted-foreground hover:text-foreground'
+												)}
+												title={t('common:chat.searchButton')}
+												aria-label={t('common:chat.searchButton')}
+											>
+												<Search className="h-3.5 w-3.5 sm:mr-1" />
+												<span className="hidden sm:inline">
+													{t('common:chat.searchButton')}
+												</span>
+											</Button>
+										) : null}
 										<Button
 											type="button"
 											variant={
@@ -2528,6 +2774,19 @@ export function ChatPage() {
 
 								{/* Message Timeline */}
 								<div className="relative flex flex-1 min-h-0 flex-col">
+									<ChatSearchBar
+										open={searchOpen}
+										query={searchQuery}
+										matchCount={searchMatches.length}
+										activeMatchIndex={activeMatchIndex}
+										onQueryChange={(val) => {
+											setSearchQuery(val)
+											setActiveMatchIndex(0)
+										}}
+										onPrev={handleSearchPrev}
+										onNext={handleSearchNext}
+										onClose={handleSearchClose}
+									/>
 									<div
 										ref={scrollContainerRef}
 										onScroll={handleTimelineScroll}
@@ -2574,657 +2833,842 @@ export function ChatPage() {
 												</p>
 											</div>
 										) : (
-											activeMessages.map((msg, msgIndex) => {
-												const isOutgoing = msg.direction === 'send'
-												const isCopied = copiedId === msg.id
-												const isGroupMsg = 'deliveries' in msg
-												const isAttachment =
-													msg.kind === 'image' || msg.kind === 'file'
-												const senderEndpointId = isOutgoing
-													? selfEndpointId
-													: isGroupMsg
-														? normalizeEndpointId(msg.senderEndpointId)
-														: normalizeEndpointId(selectedDevice?.endpoint_id)
-												const senderDevice = !isOutgoing
-													? isGroupMsg
-														? deviceById.get(senderEndpointId)
-														: selectedDevice
-													: null
-												const senderDisplayName = isOutgoing
-													? selfDisplayName
-													: isGroupMsg
-														? senderDevice
-															? effectiveDisplayName(senderDevice)
-															: (groupMemberById.get(senderEndpointId) ??
-																(msg.senderName ||
-																	msg.senderEndpointId.slice(0, 8)))
-														: senderDevice
-															? effectiveDisplayName(senderDevice)
-															: ''
-												const prevMsg =
-													msgIndex > 0 ? activeMessages[msgIndex - 1] : null
-												const prevSenderKey = prevMsg
-													? prevMsg.direction === 'send'
-														? selfEndpointId || '__self__'
-														: 'deliveries' in prevMsg
-															? normalizeEndpointId(prevMsg.senderEndpointId)
-															: normalizeEndpointId(
-																	selectedDevice?.endpoint_id
-																) || '__peer__'
-													: ''
-												const currSenderKey = isOutgoing
-													? selfEndpointId || '__self__'
-													: senderEndpointId || '__peer__'
-												const isGrouped = prevMsg
-													? shouldGroupConsecutiveChatMessage(
-															{
-																senderKey: prevSenderKey,
-																direction: prevMsg.direction,
-																createdAtMs: prevMsg.createdAt,
-															},
-															{
-																senderKey: currSenderKey,
-																direction: msg.direction,
-																createdAtMs: msg.createdAt,
-															}
-														)
-													: false
-												const groupCounts =
-													isGroupMsg && isOutgoing
-														? getGroupDeliveryCounts(msg.deliveries)
-														: null
-												const retryDisabled = isGroupMsg
-													? Boolean(selectedGroup?.left) ||
-														(isAttachment &&
-															groupOnlinePeerMembers.length === 0) ||
-														retryingId === msg.id
-													: (isAttachment && !selectedDevice?.online) ||
-														retryingId === msg.id
-												const selectionKey = chatMessageSelectionKey(msg)
-												const isMsgSelected =
-													selectedMessageKeySet.has(selectionKey)
-
-												return (
-													<div
-														key={selectionKey}
-														onClick={
-															isSelectMode
-																? () => toggleMessageSelection(msg)
-																: undefined
-														}
-														className={cn(
-															'flex items-start gap-2.5 rounded-2xl transition-colors',
-															isGrouped ? 'mt-1' : 'mt-3.5 first:mt-0',
-															isSelectMode
-																? cn(
-																		'cursor-pointer px-2 py-1.5 -mx-2',
-																		isMsgSelected
-																			? 'bg-primary/[0.08] dark:bg-primary/[0.15]'
-																			: 'hover:bg-foreground/[0.03] dark:hover:bg-white/[0.04]'
-																	)
-																: ''
-														)}
-													>
-														{isSelectMode ? (
-															<button
-																type="button"
-																aria-pressed={isMsgSelected}
-																aria-label={t('common:chat.multiSelectButton')}
-																onClick={(e) => {
-																	e.stopPropagation()
-																	toggleMessageSelection(msg)
-																}}
-																className={cn(
-																	'mt-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-all cursor-pointer',
-																	isMsgSelected
-																		? 'border-primary bg-primary text-primary-foreground shadow-2xs'
-																		: 'border-muted-foreground/45 bg-background/80'
-																)}
-															>
-																{isMsgSelected ? (
-																	<Check className="h-3 w-3 stroke-[2.5]" />
-																) : null}
-															</button>
-														) : null}
-														<div
-															className={cn(
-																'flex min-w-0 flex-1 items-start gap-2.5',
-																isOutgoing ? 'flex-row-reverse' : 'flex-row',
-																isSelectMode
-																	? 'pointer-events-none select-none'
-																	: ''
-															)}
+											<>
+												{hasMoreActive ? (
+													<div className="mb-3 flex justify-center">
+														<Button
+															type="button"
+															variant="outline"
+															size="sm"
+															disabled={isLoadingMoreActive}
+															onClick={() => void handleLoadMore()}
+															className="h-7 rounded-full px-3 text-xs text-muted-foreground hover:text-foreground"
 														>
-															{isGrouped ? (
-																<div
-																	className="w-8 shrink-0"
-																	aria-hidden="true"
-																/>
-															) : isOutgoing ? (
-																<DeviceAvatar
-																	endpointId={selfEndpointId}
-																	displayName={selfDisplayName}
-																	size="sm"
-																	editable={!isSelectMode}
-																	onClick={
-																		isSelectMode
-																			? undefined
-																			: () => setAvatarDialogOpen(true)
-																	}
-																	ariaLabel={t(
-																		'common:settings.devices.avatarChange'
-																	)}
-																	title={t(
-																		'common:settings.devices.avatarChange'
-																	)}
-																	className="mt-0.5 shrink-0"
-																/>
+															{isLoadingMoreActive ? (
+																<>
+																	<Loader2 className="h-3 w-3 mr-1.5 animate-spin" />
+																	{t('common:chat.loadingEarlier')}
+																</>
 															) : (
-																<Popover>
-																	<PopoverTrigger
-																		type="button"
-																		disabled={isSelectMode}
-																		aria-label={senderDisplayName}
-																		className="mt-0.5 shrink-0 rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-																	>
-																		<DeviceAvatar
-																			endpointId={senderEndpointId}
-																			displayName={senderDisplayName}
-																			size="sm"
-																			online={senderDevice?.online}
-																			onlineDotOnlyWhenOnline
-																		/>
-																	</PopoverTrigger>
-																	<PopoverContent
-																		align="start"
-																		side="right"
-																		className="w-64 p-3.5"
-																	>
-																		<div className="flex items-center gap-3">
-																			<DeviceAvatar
-																				endpointId={senderEndpointId}
-																				displayName={senderDisplayName}
-																				size="lg"
-																				online={senderDevice?.online}
-																			/>
-																			<div className="min-w-0 flex-1 space-y-0.5">
-																				<p className="truncate text-sm font-semibold text-foreground">
-																					{senderDisplayName}
-																				</p>
-																				{senderDevice &&
-																				hasLocalAlias(senderDevice) ? (
-																					<p className="truncate text-[11px] text-muted-foreground">
-																						{t(
-																							'common:settings.devices.syncedNameBadge',
-																							{
-																								name: senderDevice.display_name,
-																							}
-																						)}
-																					</p>
-																				) : null}
-																				{senderDevice ? (
-																					<p className="truncate text-[11px] text-muted-foreground">
-																						{deviceSubtitle(senderDevice)}
-																					</p>
-																				) : null}
-																				{senderDevice ? (
-																					<div className="pt-1">
-																						<Badge
-																							variant={
-																								senderDevice.online
-																									? 'default'
-																									: 'secondary'
-																							}
-																							size="sm"
-																						>
-																							{senderDevice.online
-																								? t('common:chat.online')
-																								: t('common:chat.offline')}
-																						</Badge>
-																					</div>
-																				) : null}
-																			</div>
-																		</div>
-																	</PopoverContent>
-																</Popover>
+																t('common:chat.loadEarlier')
 															)}
-
-															<div
-																className={cn(
-																	'flex min-w-0 flex-1 flex-col gap-1',
-																	isOutgoing ? 'items-end' : 'items-start'
-																)}
-															>
-																{!isGrouped && senderDisplayName ? (
-																	<span
-																		className={cn(
-																			'max-w-[75%] truncate px-1 text-[11px] font-medium text-muted-foreground',
-																			isOutgoing ? 'text-right' : 'text-left'
-																		)}
-																	>
-																		{senderDisplayName}
-																	</span>
-																) : null}
-
-																<div
-																	className={cn(
-																		'group relative max-w-[85%] sm:max-w-[75%] rounded-[20px] px-3.5 py-2.5 border',
-																		isOutgoing
-																			? cn(
-																					'bg-primary text-primary-foreground border-transparent shadow-[0_1px_3px_rgba(0,122,255,0.22)]',
-																					isGrouped
-																						? 'rounded-tr-[10px] rounded-br-[6px]'
-																						: 'rounded-br-[6px]'
+														</Button>
+													</div>
+												) : null}
+												{dateGroups.map((dateGroup) => {
+													const dateLabel =
+														dateGroup.kind === 'today'
+															? t('common:chat.dateToday')
+															: dateGroup.kind === 'yesterday'
+																? t('common:chat.dateYesterday')
+																: dateFormatter.format(
+																		new Date(dateGroup.timestampMs)
+																	)
+													return (
+														<div
+															key={dateGroup.dateKey}
+															className="mb-3 last:mb-0"
+														>
+															<div className="sticky top-1 z-10 mb-2 flex justify-center pointer-events-none">
+																<span className="rounded-full border border-border/60 bg-card/85 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground shadow-2xs backdrop-blur-md">
+																	{dateLabel}
+																</span>
+															</div>
+															{dateGroup.messages.map((msg, msgIndex) => {
+																const isOutgoing = msg.direction === 'send'
+																const isCopied = copiedId === msg.id
+																const isGroupMsg = 'deliveries' in msg
+																const isAttachment =
+																	msg.kind === 'image' || msg.kind === 'file'
+																const senderEndpointId = isOutgoing
+																	? selfEndpointId
+																	: isGroupMsg
+																		? normalizeEndpointId(msg.senderEndpointId)
+																		: normalizeEndpointId(
+																				selectedDevice?.endpoint_id
+																			)
+																const senderDevice = !isOutgoing
+																	? isGroupMsg
+																		? deviceById.get(senderEndpointId)
+																		: selectedDevice
+																	: null
+																const senderDisplayName = isOutgoing
+																	? selfDisplayName
+																	: isGroupMsg
+																		? senderDevice
+																			? effectiveDisplayName(senderDevice)
+																			: (groupMemberById.get(
+																					senderEndpointId
+																				) ??
+																				(msg.senderName ||
+																					msg.senderEndpointId.slice(0, 8)))
+																		: senderDevice
+																			? effectiveDisplayName(senderDevice)
+																			: ''
+																const prevMsg =
+																	msgIndex > 0
+																		? dateGroup.messages[msgIndex - 1]
+																		: null
+																const prevSenderKey = prevMsg
+																	? prevMsg.direction === 'send'
+																		? selfEndpointId || '__self__'
+																		: 'deliveries' in prevMsg
+																			? normalizeEndpointId(
+																					prevMsg.senderEndpointId
 																				)
-																			: cn(
-																					'bg-foreground/[0.06] dark:bg-white/[0.1] text-foreground border-transparent',
-																					isGrouped
-																						? 'rounded-tl-[10px] rounded-bl-[6px]'
-																						: 'rounded-bl-[6px]'
-																				)
-																	)}
-																>
-																	{msg.kind === 'image' && msg.attachment ? (
-																		<div className="space-y-1.5">
-																			{msg.attachment.thumbnailDataUrl ? (
-																				<button
-																					type="button"
-																					onClick={() =>
-																						setPreviewImage({
-																							src:
-																								msg.attachment
-																									?.thumbnailDataUrl ?? '',
-																							title: msg.attachment?.name ?? '',
-																							paths: msg.attachment?.paths,
-																						})
-																					}
-																					className="block overflow-hidden rounded-xl border border-black/10 dark:border-white/10 bg-black/5 cursor-zoom-in"
-																				>
-																					<img
-																						src={
-																							msg.attachment.thumbnailDataUrl
-																						}
-																						alt={msg.attachment.name}
-																						onLoad={() => {
-																							if (isNearBottomRef.current) {
-																								scrollToBottom('auto')
-																							}
-																						}}
-																						className="max-h-60 max-w-[260px] sm:max-w-[320px] object-contain"
-																					/>
-																				</button>
-																			) : (
-																				<div className="flex items-center gap-2 rounded-lg bg-black/10 dark:bg-white/10 px-3 py-2 text-xs">
-																					<ImageIcon className="h-4 w-4 shrink-0" />
-																					<span className="truncate font-medium">
-																						{msg.attachment.name}
-																					</span>
-																				</div>
-																			)}
-																			<div
-																				className={cn(
-																					'flex items-center justify-between gap-2 text-[11px]',
-																					isOutgoing
-																						? 'text-primary-foreground/80'
-																						: 'text-muted-foreground'
-																				)}
-																			>
-																				<span className="truncate max-w-[200px]">
-																					{msg.attachment.name}
-																				</span>
-																				{msg.attachment.totalBytes > 0 ? (
-																					<span className="font-mono shrink-0">
-																						{formatFileSize(
-																							msg.attachment.totalBytes
-																						)}
-																					</span>
-																				) : null}
-																			</div>
-																		</div>
-																	) : msg.kind === 'file' && msg.attachment ? (
-																		<div className="flex items-center gap-2.5 rounded-xl bg-black/10 dark:bg-white/10 px-3 py-2">
-																			<FileText className="h-5 w-5 shrink-0 opacity-85" />
-																			<div className="min-w-0 flex-1">
-																				<div className="truncate text-sm font-medium">
-																					{msg.attachment.itemCount > 1
-																						? t(
-																								'common:chat.attachmentMultiName',
-																								{
-																									name: msg.attachment.name,
-																									count:
-																										msg.attachment.itemCount,
-																								}
-																							)
-																						: msg.attachment.name}
-																				</div>
-																				{msg.attachment.totalBytes > 0 ? (
-																					<div
-																						className={cn(
-																							'text-[11px] font-mono',
-																							isOutgoing
-																								? 'text-primary-foreground/75'
-																								: 'text-muted-foreground'
-																						)}
-																					>
-																						{formatFileSize(
-																							msg.attachment.totalBytes
-																						)}
-																					</div>
-																				) : null}
-																			</div>
-																		</div>
-																	) : (
-																		<ChatMessageBody text={msg.text} />
-																	)}
+																			: normalizeEndpointId(
+																					selectedDevice?.endpoint_id
+																				) || '__peer__'
+																	: ''
+																const currSenderKey = isOutgoing
+																	? selfEndpointId || '__self__'
+																	: senderEndpointId || '__peer__'
+																const isGrouped = prevMsg
+																	? shouldGroupConsecutiveChatMessage(
+																			{
+																				senderKey: prevSenderKey,
+																				direction: prevMsg.direction,
+																				createdAtMs: prevMsg.createdAt,
+																			},
+																			{
+																				senderKey: currSenderKey,
+																				direction: msg.direction,
+																				createdAtMs: msg.createdAt,
+																			}
+																		)
+																	: false
+																const groupCounts =
+																	isGroupMsg && isOutgoing
+																		? getGroupDeliveryCounts(msg.deliveries)
+																		: null
+																const retryDisabled = isGroupMsg
+																	? Boolean(selectedGroup?.left) ||
+																		(isAttachment &&
+																			groupOnlinePeerMembers.length === 0) ||
+																		retryingId === msg.id
+																	: (isAttachment && !selectedDevice?.online) ||
+																		retryingId === msg.id
+																const selectionKey =
+																	chatMessageSelectionKey(msg)
+																const isMsgSelected =
+																	selectedMessageKeySet.has(selectionKey)
+																const isActiveSearchMatch =
+																	searchOpen &&
+																	activeSearchMatchKey === selectionKey
 
+																return (
 																	<div
+																		key={selectionKey}
+																		data-msg-key={selectionKey}
+																		onClick={
+																			isSelectMode
+																				? () => toggleMessageSelection(msg)
+																				: undefined
+																		}
 																		className={cn(
-																			'mt-1.5 flex flex-wrap items-center gap-2 text-[11px]',
-																			isOutgoing
-																				? 'text-primary-foreground/75 justify-end'
-																				: 'text-muted-foreground justify-start'
+																			'flex items-start gap-2.5 rounded-2xl transition-colors',
+																			isGrouped ? 'mt-1' : 'mt-3.5 first:mt-0',
+																			isActiveSearchMatch
+																				? 'ring-2 ring-amber-400/80 ring-offset-2 ring-offset-background'
+																				: '',
+																			isSelectMode
+																				? cn(
+																						'cursor-pointer px-2 py-1.5 -mx-2',
+																						isMsgSelected
+																							? 'bg-primary/[0.08] dark:bg-primary/[0.15]'
+																							: 'hover:bg-foreground/[0.03] dark:hover:bg-white/[0.04]'
+																					)
+																				: ''
 																		)}
 																	>
-																		<span className="font-mono">
-																			{formatChatTimestamp(msg.createdAt)}
-																		</span>
-
-																		{isGroupMsg && isOutgoing && groupCounts ? (
-																			<Popover>
-																				<PopoverTrigger
-																					type="button"
-																					className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-primary-foreground/15 transition cursor-pointer"
-																				>
-																					{msg.status === 'sending' ? (
-																						<Loader2 className="h-3 w-3 animate-spin" />
-																					) : msg.status === 'queued' ? (
-																						<Clock className="h-3 w-3" />
-																					) : msg.status === 'failed' ? (
-																						<AlertCircle className="h-3 w-3" />
-																					) : (
-																						<Check className="h-3 w-3" />
-																					)}
-																					<span>
-																						{t(
-																							'common:chat.groupDeliverySummary',
-																							{
-																								delivered:
-																									groupCounts.delivered,
-																								total: groupCounts.total,
-																							}
-																						)}
-																					</span>
-																				</PopoverTrigger>
-																				<PopoverContent
-																					align="end"
-																					side="top"
-																					className="w-64 p-3"
-																				>
-																					<div className="space-y-2">
-																						<p className="text-xs font-semibold text-foreground">
-																							{t(
-																								'common:chat.groupDeliveryDetailsTitle'
-																							)}
-																						</p>
-																						<div className="space-y-1.5 max-h-48 overflow-y-auto">
-																							{msg.deliveries.map(
-																								(d: GroupMemberDelivery) => {
-																									const memberKey =
-																										d.endpointId.toLowerCase()
-																									const pairedMember =
-																										deviceById.get(memberKey)
-																									const memberName =
-																										pairedMember
-																											? effectiveDisplayName(
-																													pairedMember
-																												)
-																											: (groupMemberById.get(
-																													memberKey
-																												) ??
-																												d.endpointId.slice(
-																													0,
-																													8
-																												))
-																									return (
-																										<div
-																											key={d.endpointId}
-																											className="space-y-0.5 text-xs"
-																										>
-																											<div className="flex items-center justify-between gap-2">
-																												<span className="truncate font-medium text-foreground">
-																													{memberName}
-																												</span>
-																												<Badge
-																													variant={getGroupDeliveryBadgeVariant(
-																														d.status
-																													)}
-																													size="sm"
-																													className="shrink-0"
-																												>
-																													{t(
-																														getGroupDeliveryLabelKey(
-																															d.status,
-																															isAttachment
-																														)
-																													)}
-																												</Badge>
-																											</div>
-																											{d.error ? (
-																												<p className="text-[10px] text-muted-foreground break-words">
-																													{d.error}
-																												</p>
-																											) : null}
-																										</div>
-																									)
-																								}
-																							)}
-																						</div>
-																					</div>
-																				</PopoverContent>
-																			</Popover>
-																		) : null}
-
-																		{!isGroupMsg &&
-																		isOutgoing &&
-																		msg.status === 'queued' ? (
-																			<span className="inline-flex items-center gap-1">
-																				<Clock className="h-3 w-3" />
-																				{t('common:chat.statusQueued')}
-																			</span>
-																		) : null}
-
-																		{!isGroupMsg &&
-																		isOutgoing &&
-																		msg.status === 'sending' ? (
-																			<span className="inline-flex items-center gap-1">
-																				<Loader2 className="h-3 w-3 animate-spin" />
-																				{t('common:chat.statusSending')}
-																			</span>
-																		) : null}
-
-																		{!isGroupMsg &&
-																		isOutgoing &&
-																		msg.status === 'delivered' ? (
-																			<span className="inline-flex items-center gap-0.5">
-																				<Check className="h-3 w-3" />
-																				{isAttachment
-																					? t(
-																							'common:chat.statusSentAttachment'
-																						)
-																					: t('common:chat.statusDelivered')}
-																			</span>
-																		) : null}
-
-																		{isOutgoing && msg.status === 'failed' ? (
+																		{isSelectMode ? (
 																			<button
 																				type="button"
-																				disabled={retryDisabled}
-																				onClick={() => void handleRetry(msg)}
-																				className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 bg-red-600 hover:bg-red-700 text-white font-medium cursor-pointer transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
-																				title={msg.error ?? undefined}
-																			>
-																				{retryingId === msg.id ? (
-																					<Loader2 className="h-3 w-3 animate-spin" />
-																				) : (
-																					<RotateCcw className="h-3 w-3" />
+																				aria-pressed={isMsgSelected}
+																				aria-label={t(
+																					'common:chat.multiSelectButton'
 																				)}
-																				{t('common:chat.retry')}
-																			</button>
-																		) : null}
-
-																		{!isOutgoing &&
-																		isAttachment &&
-																		msg.status === 'sending' ? (
-																			<span className="inline-flex items-center gap-1">
-																				<Loader2 className="h-3 w-3 animate-spin" />
-																				{t('common:chat.statusReceiving')}
-																			</span>
-																		) : null}
-
-																		{!isOutgoing &&
-																		isAttachment &&
-																		msg.status === 'failed' ? (
-																			<span className="inline-flex items-center gap-1 text-destructive font-medium">
-																				<AlertCircle className="h-3 w-3" />
-																				{t('common:chat.statusReceiveFailed')}
-																			</span>
-																		) : null}
-
-																		{isAttachment &&
-																		msg.status === 'delivered' &&
-																		(msg.attachment?.paths?.length ?? 0) > 0 ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					void handleOpenAttachment(
-																						msg.attachment?.paths
-																					)
-																				}
+																				onClick={(e) => {
+																					e.stopPropagation()
+																					toggleMessageSelection(msg)
+																				}}
 																				className={cn(
-																					'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
-																					isOutgoing
-																						? 'hover:bg-primary-foreground/15'
-																						: 'hover:bg-muted'
+																					'mt-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-all cursor-pointer',
+																					isMsgSelected
+																						? 'border-primary bg-primary text-primary-foreground shadow-2xs'
+																						: 'border-muted-foreground/45 bg-background/80'
 																				)}
 																			>
-																				<FolderOpen className="h-3 w-3" />
-																				<span>
-																					{t('common:chat.openAttachment')}
-																				</span>
+																				{isMsgSelected ? (
+																					<Check className="h-3 w-3 stroke-[2.5]" />
+																				) : null}
 																			</button>
 																		) : null}
-
-																		{!isAttachment ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					void handleCopyMessage(msg)
-																				}
-																				className={cn(
-																					'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
-																					isOutgoing
-																						? 'hover:bg-primary-foreground/15'
-																						: 'hover:bg-muted'
-																				)}
-																			>
-																				{isCopied ? (
-																					<>
-																						<Check className="h-3 w-3" />
-																						<span>
-																							{t('common:otp.copied')}
-																						</span>
-																					</>
-																				) : (
-																					<>
-																						<Copy className="h-3 w-3" />
-																						<span>{t('common:otp.copy')}</span>
-																					</>
-																				)}
-																			</button>
-																		) : null}
-
-																		{!isSelectMode ? (
-																			<>
-																				<button
-																					type="button"
-																					onClick={() =>
-																						openForwardDialog(
-																							[msg],
-																							'individual'
-																						)
+																		<div
+																			className={cn(
+																				'flex min-w-0 flex-1 items-start gap-2.5',
+																				isOutgoing
+																					? 'flex-row-reverse'
+																					: 'flex-row',
+																				isSelectMode
+																					? 'pointer-events-none select-none'
+																					: ''
+																			)}
+																		>
+																			{isGrouped ? (
+																				<div
+																					className="w-8 shrink-0"
+																					aria-hidden="true"
+																				/>
+																			) : isOutgoing ? (
+																				<DeviceAvatar
+																					endpointId={selfEndpointId}
+																					displayName={selfDisplayName}
+																					size="sm"
+																					editable={!isSelectMode}
+																					onClick={
+																						isSelectMode
+																							? undefined
+																							: () => setAvatarDialogOpen(true)
 																					}
-																					className={cn(
-																						'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
-																						isOutgoing
-																							? 'hover:bg-primary-foreground/15'
-																							: 'hover:bg-muted'
-																					)}
-																					aria-label={t(
-																						'common:chat.forwardAction'
-																					)}
-																					title={t('common:chat.forwardAction')}
-																				>
-																					<Forward className="h-3 w-3" />
-																					<span>
-																						{t('common:chat.forwardAction')}
-																					</span>
-																				</button>
-																				<button
-																					type="button"
-																					onClick={() => enterSelectMode(msg)}
-																					className={cn(
-																						'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
-																						isOutgoing
-																							? 'hover:bg-primary-foreground/15'
-																							: 'hover:bg-muted'
-																					)}
-																					aria-label={t(
-																						'common:chat.multiSelectButton'
+																					ariaLabel={t(
+																						'common:settings.devices.avatarChange'
 																					)}
 																					title={t(
-																						'common:chat.enterSelectMode'
+																						'common:settings.devices.avatarChange'
+																					)}
+																					className="mt-0.5 shrink-0"
+																				/>
+																			) : (
+																				<Popover>
+																					<PopoverTrigger
+																						type="button"
+																						disabled={isSelectMode}
+																						aria-label={senderDisplayName}
+																						className="mt-0.5 shrink-0 rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+																					>
+																						<DeviceAvatar
+																							endpointId={senderEndpointId}
+																							displayName={senderDisplayName}
+																							size="sm"
+																							online={senderDevice?.online}
+																							onlineDotOnlyWhenOnline
+																						/>
+																					</PopoverTrigger>
+																					<PopoverContent
+																						align="start"
+																						side="right"
+																						className="w-64 p-3.5"
+																					>
+																						<div className="flex items-center gap-3">
+																							<DeviceAvatar
+																								endpointId={senderEndpointId}
+																								displayName={senderDisplayName}
+																								size="lg"
+																								online={senderDevice?.online}
+																							/>
+																							<div className="min-w-0 flex-1 space-y-0.5">
+																								<p className="truncate text-sm font-semibold text-foreground">
+																									{senderDisplayName}
+																								</p>
+																								{senderDevice &&
+																								hasLocalAlias(senderDevice) ? (
+																									<p className="truncate text-[11px] text-muted-foreground">
+																										{t(
+																											'common:settings.devices.syncedNameBadge',
+																											{
+																												name: senderDevice.display_name,
+																											}
+																										)}
+																									</p>
+																								) : null}
+																								{senderDevice ? (
+																									<p className="truncate text-[11px] text-muted-foreground">
+																										{deviceSubtitle(
+																											senderDevice
+																										)}
+																									</p>
+																								) : null}
+																								{senderDevice ? (
+																									<div className="pt-1">
+																										<Badge
+																											variant={
+																												senderDevice.online
+																													? 'default'
+																													: 'secondary'
+																											}
+																											size="sm"
+																										>
+																											{senderDevice.online
+																												? t(
+																														'common:chat.online'
+																													)
+																												: t(
+																														'common:chat.offline'
+																													)}
+																										</Badge>
+																									</div>
+																								) : null}
+																							</div>
+																						</div>
+																					</PopoverContent>
+																				</Popover>
+																			)}
+
+																			<div
+																				className={cn(
+																					'flex min-w-0 flex-1 flex-col gap-1',
+																					isOutgoing
+																						? 'items-end'
+																						: 'items-start'
+																				)}
+																			>
+																				{!isGrouped && senderDisplayName ? (
+																					<span
+																						className={cn(
+																							'max-w-[75%] truncate px-1 text-[11px] font-medium text-muted-foreground',
+																							isOutgoing
+																								? 'text-right'
+																								: 'text-left'
+																						)}
+																					>
+																						{senderDisplayName}
+																					</span>
+																				) : null}
+
+																				<div
+																					className={cn(
+																						'group relative max-w-[85%] sm:max-w-[75%] rounded-[20px] px-3.5 py-2.5 border',
+																						isOutgoing
+																							? cn(
+																									'bg-primary text-primary-foreground border-transparent shadow-[0_1px_3px_var(--glass-primary-shadow)]',
+																									isGrouped
+																										? 'rounded-tr-[10px] rounded-br-[6px]'
+																										: 'rounded-br-[6px]'
+																								)
+																							: cn(
+																									'bg-foreground/[0.06] dark:bg-white/[0.1] text-foreground border-transparent',
+																									isGrouped
+																										? 'rounded-tl-[10px] rounded-bl-[6px]'
+																										: 'rounded-bl-[6px]'
+																								)
 																					)}
 																				>
-																					<ListChecks className="h-3 w-3" />
-																					<span>
-																						{t('common:chat.multiSelectButton')}
+																					{msg.kind === 'image' &&
+																					msg.attachment ? (
+																						<div className="space-y-1.5">
+																							{msg.attachment
+																								.thumbnailDataUrl ? (
+																								<button
+																									type="button"
+																									onClick={() =>
+																										setPreviewImage({
+																											src:
+																												msg.attachment
+																													?.thumbnailDataUrl ??
+																												'',
+																											title:
+																												msg.attachment?.name ??
+																												'',
+																											paths:
+																												msg.attachment?.paths,
+																										})
+																									}
+																									className="block overflow-hidden rounded-xl border border-black/10 dark:border-white/10 bg-black/5 cursor-zoom-in"
+																								>
+																									<img
+																										src={
+																											msg.attachment
+																												.thumbnailDataUrl
+																										}
+																										alt={msg.attachment.name}
+																										onLoad={() => {
+																											if (
+																												isNearBottomRef.current
+																											) {
+																												scrollToBottom('auto')
+																											}
+																										}}
+																										className="max-h-60 max-w-[260px] sm:max-w-[320px] object-contain"
+																									/>
+																								</button>
+																							) : (
+																								<div className="flex items-center gap-2 rounded-lg bg-black/10 dark:bg-white/10 px-3 py-2 text-xs">
+																									<ImageIcon className="h-4 w-4 shrink-0" />
+																									<span className="truncate font-medium">
+																										{msg.attachment.name}
+																									</span>
+																								</div>
+																							)}
+																							<div
+																								className={cn(
+																									'flex items-center justify-between gap-2 text-[11px]',
+																									isOutgoing
+																										? 'text-primary-foreground/80'
+																										: 'text-muted-foreground'
+																								)}
+																							>
+																								<span className="truncate max-w-[200px]">
+																									{msg.attachment.name}
+																								</span>
+																								{msg.attachment.totalBytes >
+																								0 ? (
+																									<span className="font-mono shrink-0">
+																										{formatFileSize(
+																											msg.attachment.totalBytes
+																										)}
+																									</span>
+																								) : null}
+																							</div>
+																						</div>
+																					) : msg.kind === 'file' &&
+																						msg.attachment ? (
+																						<div className="flex items-center gap-2.5 rounded-xl bg-black/10 dark:bg-white/10 px-3 py-2">
+																							<FileText className="h-5 w-5 shrink-0 opacity-85" />
+																							<div className="min-w-0 flex-1">
+																								<div className="truncate text-sm font-medium">
+																									{msg.attachment.itemCount > 1
+																										? t(
+																												'common:chat.attachmentMultiName',
+																												{
+																													name: msg.attachment
+																														.name,
+																													count:
+																														msg.attachment
+																															.itemCount,
+																												}
+																											)
+																										: msg.attachment.name}
+																								</div>
+																								{msg.attachment.totalBytes >
+																								0 ? (
+																									<div
+																										className={cn(
+																											'text-[11px] font-mono',
+																											isOutgoing
+																												? 'text-primary-foreground/75'
+																												: 'text-muted-foreground'
+																										)}
+																									>
+																										{formatFileSize(
+																											msg.attachment.totalBytes
+																										)}
+																									</div>
+																								) : null}
+																							</div>
+																						</div>
+																					) : (
+																						<ChatMessageBody
+																							text={msg.text}
+																							isOutgoing={isOutgoing}
+																							highlightQuery={
+																								searchOpen
+																									? searchQuery
+																									: undefined
+																							}
+																						/>
+																					)}
+
+																					<div
+																						className={cn(
+																							'mt-1.5 flex flex-wrap items-center gap-2 text-[11px]',
+																							isOutgoing
+																								? 'text-primary-foreground/75 justify-end'
+																								: 'text-muted-foreground justify-start'
+																						)}
+																					>
+																						<span className="font-mono">
+																							{formatChatTimestamp(
+																								msg.createdAt
+																							)}
+																						</span>
+
+																						{isGroupMsg &&
+																						isOutgoing &&
+																						groupCounts ? (
+																							<Popover>
+																								<PopoverTrigger
+																									type="button"
+																									className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-primary-foreground/15 transition cursor-pointer"
+																								>
+																									{msg.status === 'sending' ? (
+																										<Loader2 className="h-3 w-3 animate-spin" />
+																									) : msg.status ===
+																										'queued' ? (
+																										<Clock className="h-3 w-3" />
+																									) : msg.status ===
+																										'failed' ? (
+																										<AlertCircle className="h-3 w-3" />
+																									) : (
+																										<Check className="h-3 w-3" />
+																									)}
+																									<span>
+																										{t(
+																											'common:chat.groupDeliverySummary',
+																											{
+																												delivered:
+																													groupCounts.delivered,
+																												total:
+																													groupCounts.total,
+																											}
+																										)}
+																									</span>
+																								</PopoverTrigger>
+																								<PopoverContent
+																									align="end"
+																									side="top"
+																									className="w-64 p-3"
+																								>
+																									<div className="space-y-2">
+																										<p className="text-xs font-semibold text-foreground">
+																											{t(
+																												'common:chat.groupDeliveryDetailsTitle'
+																											)}
+																										</p>
+																										<div className="space-y-1.5 max-h-48 overflow-y-auto">
+																											{msg.deliveries.map(
+																												(
+																													d: GroupMemberDelivery
+																												) => {
+																													const memberKey =
+																														d.endpointId.toLowerCase()
+																													const pairedMember =
+																														deviceById.get(
+																															memberKey
+																														)
+																													const memberName =
+																														pairedMember
+																															? effectiveDisplayName(
+																																	pairedMember
+																																)
+																															: (groupMemberById.get(
+																																	memberKey
+																																) ??
+																																d.endpointId.slice(
+																																	0,
+																																	8
+																																))
+																													return (
+																														<div
+																															key={d.endpointId}
+																															className="space-y-0.5 text-xs"
+																														>
+																															<div className="flex items-center justify-between gap-2">
+																																<span className="truncate font-medium text-foreground">
+																																	{memberName}
+																																</span>
+																																<Badge
+																																	variant={getGroupDeliveryBadgeVariant(
+																																		d.status
+																																	)}
+																																	size="sm"
+																																	className="shrink-0"
+																																>
+																																	{t(
+																																		getGroupDeliveryLabelKey(
+																																			d.status,
+																																			isAttachment
+																																		)
+																																	)}
+																																</Badge>
+																															</div>
+																															{d.error ? (
+																																<p className="text-[10px] text-muted-foreground break-words">
+																																	{d.error}
+																																</p>
+																															) : null}
+																														</div>
+																													)
+																												}
+																											)}
+																										</div>
+																									</div>
+																								</PopoverContent>
+																							</Popover>
+																						) : null}
+
+																						{!isGroupMsg &&
+																						isOutgoing &&
+																						msg.status === 'queued' ? (
+																							<span className="inline-flex items-center gap-1">
+																								<Clock className="h-3 w-3" />
+																								{t('common:chat.statusQueued')}
+																							</span>
+																						) : null}
+
+																						{!isGroupMsg &&
+																						isOutgoing &&
+																						msg.status === 'sending' ? (
+																							<span className="inline-flex items-center gap-1">
+																								<Loader2 className="h-3 w-3 animate-spin" />
+																								{t('common:chat.statusSending')}
+																							</span>
+																						) : null}
+
+																						{!isGroupMsg &&
+																						isOutgoing &&
+																						msg.status === 'delivered' ? (
+																							<span className="inline-flex items-center gap-0.5">
+																								<Check className="h-3 w-3" />
+																								{isAttachment
+																									? t(
+																											'common:chat.statusSentAttachment'
+																										)
+																									: t(
+																											'common:chat.statusDelivered'
+																										)}
+																							</span>
+																						) : null}
+
+																						{isOutgoing &&
+																						msg.status === 'failed' ? (
+																							<button
+																								type="button"
+																								disabled={retryDisabled}
+																								onClick={() =>
+																									void handleRetry(msg)
+																								}
+																								className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 bg-red-600 hover:bg-red-700 text-white font-medium cursor-pointer transition-colors disabled:opacity-75 disabled:cursor-not-allowed"
+																								title={msg.error ?? undefined}
+																							>
+																								{retryingId === msg.id ? (
+																									<Loader2 className="h-3 w-3 animate-spin" />
+																								) : (
+																									<RotateCcw className="h-3 w-3" />
+																								)}
+																								{t('common:chat.retry')}
+																							</button>
+																						) : null}
+
+																						{!isOutgoing &&
+																						isAttachment &&
+																						msg.status === 'sending' ? (
+																							<span className="inline-flex items-center gap-1">
+																								<Loader2 className="h-3 w-3 animate-spin" />
+																								{t(
+																									'common:chat.statusReceiving'
+																								)}
+																							</span>
+																						) : null}
+
+																						{!isOutgoing &&
+																						isAttachment &&
+																						msg.status === 'failed' ? (
+																							<span className="inline-flex items-center gap-1 text-destructive font-medium">
+																								<AlertCircle className="h-3 w-3" />
+																								{t(
+																									'common:chat.statusReceiveFailed'
+																								)}
+																							</span>
+																						) : null}
+
+																						{isAttachment &&
+																						msg.status === 'delivered' &&
+																						(msg.attachment?.paths?.length ??
+																							0) > 0 ? (
+																							<button
+																								type="button"
+																								onClick={() =>
+																									void handleOpenAttachment(
+																										msg.attachment?.paths
+																									)
+																								}
+																								className={cn(
+																									'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
+																									isOutgoing
+																										? 'hover:bg-primary-foreground/15'
+																										: 'hover:bg-muted'
+																								)}
+																							>
+																								<FolderOpen className="h-3 w-3" />
+																								<span>
+																									{t(
+																										'common:chat.openAttachment'
+																									)}
+																								</span>
+																							</button>
+																						) : null}
+
+																						{!isAttachment ? (
+																							<button
+																								type="button"
+																								onClick={() =>
+																									void handleCopyMessage(msg)
+																								}
+																								className={cn(
+																									'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
+																									isOutgoing
+																										? 'hover:bg-primary-foreground/15'
+																										: 'hover:bg-muted'
+																								)}
+																							>
+																								{isCopied ? (
+																									<>
+																										<Check className="h-3 w-3" />
+																										<span>
+																											{t('common:otp.copied')}
+																										</span>
+																									</>
+																								) : (
+																									<>
+																										<Copy className="h-3 w-3" />
+																										<span>
+																											{t('common:otp.copy')}
+																										</span>
+																									</>
+																								)}
+																							</button>
+																						) : null}
+
+																						{!isSelectMode ? (
+																							<>
+																								{!isAttachment ? (
+																									<button
+																										type="button"
+																										onClick={() =>
+																											handleReplyMessage(
+																												msg,
+																												senderDisplayName
+																											)
+																										}
+																										className={cn(
+																											'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
+																											isOutgoing
+																												? 'hover:bg-primary-foreground/15'
+																												: 'hover:bg-muted'
+																										)}
+																										aria-label={t(
+																											'common:chat.replyAction'
+																										)}
+																										title={t(
+																											'common:chat.replyAction'
+																										)}
+																									>
+																										<Reply className="h-3 w-3" />
+																										<span>
+																											{t(
+																												'common:chat.replyAction'
+																											)}
+																										</span>
+																									</button>
+																								) : null}
+																								{!isAttachment && isOutgoing ? (
+																									<button
+																										type="button"
+																										onClick={() =>
+																											handleEditAndResend(msg)
+																										}
+																										className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer hover:bg-primary-foreground/15"
+																										aria-label={t(
+																											'common:chat.editAndResend'
+																										)}
+																										title={t(
+																											'common:chat.editAndResend'
+																										)}
+																									>
+																										<Pencil className="h-3 w-3" />
+																										<span>
+																											{t(
+																												'common:chat.editAndResend'
+																											)}
+																										</span>
+																									</button>
+																								) : null}
+																								<button
+																									type="button"
+																									onClick={() =>
+																										openForwardDialog(
+																											[msg],
+																											'individual'
+																										)
+																									}
+																									className={cn(
+																										'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
+																										isOutgoing
+																											? 'hover:bg-primary-foreground/15'
+																											: 'hover:bg-muted'
+																									)}
+																									aria-label={t(
+																										'common:chat.forwardAction'
+																									)}
+																									title={t(
+																										'common:chat.forwardAction'
+																									)}
+																								>
+																									<Forward className="h-3 w-3" />
+																									<span>
+																										{t(
+																											'common:chat.forwardAction'
+																										)}
+																									</span>
+																								</button>
+																								<button
+																									type="button"
+																									onClick={() =>
+																										enterSelectMode(msg)
+																									}
+																									className={cn(
+																										'inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition cursor-pointer',
+																										isOutgoing
+																											? 'hover:bg-primary-foreground/15'
+																											: 'hover:bg-muted'
+																									)}
+																									aria-label={t(
+																										'common:chat.multiSelectButton'
+																									)}
+																									title={t(
+																										'common:chat.enterSelectMode'
+																									)}
+																								>
+																									<ListChecks className="h-3 w-3" />
+																									<span>
+																										{t(
+																											'common:chat.multiSelectButton'
+																										)}
+																									</span>
+																								</button>
+																							</>
+																						) : null}
+
+																						<button
+																							type="button"
+																							onClick={() =>
+																								void handleDeleteMessage(msg)
+																							}
+																							className={cn(
+																								'inline-flex items-center rounded p-0.5 transition cursor-pointer opacity-75 hover:opacity-100',
+																								isOutgoing
+																									? 'hover:bg-primary-foreground/15'
+																									: 'hover:bg-muted'
+																							)}
+																							aria-label={t(
+																								'common:chat.deleteMessage'
+																							)}
+																							title={t(
+																								'common:chat.deleteMessage'
+																							)}
+																						>
+																							<Trash2 className="h-3 w-3" />
+																						</button>
+																					</div>
+																				</div>
+
+																				{msg.status === 'failed' &&
+																				msg.error ? (
+																					<span className="inline-flex items-center gap-1 text-[11px] text-destructive px-1">
+																						<AlertCircle className="h-3 w-3" />
+																						{msg.error}
 																					</span>
-																				</button>
-																			</>
-																		) : null}
-
-																		<button
-																			type="button"
-																			onClick={() =>
-																				void handleDeleteMessage(msg)
-																			}
-																			className={cn(
-																				'inline-flex items-center rounded p-0.5 transition cursor-pointer opacity-75 hover:opacity-100',
-																				isOutgoing
-																					? 'hover:bg-primary-foreground/15'
-																					: 'hover:bg-muted'
-																			)}
-																			aria-label={t(
-																				'common:chat.deleteMessage'
-																			)}
-																			title={t('common:chat.deleteMessage')}
-																		>
-																			<Trash2 className="h-3 w-3" />
-																		</button>
+																				) : null}
+																			</div>
+																		</div>
 																	</div>
-																</div>
-
-																{msg.status === 'failed' && msg.error ? (
-																	<span className="inline-flex items-center gap-1 text-[11px] text-destructive px-1">
-																		<AlertCircle className="h-3 w-3" />
-																		{msg.error}
-																	</span>
-																) : null}
-															</div>
+																)
+															})}
 														</div>
-													</div>
-												)
-											})
+													)
+												})}
+											</>
 										)}
 									</div>
 									{showScrollToBottom && activeMessages.length > 0 ? (
@@ -3396,6 +3840,36 @@ export function ChatPage() {
 											<div className="flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
 												<WifiOff className="h-4 w-4 shrink-0" />
 												<span>{t('common:chat.offlineComposerNotice')}</span>
+											</div>
+										) : null}
+
+										{activeReplyTarget && draftKey ? (
+											<div className="flex items-start gap-2 rounded-xl border-l-2 border-primary/70 bg-muted/65 px-2.5 py-1.5 text-xs">
+												<Reply className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+												<div className="min-w-0 flex-1">
+													<p className="font-medium text-foreground truncate">
+														{t('common:chat.replyingTo', {
+															name: activeReplyTarget.senderName,
+														})}
+													</p>
+													<p className="truncate text-muted-foreground">
+														{activeReplyTarget.excerpt}
+													</p>
+												</div>
+												<button
+													type="button"
+													onClick={() =>
+														setReplyTargetByConversation((prev) => ({
+															...prev,
+															[draftKey]: null,
+														}))
+													}
+													className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-background/80 hover:text-foreground cursor-pointer"
+													aria-label={t('common:chat.replyCancel')}
+													title={t('common:chat.replyCancel')}
+												>
+													<X className="h-3.5 w-3.5" />
+												</button>
 											</div>
 										) : null}
 

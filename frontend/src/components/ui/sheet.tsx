@@ -24,7 +24,7 @@ function SheetBackdrop({ className, ...props }: SheetPrimitive.Backdrop.Props) {
 	return (
 		<SheetPrimitive.Backdrop
 			className={cn(
-				'fixed inset-0 z-50 bg-black/32 backdrop-blur-sm transition-all duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0',
+				'fixed inset-0 z-50 bg-black/22 transition-all duration-200 dark:bg-black/44 data-ending-style:opacity-0 data-starting-style:opacity-0',
 				className
 			)}
 			data-slot="sheet-backdrop"
@@ -95,7 +95,7 @@ function SheetPopup({
 					ref={popupRef}
 					initialFocus={focusPopupOnOpen ? popupRef : initialFocus}
 					className={cn(
-						'relative flex max-h-full min-h-0 w-full min-w-0 flex-col bg-popover not-dark:bg-clip-padding text-popover-foreground shadow-lg/5 transition-[opacity,translate] duration-200 ease-in-out will-change-transform before:pointer-events-none before:absolute before:inset-0 before:shadow-[0_1px_--theme(--color-black/6%)] data-ending-style:opacity-0 data-starting-style:opacity-0 max-sm:before:hidden dark:before:shadow-[0_-1px_--theme(--color-white/6%)]',
+						'relative flex max-h-full min-h-0 w-full min-w-0 flex-col border-[var(--glass-border)] bg-[var(--glass-overlay-bg)] not-dark:bg-clip-padding text-popover-foreground backdrop-blur-2xl backdrop-saturate-[185%] apple-surface-elevated transition-[opacity,translate] duration-200 ease-in-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0',
 						side === 'bottom' &&
 							'row-start-2 border-t data-ending-style:translate-y-8 data-starting-style:translate-y-8',
 						side === 'top' &&

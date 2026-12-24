@@ -26,12 +26,8 @@
 				"hiddenTitle": true,
 				"decorations": true,
 				"titleBarStyle": "Overlay",
-				"dragDropEnabled": true,
-				"windowEffects": {
-					"effects": ["fullScreenUI", "mica", "tabbed", "blur", "acrylic"],
-					"state": "active",
-					"radius": 8
-				}
+				"transparent": true,
+				"dragDropEnabled": true
 			}
 		],
 		"security": {

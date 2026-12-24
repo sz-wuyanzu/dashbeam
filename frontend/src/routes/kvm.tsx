@@ -20,11 +20,12 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { KvmAuthDialog } from '@/components/settings/kvm/KvmAuthDialog'
+import { KvmEdgeGlowOverlay } from '@/components/settings/kvm/KvmEdgeGlowOverlay'
 import {
 	type KvmBallPreviewState,
 	KvmFeedbackPreview,
 } from '@/components/settings/kvm/KvmFeedbackPreview'
-import { KvmEdgeGlowOverlay } from '@/components/settings/kvm/KvmEdgeGlowOverlay'
+import { KvmHotkeyEditor } from '@/components/settings/kvm/KvmHotkeyEditor'
 import { KvmLayoutCanvas } from '@/components/settings/kvm/KvmLayoutCanvas'
 import { KvmOsIcon } from '@/components/settings/kvm/KvmOsIcon'
 import {
@@ -61,6 +62,13 @@ import {
 	onKvmSessionChanged,
 	onKvmStateChanged,
 } from '@/lib/kvm-api'
+import {
+	DEFAULT_PANIC_HOTKEY,
+	DEFAULT_QUICK_SWITCH_HOTKEY,
+	eventMatchesHotkeyChord,
+	KVM_MAX_IMAGE_CLIPBOARD_MB,
+	splitHotkeyTokens,
+} from '@/lib/kvm-hotkeys'
 import { alignedOffsetForEdge, getLogicalSize } from '@/lib/kvm-layout'
 import type {
 	KvmActiveSessionStatus,
@@ -237,6 +245,10 @@ export function KvmPage() {
 	remotesRef.current = remotes
 	const prefsDirtyRef = useRef(false)
 	const prefsTimerRef = useRef<number | undefined>(undefined)
+	const recordingHotkeyRef = useRef(false)
+	const handleHotkeyRecordingChange = useCallback((recording: boolean) => {
+		recordingHotkeyRef.current = recording
+	}, [])
 	const dirtyRemotesRef = useRef(new Set<string>())
 	const remoteTimersRef = useRef(new Map<string, number>())
 
@@ -649,24 +661,21 @@ export function KvmPage() {
 		reportActionError,
 	])
 
-	// Real keyboard listener for Ctrl+Alt+Shift+Esc (panic escape) and Ctrl+Alt+S (quick switch) inside the Demo
+	// Real keyboard listener for configured panic escape and quick-switch hotkeys inside the Demo
 	useEffect(() => {
 		// Live mode: the Rust backend owns the global hotkeys.
 		if (isLiveMode) return
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape' && e.ctrlKey && e.altKey && e.shiftKey) {
+			if (recordingHotkeyRef.current) return
+			if (eventMatchesHotkeyChord(e, prefs.panicHotkey)) {
 				e.preventDefault()
 				handlePanicReturn()
 				return
 			}
 			if (
-				e.code === 'KeyS' &&
-				e.ctrlKey &&
-				e.altKey &&
-				!e.shiftKey &&
-				!e.metaKey &&
 				prefs.enabled &&
-				prefs.role === 'controller'
+				prefs.role === 'controller' &&
+				eventMatchesHotkeyChord(e, prefs.quickSwitchHotkey)
 			) {
 				e.preventDefault()
 				handleQuickSwitchNext()
@@ -674,7 +683,14 @@ export function KvmPage() {
 		}
 		window.addEventListener('keydown', onKeyDown)
 		return () => window.removeEventListener('keydown', onKeyDown)
-	}, [handlePanicReturn, handleQuickSwitchNext, prefs.enabled, prefs.role])
+	}, [
+		handlePanicReturn,
+		handleQuickSwitchNext,
+		prefs.enabled,
+		prefs.panicHotkey,
+		prefs.quickSwitchHotkey,
+		prefs.role,
+	])
 
 	const handleSimulateBallState = (state: KvmBallPreviewState) => {
 		if (state === 'idle') {
@@ -1402,40 +1418,44 @@ export function KvmPage() {
 
 									{/* Hotkeys Row */}
 									<div className="grid gap-3 border-t pt-4 sm:grid-cols-2">
-										<div className="flex items-center justify-between gap-3 rounded-xl border bg-background px-3.5 py-2.5">
-											<div className="min-w-0">
-												<div className="flex items-center gap-1.5 font-medium text-sm">
-													<Keyboard className="size-3.5 text-muted-foreground" />
-													{t('settings.kvm.crossing.quickSwitchLabel')}
-												</div>
-												<div className="text-muted-foreground text-xs">
-													{t('settings.kvm.crossing.quickSwitchDescription')}
-												</div>
-											</div>
-											<KbdGroup>
-												<Kbd>Ctrl</Kbd>
-												<Kbd>Alt</Kbd>
-												<Kbd>S</Kbd>
-											</KbdGroup>
-										</div>
+										<KvmHotkeyEditor
+											defaultValue={DEFAULT_QUICK_SWITCH_HOTKEY}
+											description={t(
+												'settings.kvm.crossing.quickSwitchDescription'
+											)}
+											icon={
+												<Keyboard className="size-3.5 shrink-0 text-muted-foreground" />
+											}
+											label={t('settings.kvm.crossing.quickSwitchLabel')}
+											onRecordingChange={handleHotkeyRecordingChange}
+											onSave={(nextHotkey) =>
+												setPrefs((prev) => ({
+													...prev,
+													quickSwitchHotkey: nextHotkey,
+												}))
+											}
+											otherHotkey={prefs.panicHotkey}
+											value={prefs.quickSwitchHotkey}
+										/>
 
-										<div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/25 bg-rose-500/5 px-3.5 py-2.5">
-											<div className="min-w-0">
-												<div className="flex items-center gap-1.5 font-medium text-sm">
-													<ShieldCheck className="size-3.5 text-rose-500" />
-													{t('settings.kvm.crossing.panicLabel')}
-												</div>
-												<div className="text-muted-foreground text-xs">
-													{t('settings.kvm.crossing.panicDescription')}
-												</div>
-											</div>
-											<KbdGroup>
-												<Kbd>Ctrl</Kbd>
-												<Kbd>Alt</Kbd>
-												<Kbd>Shift</Kbd>
-												<Kbd>Esc</Kbd>
-											</KbdGroup>
-										</div>
+										<KvmHotkeyEditor
+											defaultValue={DEFAULT_PANIC_HOTKEY}
+											description={t('settings.kvm.crossing.panicDescription')}
+											icon={
+												<ShieldCheck className="size-3.5 shrink-0 text-rose-500" />
+											}
+											label={t('settings.kvm.crossing.panicLabel')}
+											onRecordingChange={handleHotkeyRecordingChange}
+											onSave={(nextHotkey) =>
+												setPrefs((prev) => ({
+													...prev,
+													panicHotkey: nextHotkey,
+												}))
+											}
+											otherHotkey={prefs.quickSwitchHotkey}
+											tone="danger"
+											value={prefs.panicHotkey}
+										/>
 									</div>
 								</FramePanel>
 							</Frame>
@@ -1547,17 +1567,24 @@ export function KvmPage() {
 										</div>
 									</div>
 
-									{/* Plain-text Clipboard Sync + Concealed Password Filter */}
+									{/* Text & PNG Image Clipboard Sync + Concealed Password Filter */}
 									<div className="space-y-2.5 border-t pt-4">
 										<div className="flex items-center justify-between gap-4">
 											<div className="space-y-0.5">
-												<div className="flex items-center gap-2 font-medium text-sm">
+												<div className="flex flex-wrap items-center gap-2 font-medium text-sm">
 													<Clipboard className="size-3.5 text-muted-foreground" />
-													{t('settings.kvm.clipboard.label')}
+													<span>{t('settings.kvm.clipboard.label')}</span>
+													<Badge size="sm" variant="outline">
+														{t('settings.kvm.clipboard.limitsBadge', {
+															kb: prefs.clipboardMaxKb,
+															imageMb: KVM_MAX_IMAGE_CLIPBOARD_MB,
+														})}
+													</Badge>
 												</div>
 												<div className="text-muted-foreground text-xs">
 													{t('settings.kvm.clipboard.description', {
 														kb: prefs.clipboardMaxKb,
+														imageMb: KVM_MAX_IMAGE_CLIPBOARD_MB,
 													})}
 												</div>
 											</div>
@@ -1651,10 +1678,9 @@ export function KvmPage() {
 
 											<div className="flex items-center gap-2">
 												<KbdGroup className="hidden sm:inline-flex">
-													<Kbd>Ctrl</Kbd>
-													<Kbd>Alt</Kbd>
-													<Kbd>Shift</Kbd>
-													<Kbd>Esc</Kbd>
+													{splitHotkeyTokens(prefs.panicHotkey).map((token) => (
+														<Kbd key={token}>{token}</Kbd>
+													))}
 												</KbdGroup>
 												<Button
 													onClick={handlePanicReturn}
@@ -1817,12 +1843,19 @@ export function KvmPage() {
 								<FramePanel className="space-y-3">
 									<div className="flex items-center justify-between gap-4">
 										<div className="space-y-0.5">
-											<div className="font-medium text-sm">
-												{t('settings.kvm.clipboard.label')}
+											<div className="flex flex-wrap items-center gap-2 font-medium text-sm">
+												<span>{t('settings.kvm.clipboard.label')}</span>
+												<Badge size="sm" variant="outline">
+													{t('settings.kvm.clipboard.limitsBadge', {
+														kb: prefs.clipboardMaxKb,
+														imageMb: KVM_MAX_IMAGE_CLIPBOARD_MB,
+													})}
+												</Badge>
 											</div>
 											<div className="text-muted-foreground text-xs">
 												{t('settings.kvm.clipboard.description', {
 													kb: prefs.clipboardMaxKb,
+													imageMb: KVM_MAX_IMAGE_CLIPBOARD_MB,
 												})}
 											</div>
 										</div>

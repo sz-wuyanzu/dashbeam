@@ -5,13 +5,19 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
 	buildKeyTapEvents,
+	buildPinchZoomEvents,
 	buildShortcutComboEvents,
+	buildSystemKeyEvents,
+	buildThreeFingerGestureEvents,
 	chunkUtf8Text,
 	computePointerGain,
 	cycleStickyModifier,
+	getHapticPattern,
 	HID_USAGE,
 	INITIAL_STICKY_MODIFIERS,
+	TOUCHPAD_SYSTEM_KEYS,
 	TouchpadGestureEngine,
+	triggerTouchpadHaptic,
 	utf8ByteLength,
 } from './touchpad-gestures.js'
 
@@ -105,15 +111,395 @@ test('2-finger scroll respects natural vs traditional direction and OS scale', (
 	])
 })
 
-test('3+ fingers are strictly suppressed to avoid OS screenshot gesture conflicts', () => {
-	const engine = new TouchpadGestureEngine()
-	engine.pointerDown(1, 100, 100, 1000)
-	engine.pointerDown(2, 140, 100, 1010)
-	assert.deepEqual(engine.pointerDown(3, 180, 100, 1020), [])
-	assert.deepEqual(engine.pointerMove(1, 100, 160, 1040), [])
-	assert.deepEqual(engine.pointerUp(1, 100, 160, 1100), [])
-	assert.deepEqual(engine.pointerUp(2, 140, 160, 1110), [])
-	assert.deepEqual(engine.pointerUp(3, 180, 160, 1120), [])
+test('3+ fingers are suppressed when disabled and 4+ fingers are always suppressed', () => {
+	const disabledEngine = new TouchpadGestureEngine({
+		threeFingerGesturesEnabled: false,
+	})
+	disabledEngine.pointerDown(1, 100, 100, 1000)
+	disabledEngine.pointerDown(2, 140, 100, 1010)
+	assert.deepEqual(disabledEngine.pointerDown(3, 180, 100, 1020), [])
+	assert.deepEqual(disabledEngine.pointerMove(1, 100, 160, 1040), [])
+	assert.deepEqual(disabledEngine.pointerUp(1, 100, 160, 1100), [])
+	assert.deepEqual(disabledEngine.pointerUp(2, 140, 160, 1110), [])
+	assert.deepEqual(disabledEngine.pointerUp(3, 180, 160, 1120), [])
+
+	const enabledEngine = new TouchpadGestureEngine({
+		threeFingerGesturesEnabled: true,
+	})
+	enabledEngine.pointerDown(1, 100, 100, 1000)
+	enabledEngine.pointerDown(2, 140, 100, 1010)
+	enabledEngine.pointerDown(3, 180, 100, 1020)
+	assert.deepEqual(enabledEngine.pointerDown(4, 220, 100, 1030), [])
+	assert.deepEqual(enabledEngine.handlePointerMove(1, 100, 200, 1050), {
+		events: [],
+		gesture: null,
+	})
+	assert.deepEqual(enabledEngine.pointerUp(1, 100, 200, 1100), [])
+	assert.deepEqual(enabledEngine.pointerUp(2, 140, 200, 1110), [])
+	assert.deepEqual(enabledEngine.pointerUp(3, 180, 200, 1120), [])
+	assert.deepEqual(enabledEngine.pointerUp(4, 220, 200, 1130), [])
+})
+
+test('2-finger pinch distinguishes zoom in/out from parallel scroll', () => {
+	// Spread apart (zoom in)
+	const zoomInEngine = new TouchpadGestureEngine({ pinchZoomEnabled: true })
+	zoomInEngine.pointerDown(1, 100, 100, 1000)
+	zoomInEngine.pointerDown(2, 140, 100, 1010)
+	const step1 = zoomInEngine.handlePointerMove(1, 90, 100, 1025)
+	assert.equal(step1.gesture, null)
+	assert.deepEqual(step1.events, [])
+	const step2 = zoomInEngine.handlePointerMove(2, 150, 100, 1026)
+	assert.deepEqual(step2.events, [])
+	assert.equal(step2.gesture?.kind, 'pinch')
+	if (step2.gesture?.kind === 'pinch') {
+		assert.ok(step2.gesture.delta > 0)
+	}
+	// Further spread continues emitting pinch steps without falling back to scroll
+	const step3 = zoomInEngine.handlePointerMove(2, 160, 100, 1040)
+	assert.deepEqual(step3.events, [])
+	assert.equal(step3.gesture?.kind, 'pinch')
+	if (step3.gesture?.kind === 'pinch') {
+		assert.equal(step3.gesture.delta, 10)
+	}
+	// Lifting one finger suppresses remaining finger until all lift
+	assert.deepEqual(zoomInEngine.pointerUp(1, 90, 100, 1080), [])
+	assert.deepEqual(zoomInEngine.handlePointerMove(2, 200, 100, 1090), {
+		events: [],
+		gesture: null,
+	})
+	assert.deepEqual(zoomInEngine.pointerUp(2, 200, 100, 1100), [])
+
+	// Pinch inward (zoom out)
+	const zoomOutEngine = new TouchpadGestureEngine({ pinchZoomEnabled: true })
+	zoomOutEngine.pointerDown(1, 100, 100, 2000)
+	zoomOutEngine.pointerDown(2, 200, 100, 2010)
+	zoomOutEngine.handlePointerMove(1, 110, 100, 2025)
+	const pinchOut = zoomOutEngine.handlePointerMove(2, 190, 100, 2026)
+	assert.equal(pinchOut.gesture?.kind, 'pinch')
+	if (pinchOut.gesture?.kind === 'pinch') {
+		assert.ok(pinchOut.gesture.delta < 0)
+	}
+
+	// Parallel scroll emits wheel and NOT pinch
+	const scrollEngine = new TouchpadGestureEngine({
+		pinchZoomEnabled: true,
+		targetOs: 'macos',
+		naturalScroll: true,
+		scrollSpeed: 1.0,
+	})
+	scrollEngine.pointerDown(1, 100, 100, 3000)
+	scrollEngine.pointerDown(2, 140, 100, 3010)
+	const parallelStep1 = scrollEngine.handlePointerMove(1, 100, 112, 3025)
+	const parallelStep2 = scrollEngine.handlePointerMove(2, 140, 112, 3026)
+	assert.equal(parallelStep1.gesture, null)
+	assert.equal(parallelStep2.gesture, null)
+	assert.deepEqual(parallelStep1.events, [
+		{ kind: 'wheel', dx: 0, dy: 6, precise: true },
+	])
+	assert.deepEqual(parallelStep2.events, [
+		{ kind: 'wheel', dx: 0, dy: 6, precise: true },
+	])
+
+	// Disabled pinchZoomEnabled suppresses pinch detection
+	const pinchOffEngine = new TouchpadGestureEngine({ pinchZoomEnabled: false })
+	pinchOffEngine.pointerDown(1, 100, 100, 4000)
+	pinchOffEngine.pointerDown(2, 140, 100, 4010)
+	pinchOffEngine.handlePointerMove(1, 90, 100, 4025)
+	const offStep = pinchOffEngine.handlePointerMove(2, 150, 100, 4026)
+	assert.equal(offStep.gesture, null)
+})
+
+test('3-finger swipe recognizes all 4 directions, fires once per contact, and resets on lift', () => {
+	const cases = [
+		{ dx: 0, dy: -120, direction: 'up', action: 'missionControl' },
+		{ dx: 0, dy: 120, direction: 'down', action: 'appWindows' },
+		{ dx: -120, dy: 0, direction: 'left', action: 'spaceLeft' },
+		{ dx: 120, dy: 0, direction: 'right', action: 'spaceRight' },
+	] as const
+
+	const engine = new TouchpadGestureEngine({ threeFingerGesturesEnabled: true })
+	let t = 1000
+	for (const c of cases) {
+		engine.pointerDown(1, 100, 100, t)
+		engine.pointerDown(2, 140, 100, t + 5)
+		engine.pointerDown(3, 180, 100, t + 10)
+
+		const g1 = engine.handlePointerMove(1, 100 + c.dx, 100 + c.dy, t + 30)
+		assert.deepEqual(g1.gesture, {
+			kind: 'three-finger-swipe',
+			direction: c.direction,
+			action: c.action,
+		})
+		assert.deepEqual(g1.events, [])
+
+		// Single-fire hysteresis: further movement before lift is suppressed
+		const g2 = engine.handlePointerMove(
+			2,
+			140 + c.dx * 2,
+			100 + c.dy * 2,
+			t + 45
+		)
+		assert.deepEqual(g2, { events: [], gesture: null })
+
+		// Partial lift stays suppressed until all 3 fingers lift
+		assert.deepEqual(engine.pointerUp(1, 100 + c.dx, 100 + c.dy, t + 60), [])
+		assert.deepEqual(
+			engine.handlePointerMove(3, 180 + c.dx * 2, 100 + c.dy * 2, t + 70),
+			{ events: [], gesture: null }
+		)
+		assert.deepEqual(engine.pointerUp(2, 140 + c.dx, 100 + c.dy, t + 80), [])
+		assert.deepEqual(engine.pointerUp(3, 180 + c.dx, 100 + c.dy, t + 90), [])
+		t += 500
+	}
+
+	// Early lift before threshold cancels without right-click
+	engine.pointerDown(1, 100, 100, t)
+	engine.pointerDown(2, 140, 100, t + 5)
+	engine.pointerDown(3, 180, 100, t + 10)
+	assert.deepEqual(engine.pointerUp(3, 180, 100, t + 50), [])
+	assert.deepEqual(engine.pointerUp(2, 140, 100, t + 60), [])
+	assert.deepEqual(engine.pointerUp(1, 100, 100, t + 70), [])
+})
+
+test('buildPinchZoomEvents emits clamped OS-specific modifier + wheel combos', () => {
+	assert.deepEqual(buildPinchZoomEvents(0, 'macos'), [])
+	assert.deepEqual(buildPinchZoomEvents(Number.NaN, 'windows'), [])
+
+	const macIn = buildPinchZoomEvents(25, 'macos')
+	assert.deepEqual(macIn, [
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: true, repeat: false },
+		{ kind: 'wheel', dx: 0, dy: 3, precise: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: false, repeat: false },
+	])
+
+	const macOutClamped = buildPinchZoomEvents(-999, 'macos')
+	assert.deepEqual(macOutClamped[1], {
+		kind: 'wheel',
+		dx: 0,
+		dy: -6,
+		precise: false,
+	})
+
+	const winIn = buildPinchZoomEvents(30, 'windows')
+	assert.deepEqual(winIn, [
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: true, repeat: false },
+		{ kind: 'wheel', dx: 0, dy: 120, precise: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: false, repeat: false },
+	])
+
+	const winOutClamped = buildPinchZoomEvents(-500, 'windows')
+	assert.deepEqual(winOutClamped[1], {
+		kind: 'wheel',
+		dx: 0,
+		dy: -240,
+		precise: false,
+	})
+})
+
+test('buildThreeFingerGestureEvents maps macOS and Windows OS shortcuts', () => {
+	assert.deepEqual(buildThreeFingerGestureEvents('up', 'macos'), [
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: true, repeat: false },
+		{
+			kind: 'key',
+			hid_usage: HID_USAGE.ARROW_UP,
+			pressed: true,
+			repeat: false,
+		},
+		{
+			kind: 'key',
+			hid_usage: HID_USAGE.ARROW_UP,
+			pressed: false,
+			repeat: false,
+		},
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: false, repeat: false },
+	])
+	assert.deepEqual(buildThreeFingerGestureEvents('down', 'macos'), [
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: true, repeat: false },
+		{
+			kind: 'key',
+			hid_usage: HID_USAGE.ARROW_DOWN,
+			pressed: true,
+			repeat: false,
+		},
+		{
+			kind: 'key',
+			hid_usage: HID_USAGE.ARROW_DOWN,
+			pressed: false,
+			repeat: false,
+		},
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: false, repeat: false },
+	])
+	assert.deepEqual(buildThreeFingerGestureEvents('left', 'macos')[1], {
+		kind: 'key',
+		hid_usage: HID_USAGE.ARROW_LEFT,
+		pressed: true,
+		repeat: false,
+	})
+	assert.deepEqual(buildThreeFingerGestureEvents('right', 'macos')[1], {
+		kind: 'key',
+		hid_usage: HID_USAGE.ARROW_RIGHT,
+		pressed: true,
+		repeat: false,
+	})
+
+	assert.deepEqual(buildThreeFingerGestureEvents('up', 'windows'), [
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.TAB, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.TAB, pressed: false, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: false, repeat: false },
+	])
+	assert.deepEqual(buildThreeFingerGestureEvents('down', 'windows'), [
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.D, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.D, pressed: false, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: false, repeat: false },
+	])
+	assert.deepEqual(buildThreeFingerGestureEvents('left', 'windows'), [
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: true, repeat: false },
+		{
+			kind: 'key',
+			hid_usage: HID_USAGE.ARROW_LEFT,
+			pressed: true,
+			repeat: false,
+		},
+		{
+			kind: 'key',
+			hid_usage: HID_USAGE.ARROW_LEFT,
+			pressed: false,
+			repeat: false,
+		},
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: false, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: false, repeat: false },
+	])
+	assert.deepEqual(buildThreeFingerGestureEvents('right', 'windows')[2], {
+		kind: 'key',
+		hid_usage: HID_USAGE.ARROW_RIGHT,
+		pressed: true,
+		repeat: false,
+	})
+})
+
+test('TOUCHPAD_SYSTEM_KEYS emit balanced combos and use only verified keymap.rs HID usages', () => {
+	const root = findRepoRoot()
+	const keymapSrc = readFileSync(
+		join(root, 'src-tauri/src/kvm/keymap.rs'),
+		'utf8'
+	)
+	const mappedUsages = new Set<number>()
+	for (const m of keymapSrc.matchAll(/^\s*\((0x[0-9a-fA-F]+),/gm)) {
+		mappedUsages.add(Number.parseInt(m[1], 16))
+	}
+	for (const m of keymapSrc.matchAll(
+		/pub const HID_\w+: u16 = (0x[0-9a-fA-F]+);/g
+	)) {
+		mappedUsages.add(Number.parseInt(m[1], 16))
+	}
+
+	const allUsagesUsed: number[] = []
+	for (const os of ['macos', 'windows'] as const) {
+		for (const def of TOUCHPAD_SYSTEM_KEYS) {
+			const events = buildSystemKeyEvents(def.id, os)
+			assert.ok(events.length >= 2)
+			const pressed = events.filter((e) => e.kind === 'key' && e.pressed)
+			const released = events.filter((e) => e.kind === 'key' && !e.pressed)
+			assert.equal(pressed.length, released.length, `${def.id} on ${os}`)
+			for (const ev of events) {
+				if (ev.kind === 'key') allUsagesUsed.push(ev.hid_usage)
+			}
+		}
+		for (const dir of ['up', 'down', 'left', 'right'] as const) {
+			for (const ev of buildThreeFingerGestureEvents(dir, os)) {
+				if (ev.kind === 'key') allUsagesUsed.push(ev.hid_usage)
+			}
+		}
+		for (const ev of buildPinchZoomEvents(20, os)) {
+			if (ev.kind === 'key') allUsagesUsed.push(ev.hid_usage)
+		}
+	}
+
+	for (const usage of Object.values(HID_USAGE)) {
+		assert.ok(
+			mappedUsages.has(usage),
+			`HID_USAGE 0x${usage.toString(16)} missing in keymap.rs`
+		)
+	}
+	for (const usage of allUsagesUsed) {
+		assert.ok(
+			mappedUsages.has(usage),
+			`Emitted HID usage 0x${usage.toString(16)} missing in keymap.rs`
+		)
+	}
+
+	assert.deepEqual(buildSystemKeyEvents('fullscreen', 'windows'), [
+		{ kind: 'key', hid_usage: HID_USAGE.F11, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.F11, pressed: false, repeat: false },
+	])
+	assert.deepEqual(buildSystemKeyEvents('lock', 'macos'), [
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.Q, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.Q, pressed: false, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: false, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LCTRL, pressed: false, repeat: false },
+	])
+	assert.deepEqual(buildSystemKeyEvents('lock', 'windows'), [
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.L, pressed: true, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.L, pressed: false, repeat: false },
+		{ kind: 'key', hid_usage: HID_USAGE.LGUI, pressed: false, repeat: false },
+	])
+})
+
+test('haptic helpers return expected patterns and fail safely when unavailable or throwing', () => {
+	assert.equal(getHapticPattern('tap'), 8)
+	assert.equal(getHapticPattern('key'), 10)
+	assert.equal(getHapticPattern('drag'), 14)
+	assert.deepEqual(getHapticPattern('rightClick'), [10, 20, 10])
+	assert.deepEqual(getHapticPattern('gesture'), [12, 24, 18])
+
+	// Disabled never calls vibrate
+	const originalDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+	try {
+		const calls: Array<number | number[]> = []
+		Object.defineProperty(globalThis, 'navigator', {
+			configurable: true,
+			value: {
+				vibrate: (pattern: number | number[]) => {
+					calls.push(pattern)
+					return true
+				},
+			},
+		})
+		assert.equal(triggerTouchpadHaptic('tap', false), false)
+		assert.equal(calls.length, 0)
+		assert.equal(triggerTouchpadHaptic('gesture', true), true)
+		assert.deepEqual(calls, [[12, 24, 18]])
+
+		// Throwing vibrate is swallowed safely
+		Object.defineProperty(globalThis, 'navigator', {
+			configurable: true,
+			value: {
+				vibrate: () => {
+					throw new Error('blocked')
+				},
+			},
+		})
+		assert.equal(triggerTouchpadHaptic('tap', true), false)
+
+		// Missing vibrate returns false
+		Object.defineProperty(globalThis, 'navigator', {
+			configurable: true,
+			value: {},
+		})
+		assert.equal(triggerTouchpadHaptic('key', true), false)
+	} finally {
+		if (originalDesc) {
+			Object.defineProperty(globalThis, 'navigator', originalDesc)
+		} else {
+			delete (globalThis as Record<string, unknown>).navigator
+		}
+	}
 })
 
 test('computePointerGain scales smoothly with velocity and clamps sensitivity', () => {

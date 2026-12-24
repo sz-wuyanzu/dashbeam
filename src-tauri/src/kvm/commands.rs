@@ -93,6 +93,14 @@ pub async fn kvm_release_control(
 }
 
 #[tauri::command]
+pub async fn kvm_send_text_input(
+    manager: State<'_, Arc<KvmManager>>,
+    text: String,
+) -> Result<(), String> {
+    manager.inner().send_text_input(text).await
+}
+
+#[tauri::command]
 pub fn kvm_preview_edge_glow(
     manager: State<'_, Arc<KvmManager>>,
     edge: KvmEdge,

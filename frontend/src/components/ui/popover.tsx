@@ -40,7 +40,7 @@ function PopoverPopup({
 			>
 				<PopoverPrimitive.Popup
 					className={cn(
-						'relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) rounded-[16px] border border-border/80 bg-popover/94 bg-clip-padding text-popover-foreground backdrop-blur-2xl apple-surface-elevated transition-[width,height,scale,opacity] data-starting-style:scale-97 data-starting-style:opacity-0',
+						'relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) rounded-[16px] border border-[var(--glass-border)] bg-[var(--glass-overlay-bg)] bg-clip-padding text-popover-foreground backdrop-blur-2xl backdrop-saturate-[185%] apple-surface-elevated transition-[width,height,scale,opacity] data-starting-style:scale-97 data-starting-style:opacity-0',
 						tooltipStyle &&
 							'w-fit text-balance rounded-[10px] text-xs shadow-md',
 						className

@@ -49,7 +49,7 @@ export function AppFooter() {
 
 	return (
 		<div
-			className="w-full min-h-9 items-center flex bg-background/72 border-t border-border/70 backdrop-blur-xl"
+			className="w-full min-h-9 items-center flex apple-vibrancy border-t border-border/65"
 			style={{
 				paddingTop: '0.375rem',
 				paddingBottom: 'calc(0.375rem + var(--safe-area-bottom))',

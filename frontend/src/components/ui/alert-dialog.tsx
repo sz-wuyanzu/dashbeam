@@ -23,7 +23,7 @@ function AlertDialogBackdrop({
 	return (
 		<AlertDialogPrimitive.Backdrop
 			className={cn(
-				'fixed inset-0 z-50 bg-black/26 backdrop-blur-md transition-all duration-200 ease-out dark:bg-black/52 data-ending-style:opacity-0 data-starting-style:opacity-0',
+				'fixed inset-0 z-50 bg-black/22 transition-all duration-200 ease-out dark:bg-black/44 data-ending-style:opacity-0 data-starting-style:opacity-0',
 				className
 			)}
 			data-slot="alert-dialog-backdrop"
@@ -68,7 +68,7 @@ function AlertDialogPopup({
 			>
 				<AlertDialogPrimitive.Popup
 					className={cn(
-						'-translate-y-[calc(1.25rem*var(--nested-dialogs))] relative row-start-2 flex max-h-full min-h-0 w-full min-w-0 max-w-lg scale-[calc(1-0.1*var(--nested-dialogs))] flex-col rounded-[22px] border border-border/80 bg-popover/96 bg-clip-padding text-popover-foreground opacity-[calc(1-0.1*var(--nested-dialogs))] backdrop-blur-2xl apple-surface-elevated transition-[scale,opacity,translate] duration-200 ease-out will-change-transform data-nested:data-ending-style:translate-y-8 data-nested:data-starting-style:translate-y-8 data-nested-dialog-open:origin-top data-ending-style:scale-97 data-starting-style:scale-97 data-ending-style:opacity-0 data-starting-style:opacity-0',
+						'-translate-y-[calc(1.25rem*var(--nested-dialogs))] relative row-start-2 flex max-h-full min-h-0 w-full min-w-0 max-w-lg scale-[calc(1-0.1*var(--nested-dialogs))] flex-col rounded-[22px] border border-[var(--glass-border)] bg-[var(--glass-overlay-bg)] bg-clip-padding text-popover-foreground opacity-[calc(1-0.1*var(--nested-dialogs))] backdrop-blur-2xl backdrop-saturate-[185%] apple-surface-elevated transition-[scale,opacity,translate] duration-200 ease-out will-change-transform data-nested:data-ending-style:translate-y-8 data-nested:data-starting-style:translate-y-8 data-nested-dialog-open:origin-top data-ending-style:scale-97 data-starting-style:scale-97 data-ending-style:opacity-0 data-starting-style:opacity-0',
 						bottomStickOnMobile &&
 							'max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-[24px] max-sm:border-x-0 max-sm:border-t max-sm:border-b-0 max-sm:opacity-[calc(1-min(var(--nested-dialogs),1))] max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4 max-sm:[--popup-safe-bottom:var(--safe-area-bottom)] max-sm:not-has-data-[slot=alert-dialog-footer]:pb-(--safe-area-bottom)',
 						className

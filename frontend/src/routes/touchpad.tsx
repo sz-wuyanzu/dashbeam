@@ -3,16 +3,21 @@ import {
 	ArrowLeft,
 	ArrowRight,
 	ArrowUp,
+	Camera,
 	CheckCircle2,
 	ClipboardCopy,
 	ClipboardPaste,
 	CornerDownLeft,
 	Delete,
 	Keyboard,
+	LayoutGrid,
 	Loader2,
+	Lock,
+	Maximize,
 	Maximize2,
 	Minimize2,
 	RefreshCw,
+	Search,
 	Send,
 	SlidersHorizontal,
 	Touchpad,
@@ -56,7 +61,10 @@ import {
 import { IS_KVM_TOUCHPAD_SUPPORTED, SHOW_KVM_TOUCHPAD } from '@/lib/platform'
 import {
 	buildKeyTapEvents,
+	buildPinchZoomEvents,
 	buildShortcutComboEvents,
+	buildSystemKeyEvents,
+	buildThreeFingerGestureEvents,
 	clampScrollSpeed,
 	clampSensitivity,
 	cycleStickyModifier,
@@ -65,8 +73,12 @@ import {
 	type StickyModifierKey,
 	type StickyModifierMode,
 	type StickyModifierState,
+	TOUCHPAD_SYSTEM_KEYS,
 	TouchpadGestureEngine,
 	type TouchpadQuickShortcut,
+	type TouchpadSystemKeyId,
+	type TouchpadThreeFingerAction,
+	triggerTouchpadHaptic,
 } from '@/lib/touchpad-gestures'
 import { cn } from '@/lib/utils'
 import {
@@ -84,6 +96,9 @@ interface TouchpadPrefs {
 	naturalScroll: boolean
 	allowRelay: boolean
 	autoPullOnDisconnect: boolean
+	hapticsEnabled: boolean
+	pinchZoomEnabled: boolean
+	threeFingerGesturesEnabled: boolean
 	selectedPeerId: string | null
 }
 
@@ -93,6 +108,9 @@ const DEFAULT_PREFS: TouchpadPrefs = {
 	naturalScroll: true,
 	allowRelay: false,
 	autoPullOnDisconnect: false,
+	hapticsEnabled: true,
+	pinchZoomEnabled: true,
+	threeFingerGesturesEnabled: true,
 	selectedPeerId: null,
 }
 
@@ -121,6 +139,18 @@ function loadPrefs(): TouchpadPrefs {
 				typeof parsed.autoPullOnDisconnect === 'boolean'
 					? parsed.autoPullOnDisconnect
 					: DEFAULT_PREFS.autoPullOnDisconnect,
+			hapticsEnabled:
+				typeof parsed.hapticsEnabled === 'boolean'
+					? parsed.hapticsEnabled
+					: DEFAULT_PREFS.hapticsEnabled,
+			pinchZoomEnabled:
+				typeof parsed.pinchZoomEnabled === 'boolean'
+					? parsed.pinchZoomEnabled
+					: DEFAULT_PREFS.pinchZoomEnabled,
+			threeFingerGesturesEnabled:
+				typeof parsed.threeFingerGesturesEnabled === 'boolean'
+					? parsed.threeFingerGesturesEnabled
+					: DEFAULT_PREFS.threeFingerGesturesEnabled,
 			selectedPeerId:
 				typeof parsed.selectedPeerId === 'string'
 					? parsed.selectedPeerId
@@ -176,6 +206,8 @@ export function TouchpadPage() {
 	const [loadingTargets, setLoadingTargets] = useState(false)
 	const [fullscreen, setFullscreen] = useState(false)
 	const [showImeBar, setShowImeBar] = useState(false)
+	const [showSystemKeys, setShowSystemKeys] = useState(false)
+	const [gestureHudLabel, setGestureHudLabel] = useState<string | null>(null)
 	const [imeText, setImeText] = useState('')
 	const [modifiers, setModifiers] = useState<StickyModifierState>(
 		INITIAL_STICKY_MODIFIERS
@@ -191,12 +223,34 @@ export function TouchpadPage() {
 			scrollSpeed: prefs.scrollSpeed,
 			naturalScroll: prefs.naturalScroll,
 			targetOs: kvmState.peerOs ?? 'macos',
+			pinchZoomEnabled: prefs.pinchZoomEnabled,
+			threeFingerGesturesEnabled: prefs.threeFingerGesturesEnabled,
 		})
 	)
 	const pendingDeltaRef = useRef<KvmInputEvent[]>([])
 	const rafIdRef = useRef<number | null>(null)
+	const hudTimerRef = useRef<number | null>(null)
 	const lastClipboardDigestRef = useRef<string | null>(null)
 	const imeInputRef = useRef<HTMLInputElement | null>(null)
+
+	const showGestureHud = useCallback((label: string) => {
+		setGestureHudLabel(label)
+		if (hudTimerRef.current !== null) {
+			window.clearTimeout(hudTimerRef.current)
+		}
+		hudTimerRef.current = window.setTimeout(() => {
+			hudTimerRef.current = null
+			setGestureHudLabel(null)
+		}, 1100)
+	}, [])
+
+	useEffect(() => {
+		return () => {
+			if (hudTimerRef.current !== null) {
+				window.clearTimeout(hudTimerRef.current)
+			}
+		}
+	}, [])
 
 	const updatePrefs = useCallback(
 		(updater: (prev: TouchpadPrefs) => TouchpadPrefs) => {
@@ -216,11 +270,15 @@ export function TouchpadPage() {
 			scrollSpeed: prefs.scrollSpeed,
 			naturalScroll: prefs.naturalScroll,
 			targetOs: kvmState.peerOs ?? 'macos',
+			pinchZoomEnabled: prefs.pinchZoomEnabled,
+			threeFingerGesturesEnabled: prefs.threeFingerGesturesEnabled,
 		})
 	}, [
 		prefs.sensitivity,
 		prefs.scrollSpeed,
 		prefs.naturalScroll,
+		prefs.pinchZoomEnabled,
+		prefs.threeFingerGesturesEnabled,
 		kvmState.peerOs,
 	])
 
@@ -306,6 +364,7 @@ export function TouchpadPage() {
 			setLeftButtonHeld(false)
 			setRightButtonHeld(false)
 			setIsTouchingPad(false)
+			setGestureHudLabel(null)
 		}
 		void setKeepScreenOn(active)
 		return () => {
@@ -481,16 +540,21 @@ export function TouchpadPage() {
 		}
 	}, [isConnected, clipboardBusy, t])
 
-	const handleModifierPress = useCallback((key: StickyModifierKey) => {
-		setModifiers((prev) => ({
-			...prev,
-			[key]: cycleStickyModifier(prev[key]),
-		}))
-	}, [])
+	const handleModifierPress = useCallback(
+		(key: StickyModifierKey) => {
+			triggerTouchpadHaptic('key', prefs.hapticsEnabled)
+			setModifiers((prev) => ({
+				...prev,
+				[key]: cycleStickyModifier(prev[key]),
+			}))
+		},
+		[prefs.hapticsEnabled]
+	)
 
 	const handleKeyTap = useCallback(
 		(hidUsage: number) => {
 			if (!isConnected) return
+			triggerTouchpadHaptic('key', prefs.hapticsEnabled)
 			const { events, nextModifiers } = buildKeyTapEvents(
 				hidUsage,
 				modifiers,
@@ -499,15 +563,85 @@ export function TouchpadPage() {
 			setModifiers(nextModifiers)
 			enqueueEvents(events, true)
 		},
-		[isConnected, modifiers, targetOs, enqueueEvents]
+		[isConnected, modifiers, targetOs, prefs.hapticsEnabled, enqueueEvents]
 	)
 
 	const handleQuickShortcut = useCallback(
 		(shortcut: TouchpadQuickShortcut) => {
 			if (!isConnected) return
+			triggerTouchpadHaptic('key', prefs.hapticsEnabled)
 			enqueueEvents(buildShortcutComboEvents(targetOs, shortcut), true)
 		},
-		[isConnected, targetOs, enqueueEvents]
+		[isConnected, targetOs, prefs.hapticsEnabled, enqueueEvents]
+	)
+
+	const handleSystemKey = useCallback(
+		(keyId: TouchpadSystemKeyId) => {
+			if (!isConnected) return
+			triggerTouchpadHaptic('key', prefs.hapticsEnabled)
+			enqueueEvents(buildSystemKeyEvents(keyId, targetOs), true)
+		},
+		[isConnected, targetOs, prefs.hapticsEnabled, enqueueEvents]
+	)
+
+	const getThreeFingerHudLabel = useCallback(
+		(action: TouchpadThreeFingerAction) => {
+			if (targetOs === 'macos') {
+				switch (action) {
+					case 'missionControl':
+						return t('common:touchpad.hud.missionControl')
+					case 'appWindows':
+						return t('common:touchpad.hud.appWindows')
+					case 'spaceLeft':
+						return t('common:touchpad.hud.spaceLeft')
+					case 'spaceRight':
+						return t('common:touchpad.hud.spaceRight')
+				}
+			}
+			switch (action) {
+				case 'missionControl':
+					return t('common:touchpad.hud.taskView')
+				case 'appWindows':
+					return t('common:touchpad.hud.showDesktop')
+				case 'spaceLeft':
+					return t('common:touchpad.hud.desktopLeft')
+				case 'spaceRight':
+					return t('common:touchpad.hud.desktopRight')
+			}
+		},
+		[targetOs, t]
+	)
+
+	const getSystemKeyLabel = useCallback(
+		(keyId: TouchpadSystemKeyId) => {
+			switch (keyId) {
+				case 'esc':
+					return t('common:touchpad.systemKeys.esc')
+				case 'tab':
+					return t('common:touchpad.systemKeys.tab')
+				case 'space':
+					return t('common:touchpad.systemKeys.space')
+				case 'home':
+					return t('common:touchpad.systemKeys.home')
+				case 'end':
+					return t('common:touchpad.systemKeys.end')
+				case 'pageUp':
+					return t('common:touchpad.systemKeys.pageUp')
+				case 'pageDown':
+					return t('common:touchpad.systemKeys.pageDown')
+				case 'delete':
+					return t('common:touchpad.systemKeys.delete')
+				case 'fullscreen':
+					return t('common:touchpad.systemKeys.fullscreen')
+				case 'search':
+					return t('common:touchpad.systemKeys.search')
+				case 'screenshot':
+					return t('common:touchpad.systemKeys.screenshot')
+				case 'lock':
+					return t('common:touchpad.systemKeys.lock')
+			}
+		},
+		[t]
 	)
 
 	const handleSendImeText = useCallback(() => {
@@ -518,9 +652,10 @@ export function TouchpadPage() {
 			kind: 'text-input',
 			text,
 		}))
+		triggerTouchpadHaptic('key', prefs.hapticsEnabled)
 		enqueueEvents(events, true)
 		setImeText('')
-	}, [isConnected, imeText, enqueueEvents])
+	}, [isConnected, imeText, prefs.hapticsEnabled, enqueueEvents])
 
 	const handlePadPointerDown = useCallback(
 		(e: React.PointerEvent<HTMLDivElement>) => {
@@ -533,23 +668,60 @@ export function TouchpadPage() {
 				e.clientY,
 				e.timeStamp
 			)
+			if (
+				events.some(
+					(ev) =>
+						ev.kind === 'mouse-button' && ev.button === 'left' && ev.pressed
+				)
+			) {
+				triggerTouchpadHaptic('drag', prefs.hapticsEnabled)
+			}
 			enqueueEvents(events, events.length > 0)
 		},
-		[isConnected, enqueueEvents]
+		[isConnected, prefs.hapticsEnabled, enqueueEvents]
 	)
 
 	const handlePadPointerMove = useCallback(
 		(e: React.PointerEvent<HTMLDivElement>) => {
 			if (!isConnected) return
-			const events = engineRef.current.pointerMove(
+			const step = engineRef.current.handlePointerMove(
 				e.pointerId,
 				e.clientX,
 				e.clientY,
 				e.timeStamp
 			)
-			enqueueEvents(events, false)
+			if (step.gesture?.kind === 'pinch') {
+				const pinchEvents = buildPinchZoomEvents(step.gesture.delta, targetOs)
+				if (pinchEvents.length > 0) {
+					showGestureHud(
+						step.gesture.delta > 0
+							? t('common:touchpad.hud.zoomIn')
+							: t('common:touchpad.hud.zoomOut')
+					)
+					enqueueEvents(pinchEvents, false)
+				}
+				return
+			}
+			if (step.gesture?.kind === 'three-finger-swipe') {
+				triggerTouchpadHaptic('gesture', prefs.hapticsEnabled)
+				showGestureHud(getThreeFingerHudLabel(step.gesture.action))
+				enqueueEvents(
+					buildThreeFingerGestureEvents(step.gesture.direction, targetOs),
+					true
+				)
+				return
+			}
+			enqueueEvents(step.events, false)
 		},
-		[isConnected, enqueueEvents]
+		[
+			isConnected,
+			targetOs,
+			prefs.hapticsEnabled,
+			t,
+			showGestureHud,
+			getThreeFingerHudLabel,
+			enqueueEvents,
+		]
 	)
 
 	const handlePadPointerUp = useCallback(
@@ -565,9 +737,24 @@ export function TouchpadPage() {
 				e.clientY,
 				e.timeStamp
 			)
+			if (
+				events.some(
+					(ev) =>
+						ev.kind === 'mouse-button' && ev.button === 'right' && ev.pressed
+				)
+			) {
+				triggerTouchpadHaptic('rightClick', prefs.hapticsEnabled)
+			} else if (
+				events.some(
+					(ev) =>
+						ev.kind === 'mouse-button' && ev.button === 'left' && ev.pressed
+				)
+			) {
+				triggerTouchpadHaptic('tap', prefs.hapticsEnabled)
+			}
 			enqueueEvents(events, true)
 		},
-		[isConnected, enqueueEvents]
+		[isConnected, prefs.hapticsEnabled, enqueueEvents]
 	)
 
 	const handlePadPointerCancel = useCallback(() => {
@@ -581,11 +768,15 @@ export function TouchpadPage() {
 			if (!isConnected) return
 			e.preventDefault()
 			e.currentTarget.setPointerCapture(e.pointerId)
+			triggerTouchpadHaptic(
+				button === 'right' ? 'rightClick' : 'tap',
+				prefs.hapticsEnabled
+			)
 			if (button === 'left') setLeftButtonHeld(true)
 			else setRightButtonHeld(true)
 			enqueueEvents([{ kind: 'mouse-button', button, pressed: true }], true)
 		},
-		[isConnected, enqueueEvents]
+		[isConnected, prefs.hapticsEnabled, enqueueEvents]
 	)
 
 	const handleMouseButtonUp = useCallback(
@@ -789,6 +980,22 @@ export function TouchpadPage() {
 					<Button
 						type="button"
 						size="icon-sm"
+						variant={showSystemKeys ? 'secondary' : 'ghost'}
+						disabled={!isConnected}
+						onClick={() => {
+							triggerTouchpadHaptic('key', prefs.hapticsEnabled)
+							setShowSystemKeys((prev) => !prev)
+						}}
+						aria-label={t('common:touchpad.actions.toggleSystemKeys')}
+						aria-expanded={showSystemKeys}
+						className="min-h-10 min-w-10"
+					>
+						<LayoutGrid className="h-4 w-4" />
+					</Button>
+
+					<Button
+						type="button"
+						size="icon-sm"
 						variant={showImeBar ? 'secondary' : 'ghost'}
 						disabled={!isConnected}
 						onClick={() => {
@@ -880,6 +1087,60 @@ export function TouchpadPage() {
 									checked={prefs.naturalScroll}
 									onCheckedChange={(checked) =>
 										updatePrefs((p) => ({ ...p, naturalScroll: checked }))
+									}
+								/>
+							</div>
+
+							<div className="flex items-center justify-between gap-2">
+								<div className="space-y-0.5">
+									<div className="text-xs font-medium">
+										{t('common:touchpad.settings.pinchZoom')}
+									</div>
+									<div className="text-[11px] text-muted-foreground">
+										{t('common:touchpad.settings.pinchZoomHint')}
+									</div>
+								</div>
+								<Switch
+									checked={prefs.pinchZoomEnabled}
+									onCheckedChange={(checked) =>
+										updatePrefs((p) => ({ ...p, pinchZoomEnabled: checked }))
+									}
+								/>
+							</div>
+
+							<div className="flex items-center justify-between gap-2">
+								<div className="space-y-0.5">
+									<div className="text-xs font-medium">
+										{t('common:touchpad.settings.threeFingerGestures')}
+									</div>
+									<div className="text-[11px] text-muted-foreground">
+										{t('common:touchpad.settings.threeFingerGesturesHint')}
+									</div>
+								</div>
+								<Switch
+									checked={prefs.threeFingerGesturesEnabled}
+									onCheckedChange={(checked) =>
+										updatePrefs((p) => ({
+											...p,
+											threeFingerGesturesEnabled: checked,
+										}))
+									}
+								/>
+							</div>
+
+							<div className="flex items-center justify-between gap-2">
+								<div className="space-y-0.5">
+									<div className="text-xs font-medium">
+										{t('common:touchpad.settings.haptics')}
+									</div>
+									<div className="text-[11px] text-muted-foreground">
+										{t('common:touchpad.settings.hapticsHint')}
+									</div>
+								</div>
+								<Switch
+									checked={prefs.hapticsEnabled}
+									onCheckedChange={(checked) =>
+										updatePrefs((p) => ({ ...p, hapticsEnabled: checked }))
 									}
 								/>
 							</div>
@@ -1109,6 +1370,41 @@ export function TouchpadPage() {
 				</button>
 			</div>
 
+			{/* Collapsible Liquid Glass quick system & navigation keys strip */}
+			{showSystemKeys && isConnected ? (
+				<div className="shrink-0 rounded-2xl border border-border/50 bg-background/70 p-2 backdrop-blur-md space-y-1.5">
+					<div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+						{TOUCHPAD_SYSTEM_KEYS.map((keyDef) => {
+							const icon =
+								keyDef.id === 'fullscreen' ? (
+									<Maximize className="h-3.5 w-3.5 shrink-0" />
+								) : keyDef.id === 'search' ? (
+									<Search className="h-3.5 w-3.5 shrink-0" />
+								) : keyDef.id === 'screenshot' ? (
+									<Camera className="h-3.5 w-3.5 shrink-0" />
+								) : keyDef.id === 'lock' ? (
+									<Lock className="h-3.5 w-3.5 shrink-0" />
+								) : null
+							return (
+								<button
+									key={keyDef.id}
+									type="button"
+									disabled={!isConnected}
+									onClick={() => handleSystemKey(keyDef.id)}
+									className="shrink-0 min-h-10 min-w-10 inline-flex items-center justify-center gap-1.5 rounded-xl border border-border/50 bg-background/70 px-3 text-xs font-medium text-foreground shadow-2xs transition-all active:scale-[0.97] hover:bg-muted/70 disabled:opacity-45"
+								>
+									{icon}
+									<span>{getSystemKeyLabel(keyDef.id)}</span>
+								</button>
+							)
+						})}
+					</div>
+					<p className="px-1 text-[11px] text-muted-foreground">
+						{t('common:touchpad.systemKeys.playPauseHint')}
+					</p>
+				</div>
+			) : null}
+
 			{/* Collapsible native Chinese/IME text bar */}
 			{showImeBar ? (
 				<div className="flex items-center gap-2 shrink-0">
@@ -1156,6 +1452,15 @@ export function TouchpadPage() {
 						: 'border-dashed border-border/80 bg-muted/20'
 				)}
 			>
+				{isConnected && gestureHudLabel ? (
+					<div
+						aria-live="polite"
+						className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full border border-border/50 bg-background/75 px-3.5 py-1.5 text-xs font-medium text-foreground shadow-sm backdrop-blur-md"
+					>
+						{gestureHudLabel}
+					</div>
+				) : null}
+
 				<div
 					aria-hidden
 					className="pointer-events-none absolute inset-0 opacity-[0.18]"

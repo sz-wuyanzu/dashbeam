@@ -4,13 +4,18 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+	BLOCK_BEGIN,
+	BLOCK_END,
 	buildVerifyResultKeys,
 	canonicalHost,
 	countDraftChanges,
 	countValidationErrors,
 	deriveHostsActionState,
+	deriveRemoteGroupName,
+	diffHostsRows,
 	extractSortedGroups,
 	filterDraftRows,
+	groupHostsRowsByIp,
 	type HostsDraftRow,
 	hasAnyValidationError,
 	isReservedHostname,
@@ -18,13 +23,24 @@ import {
 	isValidIp,
 	isValidIpv4,
 	isValidIpv6,
+	MAX_HOSTS_LINE_LENGTH,
+	MAX_HOSTS_PER_LINE,
+	normalizeIpGroupKey,
 	parseHostsCommandError,
+	parseHostsSourceText,
+	removeHostsRowsByIds,
 	renderBlockPreviewLines,
 	sanitizeSingleLine,
+	serializeHostsToSource,
+	summarizeHostsGroups,
 	toDraftRows,
+	toggleHostsGroup,
+	toggleHostsRowsByIds,
 	toSavableEntries,
+	updateHostsRowsIp,
 	validateAllRows,
 	validateBatchAdd,
+	validateRemoteHostsUrl,
 } from './hosts-utils.js'
 
 interface ParityFixture {
@@ -626,5 +642,494 @@ test('buildVerifyResultKeys produces unique deterministic keys even for duplicat
 			'dup.example-127.0.0.1#3',
 			'dup.example-10.0.0.1',
 		]
+	)
+})
+
+test('summarizeHostsGroups sorts named groups cleanly and places ungrouped last', () => {
+	const summary = summarizeHostsGroups([
+		row('1', '127.0.0.1', 'a.local', { group: 'staging', enabled: true }),
+		row('2', '127.0.0.1', 'b.local', { group: '', enabled: false }),
+		row('3', '127.0.0.1', 'c.local', { group: 'dev', enabled: true }),
+		row('4', '127.0.0.1', 'd.local', { group: 'dev', enabled: false }),
+		row('5', '127.0.0.1', 'e.local', { group: '  dev  ', enabled: true }),
+		row('6', '127.0.0.1', 'f.local', { group: '   ', enabled: true }),
+	])
+
+	assert.deepEqual(summary, [
+		{ name: 'dev', total: 3, enabled: 2, disabled: 1 },
+		{ name: 'staging', total: 1, enabled: 1, disabled: 0 },
+		{ name: '', total: 2, enabled: 1, disabled: 1 },
+	])
+
+	assert.deepEqual(summarizeHostsGroups([]), [])
+})
+
+test('toggleHostsGroup toggles only matching group without mutating input', () => {
+	const original = [
+		row('1', '127.0.0.1', 'a.local', { group: 'dev', enabled: true }),
+		row('2', '127.0.0.1', 'b.local', { group: 'dev', enabled: false }),
+		row('3', '127.0.0.1', 'c.local', { group: 'prod', enabled: true }),
+		row('4', '127.0.0.1', 'd.local', { group: '', enabled: true }),
+	]
+	const snapshot = structuredClone(original)
+
+	const devDisabled = toggleHostsGroup(original, 'dev', false)
+	assert.deepEqual(original, snapshot)
+	assert.deepEqual(
+		devDisabled.map((r) => r.enabled),
+		[false, false, true, true]
+	)
+
+	const devEnabled = toggleHostsGroup(devDisabled, '  dev ', true)
+	assert.deepEqual(
+		devEnabled.map((r) => r.enabled),
+		[true, true, true, true]
+	)
+
+	const ungroupedDisabled = toggleHostsGroup(devEnabled, '', false)
+	assert.deepEqual(
+		ungroupedDisabled.map((r) => r.enabled),
+		[true, true, true, false]
+	)
+})
+
+test('serializeHostsToSource round-trips cleanly through parseHostsSourceText', () => {
+	const entries = [
+		{
+			ip: '127.0.0.1',
+			host: 'root.local.test',
+			note: 'ungrouped active',
+			group: '',
+			enabled: true,
+			imported: false,
+		},
+		{
+			ip: '::1',
+			host: 'ipv6.local.test',
+			note: 'disabled v6 note',
+			group: '',
+			enabled: false,
+			imported: false,
+		},
+		{
+			ip: '10.0.0.5',
+			host: 'api.dev.test',
+			note: 'primary api',
+			group: 'Local dev',
+			enabled: true,
+			imported: false,
+		},
+		{
+			ip: '10.0.0.6',
+			host: 'admin.dev.test',
+			note: '',
+			group: 'Local dev',
+			enabled: false,
+			imported: false,
+		},
+		{
+			ip: '192.168.1.20',
+			host: 'stage.example.com',
+			note: 'staging box',
+			group: 'Staging',
+			enabled: true,
+			imported: false,
+		},
+	]
+
+	const source = serializeHostsToSource(entries)
+	assert.ok(source.includes('# group: Local dev'))
+	assert.ok(source.includes('# group: Staging'))
+
+	const parsed = parseHostsSourceText(source)
+	assert.deepEqual(parsed.errors, [])
+	assert.deepEqual(parsed.skippedLines, [])
+	assert.deepEqual(parsed.rows, entries)
+
+	assert.equal(serializeHostsToSource([]), '')
+})
+
+test('parseHostsSourceText handles @group, group:, disabled lines, multi-host, IPv6, comments, markers, and errors', () => {
+	const raw = [
+		'',
+		BLOCK_BEGIN,
+		'# general comment header',
+		'# @group Alpha',
+		'127.0.0.1   one.test   two.test   # shared note',
+		'# 2001:db8::1   disabled.v6.test   # paused',
+		'# 127.0.0.1',
+		'# group: Beta',
+		'10.0.0.1   beta.test',
+		'10.0.0.2   BETA.TEST.',
+		'not-an-ip  bad.test',
+		'127.0.0.1',
+		'127.0.0.1  localhost',
+		'127.0.0.1  singlelabel',
+		'# group:',
+		'127.0.0.1  top.level.test',
+		BLOCK_END,
+		'',
+	].join('\n')
+
+	const parsed = parseHostsSourceText(raw)
+	assert.deepEqual(parsed.skippedLines, [
+		BLOCK_BEGIN,
+		'# general comment header',
+		'# 127.0.0.1',
+		BLOCK_END,
+	])
+	assert.deepEqual(parsed.rows, [
+		{
+			ip: '127.0.0.1',
+			host: 'one.test',
+			note: 'shared note',
+			group: 'Alpha',
+			enabled: true,
+			imported: false,
+		},
+		{
+			ip: '127.0.0.1',
+			host: 'two.test',
+			note: 'shared note',
+			group: 'Alpha',
+			enabled: true,
+			imported: false,
+		},
+		{
+			ip: '2001:db8::1',
+			host: 'disabled.v6.test',
+			note: 'paused',
+			group: 'Alpha',
+			enabled: false,
+			imported: false,
+		},
+		{
+			ip: '10.0.0.1',
+			host: 'beta.test',
+			note: '',
+			group: 'Beta',
+			enabled: true,
+			imported: false,
+		},
+		{
+			ip: '127.0.0.1',
+			host: 'top.level.test',
+			note: '',
+			group: '',
+			enabled: true,
+			imported: false,
+		},
+	])
+	assert.deepEqual(
+		parsed.errors.map((e) => [e.line, e.code, e.value]),
+		[
+			[10, 'duplicate_hostname', 'beta.test'],
+			[11, 'invalid_address', 'not-an-ip'],
+			[12, 'missing_host', undefined],
+			[13, 'reserved_hostname', 'localhost'],
+			[14, 'invalid_hostname', 'singlelabel'],
+		]
+	)
+})
+
+test('diffHostsRows computes added, removed, toggled, modified, and unchanged accurately', () => {
+	const current = [
+		row('1', '127.0.0.1', 'same.test', { group: 'dev', enabled: true }),
+		row('2', '127.0.0.1', 'toggle.test', { group: 'dev', enabled: true }),
+		row('3', '127.0.0.1', 'mod.test', {
+			group: 'dev',
+			note: 'old',
+			enabled: true,
+		}),
+		row('4', '127.0.0.1', 'gone.test', { group: 'dev', enabled: true }),
+	]
+	const next = [
+		row('1', '127.0.0.1', 'SAME.TEST.', { group: 'dev', enabled: true }),
+		row('2', '127.0.0.1', 'toggle.test', { group: 'dev', enabled: false }),
+		row('3', '10.0.0.9', 'mod.test', {
+			group: 'dev',
+			note: 'new',
+			enabled: false,
+		}),
+		row('5', '::1', 'added.test', { group: 'dev', enabled: true }),
+	]
+
+	const diff = diffHostsRows(current, next)
+	assert.equal(diff.added, 1)
+	assert.equal(diff.removed, 1)
+	assert.equal(diff.toggled, 1)
+	assert.equal(diff.modified, 1)
+	assert.equal(diff.unchanged, 1)
+	assert.deepEqual(
+		diff.entries.map((e) => [e.kind, e.after?.host ?? e.before?.host]),
+		[
+			['toggled', 'toggle.test'],
+			['modified', 'mod.test'],
+			['removed', 'gone.test'],
+			['added', 'added.test'],
+		]
+	)
+})
+
+test('validateRemoteHostsUrl enforces https and blocks local, private, credentialed, and non-https URLs', () => {
+	const valid = validateRemoteHostsUrl(
+		'https://raw.githubusercontent.com/a/b/hosts'
+	)
+	assert.equal(valid.ok, true)
+	if (valid.ok) {
+		assert.equal(valid.hostname, 'raw.githubusercontent.com')
+	}
+	assert.equal(
+		deriveRemoteGroupName('https://raw.githubusercontent.com/a/b/hosts'),
+		'raw.githubusercontent.com'
+	)
+	assert.equal(deriveRemoteGroupName('http://bad.example/hosts'), 'remote')
+
+	assert.deepEqual(validateRemoteHostsUrl(''), { ok: false, code: 'empty' })
+	assert.deepEqual(validateRemoteHostsUrl('   '), { ok: false, code: 'empty' })
+	assert.deepEqual(validateRemoteHostsUrl('https://example.com/a b'), {
+		ok: false,
+		code: 'invalid_url',
+	})
+	assert.deepEqual(validateRemoteHostsUrl('not a url'), {
+		ok: false,
+		code: 'invalid_url',
+	})
+
+	for (const url of [
+		'http://example.com/hosts',
+		'file:///etc/hosts',
+		'data:text/plain,127.0.0.1%20a.b',
+		'javascript:alert(1)',
+	]) {
+		assert.deepEqual(
+			validateRemoteHostsUrl(url),
+			{ ok: false, code: 'unsupported_scheme' },
+			url
+		)
+	}
+
+	for (const url of [
+		'https://user:pass@example.com/hosts',
+		'https://token@example.com/hosts',
+	]) {
+		assert.deepEqual(
+			validateRemoteHostsUrl(url),
+			{ ok: false, code: 'credentials_not_allowed' },
+			url
+		)
+	}
+
+	for (const url of [
+		'https://localhost/hosts',
+		'https://app.localhost/hosts',
+		'https://127.0.0.1/hosts',
+		'https://127.42.0.9/hosts',
+		'https://0.0.0.0/hosts',
+		'https://[::1]/hosts',
+		'https://[::]/hosts',
+		'https://[fe80::1]/hosts',
+		'https://[fd00::1]/hosts',
+		'https://[::ffff:127.0.0.1]/hosts',
+		'https://169.254.169.254/latest/meta-data',
+		'https://10.0.0.1/hosts',
+		'https://172.16.0.1/hosts',
+		'https://192.168.1.1/hosts',
+	]) {
+		assert.deepEqual(
+			validateRemoteHostsUrl(url),
+			{ ok: false, code: 'blocked_host' },
+			url
+		)
+	}
+})
+
+test('normalizeIpGroupKey trims and lowercases IPv6 addresses', () => {
+	assert.equal(normalizeIpGroupKey('  127.0.0.1 '), '127.0.0.1')
+	assert.equal(normalizeIpGroupKey('2001:DB8::1'), '2001:db8::1')
+	assert.equal(normalizeIpGroupKey('   '), '__empty__')
+})
+
+test('groupHostsRowsByIp preserves first-seen order and aggregates counts and profiles', () => {
+	const rows = [
+		row('1', '127.0.0.1', 'api.dev.test', { group: 'dev', enabled: true }),
+		row('2', '2001:DB8::1', 'v6a.test', { group: 'staging', enabled: false }),
+		row('3', '127.0.0.1', 'web.dev.test', { group: 'web', enabled: false }),
+		row('4', '2001:db8::1', 'v6b.test', { group: 'staging', enabled: false }),
+		row('5', '127.0.0.1', 'admin.dev.test', { group: 'dev', enabled: true }),
+		row('6', '10.0.0.5', 'solo.test', { group: '', enabled: true }),
+	]
+
+	const groups = groupHostsRowsByIp(rows)
+	assert.deepEqual(
+		groups.map((g) => g.key),
+		['127.0.0.1', '2001:db8::1', '10.0.0.5']
+	)
+	assert.equal(groups[0].totalCount, 3)
+	assert.equal(groups[0].enabledCount, 2)
+	assert.equal(groups[0].allEnabled, false)
+	assert.equal(groups[0].noneEnabled, false)
+	assert.deepEqual(groups[0].groups, ['dev', 'web'])
+	assert.deepEqual(
+		groups[0].rows.map((r) => r.id),
+		['1', '3', '5']
+	)
+
+	assert.equal(groups[1].totalCount, 2)
+	assert.equal(groups[1].enabledCount, 0)
+	assert.equal(groups[1].allEnabled, false)
+	assert.equal(groups[1].noneEnabled, true)
+	assert.deepEqual(groups[1].groups, ['staging'])
+
+	assert.equal(groups[2].totalCount, 1)
+	assert.equal(groups[2].enabledCount, 1)
+	assert.equal(groups[2].allEnabled, true)
+	assert.equal(groups[2].noneEnabled, false)
+	assert.deepEqual(groups[2].groups, [])
+})
+
+test('updateHostsRowsIp, toggleHostsRowsByIds, and removeHostsRowsByIds operate immutably by id set', () => {
+	const original = [
+		row('1', '127.0.0.1', 'a.test', { enabled: true }),
+		row('2', '127.0.0.1', 'b.test', { enabled: false }),
+		row('3', '10.0.0.2', 'c.test', { enabled: true }),
+	]
+	const snapshot = structuredClone(original)
+	const ids = new Set(['1', '2'])
+
+	const renamed = updateHostsRowsIp(original, ids, '  192.168.1.9  ')
+	assert.deepEqual(original, snapshot)
+	assert.deepEqual(
+		renamed.map((r) => r.ip),
+		['192.168.1.9', '192.168.1.9', '10.0.0.2']
+	)
+
+	const toggled = toggleHostsRowsByIds(renamed, ids, true)
+	assert.deepEqual(
+		toggled.map((r) => r.enabled),
+		[true, true, true]
+	)
+
+	const removed = removeHostsRowsByIds(toggled, ids)
+	assert.deepEqual(
+		removed.map((r) => r.id),
+		['3']
+	)
+})
+
+test('serializeHostsToSource compactByIp chunks by host count and line length, preserves notes, and round-trips losslessly', () => {
+	const entries = [
+		...Array.from({ length: MAX_HOSTS_PER_LINE + 2 }, (_, idx) => ({
+			ip: '127.0.0.1',
+			host: `svc-${idx + 1}.local.test`,
+			note: 'shared local',
+			group: 'Local dev',
+			enabled: true,
+			imported: false,
+		})),
+		{
+			ip: '127.0.0.1',
+			host: 'special.local.test',
+			note: 'distinct note',
+			group: 'Local dev',
+			enabled: true,
+			imported: false,
+		},
+		{
+			ip: '127.0.0.1',
+			host: 'paused.local.test',
+			note: 'shared local',
+			group: 'Local dev',
+			enabled: false,
+			imported: false,
+		},
+		{
+			ip: '2001:DB8::1',
+			host: 'v6-one.local.test',
+			note: '',
+			group: 'Local dev',
+			enabled: true,
+			imported: false,
+		},
+		{
+			ip: '2001:db8::1',
+			host: 'v6-two.local.test',
+			note: '',
+			group: 'Local dev',
+			enabled: true,
+			imported: false,
+		},
+		...Array.from({ length: 5 }, (_, idx) => ({
+			ip: '10.20.30.40',
+			host: `${'a'.repeat(45)}-long-${idx + 1}.example.test`,
+			note: '',
+			group: 'Length cap',
+			enabled: true,
+			imported: false,
+		})),
+	]
+
+	const compact = serializeHostsToSource(entries, { compactByIp: true })
+	const lines = compact
+		.split('\n')
+		.filter((line) => line.length > 0 && !line.startsWith('# group:'))
+
+	// First chunk has MAX_HOSTS_PER_LINE hosts; remaining 2 wrap to the next line.
+	assert.ok(
+		lines[0].includes('svc-1.local.test') &&
+			lines[0].includes(`svc-${MAX_HOSTS_PER_LINE}.local.test`)
+	)
+	assert.ok(!lines[0].includes(`svc-${MAX_HOSTS_PER_LINE + 1}.local.test`))
+	assert.ok(
+		lines[1].includes(`svc-${MAX_HOSTS_PER_LINE + 1}.local.test`) &&
+			lines[1].includes(`svc-${MAX_HOSTS_PER_LINE + 2}.local.test`)
+	)
+	assert.ok(lines[0].endsWith('# shared local'))
+	assert.ok(lines[1].endsWith('# shared local'))
+	// Distinct note and disabled entry stay on separate lines.
+	assert.ok(
+		lines.some(
+			(l) => l.includes('special.local.test') && l.endsWith('# distinct note')
+		)
+	)
+	assert.ok(
+		lines.some(
+			(l) => l.startsWith('# 127.0.0.1') && l.includes('paused.local.test')
+		)
+	)
+	// Case-insensitive IPv6 entries merge onto one line.
+	assert.ok(
+		lines.some(
+			(l) => l.includes('v6-one.local.test') && l.includes('v6-two.local.test')
+		)
+	)
+	// Every generated compact line respects MAX_HOSTS_LINE_LENGTH.
+	for (const line of lines) {
+		assert.ok(
+			line.length <= MAX_HOSTS_LINE_LENGTH,
+			`line exceeded cap (${line.length}): ${line}`
+		)
+	}
+
+	// Lossless round-trip through parseHostsSourceText (normalized IPv6 casing preserved as first-seen).
+	const parsed = parseHostsSourceText(compact)
+	assert.deepEqual(parsed.errors, [])
+	assert.deepEqual(parsed.skippedLines, [])
+	assert.equal(parsed.rows.length, entries.length)
+	assert.deepEqual(
+		parsed.rows.map((r) => [
+			normalizeIpGroupKey(r.ip),
+			r.host,
+			r.note,
+			r.group,
+			r.enabled,
+		]),
+		entries.map((e) => [
+			normalizeIpGroupKey(e.ip),
+			e.host,
+			e.note,
+			e.group,
+			e.enabled,
+		])
 	)
 })

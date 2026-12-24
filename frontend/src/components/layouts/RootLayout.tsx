@@ -1,8 +1,10 @@
+import { Search } from 'lucide-react'
 import { useEffect } from 'react'
 import { Outlet, useNavigate } from 'react-router-dom'
 import { toastManager } from '@/components/ui/toast'
 import { useIsWindowsPortable } from '@/hooks/use-windows-portable'
 import { useTranslation } from '@/i18n'
+import { COMMAND_PALETTE_OPEN_EVENT } from '@/lib/command-palette'
 import {
 	IS_ANDROID,
 	IS_DESKTOP,
@@ -26,6 +28,7 @@ import { useTransferTabStore } from '@/store/transfer-tab-store'
 import { useAutostartFirstRun } from '../../hooks/useAutostartFirstRun'
 import { useTrayLabels } from '../../hooks/useTrayLabels'
 import { AppFooter } from '../AppFooter'
+import { GlobalCommandPalette } from '../command/GlobalCommandPalette'
 import { FloatingBallBridge } from '../floating/FloatingBallBridge'
 import { ChatGlobalSync } from '../chat/ChatGlobalSync'
 import { AppUpdater } from '../common/AppUpdater'
@@ -143,11 +146,12 @@ export function RootLayout() {
 				{IS_MAIL_WATCHER_SUPPORTED && <OtpGlobalSync />}
 				{IS_DESKTOP && <FloatingBallBridge />}
 				{IS_TAURI && SHOW_KVM_SETTINGS && <KvmGlobalAuthHost />}
+				<GlobalCommandPalette />
 				<main
 					className={
 						IS_WEB
-							? 'h-full flex flex-col relative glass-background select-none bg-background overflow-hidden'
-							: 'h-dvh flex flex-col relative glass-background select-none bg-background overflow-hidden'
+							? 'h-full flex flex-col relative glass-background select-none overflow-hidden'
+							: 'h-dvh flex flex-col relative glass-background select-none overflow-hidden'
 					}
 					style={
 						IS_MOBILE
@@ -159,26 +163,58 @@ export function RootLayout() {
 
 					{IS_MACOS && (
 						<div
-							className="h-9 shrink-0 flex items-center justify-end px-4 border-b border-border/60 bg-background/72 backdrop-blur-xl"
+							className="h-9 shrink-0 flex items-center justify-end gap-2 px-4 border-b border-border/60 apple-vibrancy"
 							data-tauri-drag-region
 						>
 							<WorkbenchTopTransferPill />
+							<button
+								type="button"
+								onClick={() =>
+									window.dispatchEvent(new Event(COMMAND_PALETTE_OPEN_EVENT))
+								}
+								aria-label={t('common:commandPalette.placeholder')}
+								title={t('common:commandPalette.placeholder')}
+								className="inline-flex items-center gap-1.5 h-6 rounded-full border border-[var(--glass-border)] bg-foreground/[0.045] hover:bg-foreground/[0.08] px-2.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+							>
+								<Search className="h-3 w-3" />
+								<kbd className="font-sans text-[10px] tracking-tight opacity-80">
+									⌘K
+								</kbd>
+							</button>
 						</div>
 					)}
 
 					{IS_TAURI ? (
 						<div className="flex flex-1 min-h-0">
 							<DesktopWorkbenchRail />
-							<div className="flex flex-1 min-w-0 min-h-0 flex-col">
+							<div className="content-plane flex flex-1 min-w-0 min-h-0 flex-col">
 								{!IS_MACOS ? (
 									<div
 										className={cn(
-											'flex justify-end px-4 pt-2 empty:hidden',
+											'flex justify-end items-center gap-2 px-4 pt-2 empty:hidden',
 											IS_MOBILE &&
 												'pt-[calc(0.5rem+var(--safe-area-top))] pr-[calc(1rem+var(--safe-area-right))]'
 										)}
 									>
 										<WorkbenchTopTransferPill />
+										{IS_DESKTOP ? (
+											<button
+												type="button"
+												onClick={() =>
+													window.dispatchEvent(
+														new Event(COMMAND_PALETTE_OPEN_EVENT)
+													)
+												}
+												aria-label={t('common:commandPalette.placeholder')}
+												title={t('common:commandPalette.placeholder')}
+												className="inline-flex items-center gap-1.5 h-6 rounded-full border border-[var(--glass-border)] bg-foreground/[0.045] hover:bg-foreground/[0.08] px-2.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+											>
+												<Search className="h-3 w-3" />
+												<kbd className="font-sans text-[10px] tracking-tight opacity-80">
+													Ctrl+K
+												</kbd>
+											</button>
+										) : null}
 									</div>
 								) : null}
 								<Outlet />

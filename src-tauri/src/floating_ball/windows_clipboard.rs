@@ -47,10 +47,31 @@ impl Clipboard {
     }
 }
 
-pub(super) fn read() -> anyhow::Result<Payload> {
+pub(super) fn read(plain_text_only: bool) -> anyhow::Result<Payload> {
     let clipboard = Clipboard::open(HWND::default())?;
     let available = |f| unsafe { f != 0 && IsClipboardFormatAvailable(f).is_ok() };
-    if available(CF_HDROP) {
+    let read_dword = |f| {
+        if !available(f) {
+            return None;
+        }
+        let bytes = clipboard.bytes(f, 64).ok()?;
+        (bytes.len() >= 4).then(|| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    };
+    // Skip password manager / concealed clipboard entries per Windows privacy conventions.
+    let fmt_exclude =
+        unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+    if available(fmt_exclude) {
+        return Ok(Payload::Empty);
+    }
+    let fmt_history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
+    if read_dword(fmt_history) == Some(0) {
+        return Ok(Payload::Empty);
+    }
+    let fmt_cloud = unsafe { RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")) };
+    if read_dword(fmt_cloud) == Some(0) {
+        return Ok(Payload::Empty);
+    }
+    if !plain_text_only && available(CF_HDROP) {
         let mut paths = Vec::new();
         unsafe {
             let h = HDROP(GetClipboardData(CF_HDROP)?.0);
@@ -65,37 +86,39 @@ pub(super) fn read() -> anyhow::Result<Payload> {
         return Ok(Payload::Files { paths });
     }
     let png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
-    if let Some(f) = [png, CF_DIBV5, CF_DIB].into_iter().find(|f| available(*f)) {
-        let data = clipboard.bytes(
-            f,
-            if f == png {
-                MAX_IMAGE_BYTES
+    if !plain_text_only {
+        if let Some(f) = [png, CF_DIBV5, CF_DIB].into_iter().find(|f| available(*f)) {
+            let data = clipboard.bytes(
+                f,
+                if f == png {
+                    MAX_IMAGE_BYTES
+                } else {
+                    64 * 1024 * 1024
+                },
+            )?;
+            drop(clipboard); // Release before decoding or doing disk I/O.
+            let bytes = if f == png {
+                data
             } else {
-                64 * 1024 * 1024
-            },
-        )?;
-        drop(clipboard); // Release before decoding or doing disk I/O.
-        let bytes = if f == png {
-            data
-        } else {
-            let decoder = BmpDecoder::new_without_file_header(Cursor::new(data))?;
-            anyhow::ensure!(
-                decoder.total_bytes() <= 64 * 1024 * 1024,
-                "Clipboard image too large"
-            );
-            let mut out = Cursor::new(Vec::new());
-            DynamicImage::from_decoder(decoder)?.write_to(&mut out, ImageFormat::Png)?;
-            out.into_inner()
-        };
-        let path = crate::commands::write_staged_clipboard_image(
-            &engine::storage::temp_dir(),
-            &bytes,
-            Some("image/png"),
-        )
-        .map_err(anyhow::Error::msg)?;
-        return Ok(Payload::Image {
-            path: path.to_string_lossy().into_owned(),
-        });
+                let decoder = BmpDecoder::new_without_file_header(Cursor::new(data))?;
+                anyhow::ensure!(
+                    decoder.total_bytes() <= 64 * 1024 * 1024,
+                    "Clipboard image too large"
+                );
+                let mut out = Cursor::new(Vec::new());
+                DynamicImage::from_decoder(decoder)?.write_to(&mut out, ImageFormat::Png)?;
+                out.into_inner()
+            };
+            let path = crate::commands::write_staged_clipboard_image(
+                &engine::storage::temp_dir(),
+                &bytes,
+                Some("image/png"),
+            )
+            .map_err(anyhow::Error::msg)?;
+            return Ok(Payload::Image {
+                path: path.to_string_lossy().into_owned(),
+            });
+        }
     }
     if available(CF_UNICODETEXT) {
         let bytes = clipboard.bytes(CF_UNICODETEXT, 1024 * 1024)?;

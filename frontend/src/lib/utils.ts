@@ -37,8 +37,12 @@ export function randomUUID(): string {
 export async function copyTextToClipboard(text: string): Promise<void> {
 	const clipboard = globalThis.navigator?.clipboard
 	if (clipboard && typeof clipboard.writeText === 'function') {
-		await clipboard.writeText(text)
-		return
+		try {
+			await clipboard.writeText(text)
+			return
+		} catch {
+			// Fall back to execCommand when WebView focus/permission rejects writeText.
+		}
 	}
 
 	if (typeof document === 'undefined') {

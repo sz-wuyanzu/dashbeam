@@ -1,12 +1,12 @@
 'use client'
 
+import { Tabs as TabsPrimitive } from '@base-ui/react/tabs'
 import {
 	AnimatePresence,
 	type HTMLMotionProps,
 	motion,
 	type Transition,
 } from 'motion/react'
-import { Tabs as TabsPrimitive } from 'radix-ui'
 import type * as React from 'react'
 import {
 	AutoHeight,
@@ -28,21 +28,43 @@ type TabsContextType = {
 
 const [TabsProvider, useTabs] = getStrictContext<TabsContextType>('TabsContext')
 
-type TabsProps = React.ComponentProps<typeof TabsPrimitive.Root>
+type TabsProps = Omit<
+	TabsPrimitive.Root.Props,
+	'value' | 'defaultValue' | 'onValueChange'
+> & {
+	value?: string
+	defaultValue?: string
+	onValueChange?: (value: string) => void
+}
 
-function Tabs(props: TabsProps) {
+function Tabs({
+	value: valueProp,
+	defaultValue,
+	onValueChange,
+	...props
+}: TabsProps) {
 	const [value, setValue] = useControlledState({
-		value: props.value,
-		defaultValue: props.defaultValue,
-		onChange: props.onValueChange,
+		value: valueProp,
+		defaultValue,
+		onChange: onValueChange,
 	})
+
+	const handleValueChange: NonNullable<
+		TabsPrimitive.Root.Props['onValueChange']
+	> = (nextValue) => {
+		if (nextValue != null) {
+			setValue(String(nextValue))
+		}
+	}
 
 	return (
 		<TabsProvider value={{ value, setValue }}>
 			<TabsPrimitive.Root
 				data-slot="tabs"
 				{...props}
-				onValueChange={setValue}
+				value={value}
+				defaultValue={defaultValue}
+				onValueChange={handleValueChange}
 			/>
 		</TabsProvider>
 	)
@@ -68,7 +90,7 @@ function TabsHighlight({
 	)
 }
 
-type TabsListProps = React.ComponentProps<typeof TabsPrimitive.List>
+type TabsListProps = TabsPrimitive.List.Props
 
 function TabsList(props: TabsListProps) {
 	return <TabsPrimitive.List data-slot="tabs-list" {...props} />
@@ -82,35 +104,67 @@ function TabsHighlightItem(props: TabsHighlightItemProps) {
 	return <HighlightItem data-slot="tabs-highlight-item" {...props} />
 }
 
-type TabsTriggerProps = React.ComponentProps<typeof TabsPrimitive.Trigger>
-
-function TabsTrigger(props: TabsTriggerProps) {
-	return <TabsPrimitive.Trigger data-slot="tabs-trigger" {...props} />
+type TabsTriggerProps = Omit<TabsPrimitive.Tab.Props, 'value'> & {
+	value: string
 }
 
-type TabsContentProps = React.ComponentProps<typeof TabsPrimitive.Content> &
-	HTMLMotionProps<'div'>
+function TabsTrigger(props: TabsTriggerProps) {
+	const { value: activeValue } = useTabs()
+
+	return (
+		<TabsPrimitive.Tab
+			data-slot="tabs-trigger"
+			data-state={activeValue === props.value ? 'active' : 'inactive'}
+			{...props}
+		/>
+	)
+}
+
+type TabsContentProps = Omit<
+	TabsPrimitive.Panel.Props,
+	keyof HTMLMotionProps<'div'> | 'render' | 'className' | 'style' | 'value'
+> &
+	Omit<HTMLMotionProps<'div'>, 'children'> & {
+		value: string
+		children?: React.ReactNode
+		forceMount?: boolean
+		transition?: Transition
+	}
 
 function TabsContent({
 	value,
 	forceMount,
+	keepMounted,
 	transition = { duration: 0.5, ease: 'easeInOut' },
+	className,
+	children,
 	...props
 }: TabsContentProps) {
+	const { value: activeValue } = useTabs()
+	const isActive = activeValue === value
+
 	return (
 		<AnimatePresence mode="wait">
-			<TabsPrimitive.Content asChild forceMount={forceMount} value={value}>
-				<motion.div
-					data-slot="tabs-content"
-					layout
-					layoutDependency={value}
-					initial={{ opacity: 0, filter: 'blur(4px)' }}
-					animate={{ opacity: 1, filter: 'blur(0px)' }}
-					exit={{ opacity: 0, filter: 'blur(4px)' }}
-					transition={transition}
-					{...props}
-				/>
-			</TabsPrimitive.Content>
+			<TabsPrimitive.Panel
+				value={value}
+				keepMounted={keepMounted ?? Boolean(forceMount)}
+				className={className}
+				render={
+					<motion.div
+						data-slot="tabs-content"
+						data-state={isActive ? 'active' : 'inactive'}
+						layout
+						layoutDependency={value}
+						initial={{ opacity: 0, filter: 'blur(4px)' }}
+						animate={{ opacity: 1, filter: 'blur(0px)' }}
+						exit={{ opacity: 0, filter: 'blur(4px)' }}
+						transition={transition}
+						{...props}
+					/>
+				}
+			>
+				{children}
+			</TabsPrimitive.Panel>
 		</AnimatePresence>
 	)
 }
@@ -171,17 +225,17 @@ function TabsContents(props: TabsContentsProps) {
 
 export {
 	Tabs,
+	TabsContent,
+	type TabsContentProps,
+	TabsContents,
+	type TabsContentsProps,
 	TabsHighlight,
 	TabsHighlightItem,
-	TabsList,
-	TabsTrigger,
-	TabsContent,
-	TabsContents,
-	type TabsProps,
-	type TabsHighlightProps,
 	type TabsHighlightItemProps,
+	type TabsHighlightProps,
+	TabsList,
 	type TabsListProps,
+	type TabsProps,
+	TabsTrigger,
 	type TabsTriggerProps,
-	type TabsContentProps,
-	type TabsContentsProps,
 }

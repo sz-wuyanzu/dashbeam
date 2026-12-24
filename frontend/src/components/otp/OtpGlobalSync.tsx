@@ -1,7 +1,7 @@
-import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import { Check, Copy, Mail, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from '@/i18n'
+import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import {
 	getMailRules,
 	listMailAccounts,
@@ -11,15 +11,17 @@ import {
 import {
 	formatOtpCountdown,
 	formatOtpReceivedTime,
+	isCopyLatestOtpShortcut,
 	type OtpItem,
 } from '@/lib/otp'
-import { IS_MAIL_WATCHER_SUPPORTED, IS_MOBILE } from '@/lib/platform'
+import { copyOtpWithAutoClear } from '@/lib/otp-clipboard'
+import { IS_MACOS, IS_MAIL_WATCHER_SUPPORTED, IS_MOBILE } from '@/lib/platform'
 import { listen, type UnlistenFn } from '@/lib/platform-api'
 import { sendSystemNotification } from '@/lib/systemNotification'
-import { copyTextToClipboard } from '@/lib/utils'
 import { useAppSettingStore } from '@/store/app-setting'
 import { useOtpStore } from '@/store/otp-store'
 import { Button } from '../ui/button'
+import { toastManager } from '../ui/toast'
 
 /**
  * Global OTP listener + floating notification card (desktop & Android).
@@ -118,13 +120,58 @@ export function OtpGlobalSync() {
 		return () => window.clearInterval(timer)
 	}, [itemsCount, overlayItem, pruneExpired])
 
+	useEffect(() => {
+		if (!IS_MAIL_WATCHER_SUPPORTED) return
+		const isMac =
+			IS_MACOS ||
+			(typeof navigator !== 'undefined' && /mac/i.test(navigator.userAgent))
+
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.defaultPrevented || event.isComposing) return
+			if (!isCopyLatestOtpShortcut(event, isMac)) return
+
+			const now = Date.now()
+			const latest = useOtpStore
+				.getState()
+				.items.filter((item) => item.expiresAt > now)
+				.reduce<OtpItem | null>(
+					(best, item) =>
+						!best || item.receivedAt > best.receivedAt ? item : best,
+					null
+				)
+			if (!latest) return
+
+			event.preventDefault()
+			const delaySeconds =
+				useAppSettingStore.getState().otpAutoClearClipboardSeconds
+			void copyOtpWithAutoClear(latest.code, delaySeconds)
+				.then(() => {
+					toastManager.add({
+						title: t('common:otp.toast.copiedLatest', {
+							service: latest.service,
+						}),
+						type: 'success',
+					})
+				})
+				.catch((error) => {
+					console.error('Failed to copy latest OTP:', error)
+				})
+		}
+
+		window.addEventListener('keydown', handleKeyDown)
+		return () => window.removeEventListener('keydown', handleKeyDown)
+	}, [t])
+
 	if (!IS_MAIL_WATCHER_SUPPORTED || !overlayItem) {
 		return null
 	}
 
 	const handleCopy = async () => {
 		try {
-			await copyTextToClipboard(overlayItem.code)
+			await copyOtpWithAutoClear(
+				overlayItem.code,
+				useAppSettingStore.getState().otpAutoClearClipboardSeconds
+			)
 			setCopied(true)
 			window.setTimeout(() => setCopied(false), 1500)
 		} catch (error) {

@@ -1,5 +1,6 @@
 import type { StateStorage } from 'zustand/middleware'
 import type { AppSettingsState } from '../store/app-setting'
+import { DEFAULT_OTP_AUTO_CLEAR_SECONDS } from './otp'
 import { IS_WEB } from './platform'
 import { DEFAULT_WORKBENCH_NAV_ORDER } from './workbench-nav'
 
@@ -31,6 +32,7 @@ export const defaultAppSettings: AppSettingsState = {
 	autostartInitialized: false,
 	enableTransferHistory: true,
 	otpShowSystemNotification: true,
+	otpAutoClearClipboardSeconds: DEFAULT_OTP_AUTO_CLEAR_SECONDS,
 	floatingBallEnabled: true,
 	floatingBallMode: 'orb',
 	floatingBallPrivacy: false,

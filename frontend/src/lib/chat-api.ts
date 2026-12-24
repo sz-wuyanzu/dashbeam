@@ -35,6 +35,13 @@ export interface ChatConversationSummary {
 	totalCount: number
 }
 
+export interface ChatMessagePage<T> {
+	items: T[]
+	hasMore: boolean
+	nextBeforeCreatedAt: number | null
+	nextBeforeId: string | null
+}
+
 export interface ChatReceivedEventPayload {
 	message: ChatMessageRecord
 	sender_name?: string
@@ -118,6 +125,30 @@ export async function listChatMessages(
 	if (!IS_PAIRING_CAPABLE) return []
 	return invoke<ChatMessageRecord[]>('chat_list_messages', {
 		peerEndpointId,
+	})
+}
+
+export async function listChatMessagesPage(
+	peerEndpointId: string,
+	options?: {
+		limit?: number
+		beforeCreatedAt?: number | null
+		beforeId?: string | null
+	}
+): Promise<ChatMessagePage<ChatMessageRecord>> {
+	if (!IS_PAIRING_CAPABLE) {
+		return {
+			items: [],
+			hasMore: false,
+			nextBeforeCreatedAt: null,
+			nextBeforeId: null,
+		}
+	}
+	return invoke<ChatMessagePage<ChatMessageRecord>>('chat_list_messages_page', {
+		peerEndpointId,
+		limit: options?.limit ?? 50,
+		beforeCreatedAt: options?.beforeCreatedAt ?? null,
+		beforeId: options?.beforeId ?? null,
 	})
 }
 
@@ -282,6 +313,33 @@ export async function listGroupMessages(
 	return invoke<ChatGroupMessageRecord[]>('chat_list_group_messages', {
 		groupId,
 	})
+}
+
+export async function listGroupMessagesPage(
+	groupId: string,
+	options?: {
+		limit?: number
+		beforeCreatedAt?: number | null
+		beforeId?: string | null
+	}
+): Promise<ChatMessagePage<ChatGroupMessageRecord>> {
+	if (!IS_PAIRING_CAPABLE) {
+		return {
+			items: [],
+			hasMore: false,
+			nextBeforeCreatedAt: null,
+			nextBeforeId: null,
+		}
+	}
+	return invoke<ChatMessagePage<ChatGroupMessageRecord>>(
+		'chat_list_group_messages_page',
+		{
+			groupId,
+			limit: options?.limit ?? 50,
+			beforeCreatedAt: options?.beforeCreatedAt ?? null,
+			beforeId: options?.beforeId ?? null,
+		}
+	)
 }
 
 export async function sendGroupMessage(

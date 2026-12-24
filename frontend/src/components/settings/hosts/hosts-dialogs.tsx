@@ -44,6 +44,7 @@ interface AddEntriesDialogProps {
 	open: boolean
 	onOpenChange: (open: boolean) => void
 	initialIp: string
+	initialGroup?: string
 	title: string
 	description: string
 	existingRows: HostsDraftRow[]
@@ -55,6 +56,7 @@ export function AddEntriesDialog({
 	open,
 	onOpenChange,
 	initialIp,
+	initialGroup = '',
 	title,
 	description,
 	existingRows,
@@ -64,17 +66,17 @@ export function AddEntriesDialog({
 	const { t } = useTranslation()
 	const [ip, setIp] = useState(initialIp)
 	const [hostsText, setHostsText] = useState('')
-	const [group, setGroup] = useState('')
+	const [group, setGroup] = useState(initialGroup)
 	const [error, setError] = useState('')
 
 	useEffect(() => {
 		if (open) {
 			setIp(initialIp || '127.0.0.1')
 			setHostsText('')
-			setGroup('')
+			setGroup(initialGroup)
 			setError('')
 		}
-	}, [open, initialIp])
+	}, [open, initialIp, initialGroup])
 
 	const handleSubmit = () => {
 		const check = validateBatchAdd(ip, hostsText, existingRows, outsideHosts)
@@ -251,6 +253,55 @@ export function DeleteEntryDialog({
 						}}
 					>
 						{t('settings.hosts.deleteDialog.confirm')}
+					</Button>
+				</AlertDialogFooter>
+			</AlertDialogPopup>
+		</AlertDialog>
+	)
+}
+
+interface DeleteIpGroupDialogProps {
+	ip: string | null
+	count: number
+	onOpenChange: (open: boolean) => void
+	onConfirm: () => void
+}
+
+export function DeleteIpGroupDialog({
+	ip,
+	count,
+	onOpenChange,
+	onConfirm,
+}: DeleteIpGroupDialogProps) {
+	const { t } = useTranslation()
+	const lastRef = useRef<{ ip: string; count: number }>({ ip: '', count: 0 })
+	if (ip !== null) {
+		lastRef.current = { ip, count }
+	}
+	const display = ip !== null ? { ip, count } : lastRef.current
+
+	return (
+		<AlertDialog open={ip !== null} onOpenChange={onOpenChange}>
+			<AlertDialogPopup>
+				<AlertDialogHeader>
+					<AlertDialogTitle>
+						{t('settings.hosts.deleteGroupDialog.title', {
+							ip: display.ip,
+						})}
+					</AlertDialogTitle>
+					<AlertDialogDescription>
+						{t('settings.hosts.deleteGroupDialog.description', {
+							ip: display.ip,
+							count: display.count,
+						})}
+					</AlertDialogDescription>
+				</AlertDialogHeader>
+				<AlertDialogFooter>
+					<AlertDialogClose render={<Button variant="outline" />}>
+						{t('cancel')}
+					</AlertDialogClose>
+					<Button variant="destructive" onClick={onConfirm}>
+						{t('settings.hosts.deleteGroupDialog.confirm')}
 					</Button>
 				</AlertDialogFooter>
 			</AlertDialogPopup>

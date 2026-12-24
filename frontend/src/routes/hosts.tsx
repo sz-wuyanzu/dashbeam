@@ -1,17 +1,21 @@
 import {
 	AlertCircle,
 	AlertTriangle,
+	Code2,
 	Download,
 	FolderOpen,
+	Globe,
 	History,
 	Info,
 	Laptop,
+	Layers,
 	Loader2,
 	Plus,
 	RefreshCw,
 	Save,
 	Search,
 	ShieldCheck,
+	Table2,
 	Trash2,
 	Undo2,
 } from 'lucide-react'
@@ -23,10 +27,14 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { HostsIpGroupedView } from '@/components/settings/hosts/HostsIpGroupedView'
+import { HostsRemoteSubscribeDialog } from '@/components/settings/hosts/HostsRemoteSubscribeDialog'
+import { HostsSourceEditor } from '@/components/settings/hosts/HostsSourceEditor'
 import {
 	AddEntriesDialog,
 	BackupsDialog,
 	DeleteEntryDialog,
+	DeleteIpGroupDialog,
 	VerifyResolutionDialog,
 } from '@/components/settings/hosts/hosts-dialogs'
 import {
@@ -79,11 +87,21 @@ import {
 	extractSortedGroups,
 	filterDraftRows,
 	type HostsDraftRow,
+	type HostsEntry,
+	type HostsIpGroup,
 	hasAnyValidationError,
-	renderBlockPreviewLines,
+	hostsCanonicalKey,
+	normalizeIpGroupKey,
 	type RowValidation,
+	removeHostsRowsByIds,
+	renderBlockPreviewLines,
+	sanitizeSingleLine,
+	summarizeHostsGroups,
 	toDraftRows,
+	toggleHostsGroup,
+	toggleHostsRowsByIds,
 	toSavableEntries,
+	updateHostsRowsIp,
 	validateAllRows,
 } from '@/lib/hosts-utils'
 import { cn } from '@/lib/utils'
@@ -95,6 +113,7 @@ type BusyAction = 'save' | 'import' | 'restore' | 'accept' | 'flush' | null
 interface AddDialogState {
 	open: boolean
 	initialIp: string
+	initialGroup?: string
 	quickLocal: boolean
 }
 
@@ -107,6 +126,9 @@ export function HostsPage() {
 	const [rows, setRows] = useState<HostsDraftRow[]>([])
 	const [searchQuery, setSearchQuery] = useState('')
 	const [groupFilter, setGroupFilter] = useState(ALL_GROUPS)
+	const [viewMode, setViewMode] = useState<'grouped' | 'table' | 'source'>(
+		'grouped'
+	)
 	const [dismissedExternal, setDismissedExternal] = useState(false)
 	const [busyAction, setBusyAction] = useState<BusyAction>(null)
 
@@ -115,7 +137,10 @@ export function HostsPage() {
 		initialIp: '127.0.0.1',
 		quickLocal: false,
 	})
+	const [remoteDialogOpen, setRemoteDialogOpen] = useState(false)
 	const [deleteTarget, setDeleteTarget] = useState<HostsDraftRow | null>(null)
+	const [deleteGroupTarget, setDeleteGroupTarget] =
+		useState<HostsIpGroup<HostsDraftRow> | null>(null)
 	const [backupsOpen, setBackupsOpen] = useState(false)
 	const [verifyOpen, setVerifyOpen] = useState(false)
 	const [verifyLoading, setVerifyLoading] = useState(false)
@@ -130,6 +155,7 @@ export function HostsPage() {
 		setSnapshot(next)
 		setBaseline(draft)
 		setRows(draft.map((item) => ({ ...item })))
+		setViewMode((prev) => (prev === 'source' ? 'grouped' : prev))
 		setDismissedExternal(false)
 		setLoadError(null)
 	}, [])
@@ -239,6 +265,7 @@ export function HostsPage() {
 	)
 
 	const groups = useMemo(() => extractSortedGroups(rows), [rows])
+	const groupSummaries = useMemo(() => summarizeHostsGroups(rows), [rows])
 	const effectiveGroupFilter =
 		groupFilter !== ALL_GROUPS && groups.includes(groupFilter)
 			? groupFilter
@@ -339,11 +366,162 @@ export function HostsPage() {
 
 	const handleRevert = useCallback(() => {
 		setRows(baseline.map((item) => ({ ...item })))
+		setViewMode((prev) => (prev === 'source' ? 'grouped' : prev))
 		toastManager.add({
 			title: t('settings.hosts.toasts.reverted'),
 			type: 'info',
 		})
 	}, [baseline, t])
+
+	const handleToggleGroup = useCallback(
+		(groupName: string, nextEnabled: boolean, count: number) => {
+			if (!supported || busyAction !== null) return
+			setRows((prev) => toggleHostsGroup(prev, groupName, nextEnabled))
+			const label = groupName || t('settings.hosts.groups.ungrouped')
+			toastManager.add({
+				title: t('settings.hosts.toasts.groupToggled', {
+					group: label,
+					count,
+				}),
+				type: 'info',
+			})
+		},
+		[busyAction, supported, t]
+	)
+
+	const handleToggleIpGroup = useCallback(
+		(group: HostsIpGroup<HostsDraftRow>, nextEnabled: boolean) => {
+			if (!supported || busyAction !== null) return
+			const ids = new Set(group.rows.map((r) => r.id))
+			setRows((prev) => toggleHostsRowsByIds(prev, ids, nextEnabled))
+			toastManager.add({
+				title: t('settings.hosts.toasts.ipGroupToggled', {
+					ip: group.ip || t('settings.hosts.ipGroups.missingIp'),
+					count: group.totalCount,
+				}),
+				type: 'info',
+			})
+		},
+		[busyAction, supported, t]
+	)
+
+	const handleRenameIpGroup = useCallback(
+		(group: HostsIpGroup<HostsDraftRow>, nextIp: string) => {
+			if (!supported || busyAction !== null) return
+			const ids = new Set(group.rows.map((r) => r.id))
+			const nextKey = normalizeIpGroupKey(nextIp)
+			const willMerge = rows.some(
+				(row) => !ids.has(row.id) && normalizeIpGroupKey(row.ip) === nextKey
+			)
+			setRows((prev) => updateHostsRowsIp(prev, ids, nextIp))
+			toastManager.add({
+				title: willMerge
+					? t('settings.hosts.toasts.ipGroupMerged', {
+							ip: nextIp.trim(),
+							count: group.totalCount,
+						})
+					: t('settings.hosts.toasts.ipGroupRenamed', {
+							ip: nextIp.trim(),
+							count: group.totalCount,
+						}),
+				type: 'success',
+			})
+		},
+		[busyAction, rows, supported, t]
+	)
+
+	const handleDeleteIpGroupConfirm = useCallback(() => {
+		if (!deleteGroupTarget) return
+		const ids = new Set(deleteGroupTarget.rows.map((r) => r.id))
+		const ipLabel =
+			deleteGroupTarget.ip || t('settings.hosts.ipGroups.missingIp')
+		const count = deleteGroupTarget.totalCount
+		setRows((prev) => removeHostsRowsByIds(prev, ids))
+		setDeleteGroupTarget(null)
+		toastManager.add({
+			title: t('settings.hosts.toasts.ipGroupDeleted', {
+				ip: ipLabel,
+				count,
+			}),
+			type: 'info',
+		})
+	}, [deleteGroupTarget, t])
+
+	const handleApplySource = useCallback(
+		(entries: HostsEntry[]) => {
+			setRows((prev) => {
+				const prevByKey = new Map<string, HostsDraftRow>()
+				for (const item of prev) {
+					prevByKey.set(hostsCanonicalKey(item), item)
+				}
+				return entries.map((entry) => {
+					const existing = prevByKey.get(hostsCanonicalKey(entry))
+					if (existing) {
+						return {
+							...entry,
+							id: existing.id,
+							imported: existing.imported,
+						}
+					}
+					return {
+						...entry,
+						id: `src-${nextRowSeq.current++}`,
+					}
+				})
+			})
+			setViewMode('grouped')
+			toastManager.add({
+				title: t('settings.hosts.toasts.sourceApplied', {
+					count: entries.length,
+				}),
+				type: 'success',
+			})
+		},
+		[t]
+	)
+
+	const handleApplyRemoteGroup = useCallback(
+		(group: string, entries: HostsEntry[]) => {
+			const normalizedGroup = sanitizeSingleLine(group)
+			setRows((prev) => {
+				const others = prev.filter(
+					(row) => sanitizeSingleLine(row.group) !== normalizedGroup
+				)
+				const prevGroupByKey = new Map<string, HostsDraftRow>()
+				for (const row of prev) {
+					if (sanitizeSingleLine(row.group) === normalizedGroup) {
+						prevGroupByKey.set(hostsCanonicalKey(row), row)
+					}
+				}
+				const nextGroupRows: HostsDraftRow[] = entries.map((entry) => {
+					const normalizedEntry = { ...entry, group: normalizedGroup }
+					const existing = prevGroupByKey.get(
+						hostsCanonicalKey(normalizedEntry)
+					)
+					return existing
+						? {
+								...normalizedEntry,
+								id: existing.id,
+								imported: existing.imported,
+							}
+						: {
+								...normalizedEntry,
+								id: `remote-${nextRowSeq.current++}`,
+							}
+				})
+				return [...others, ...nextGroupRows]
+			})
+			setViewMode('grouped')
+			toastManager.add({
+				title: t('settings.hosts.toasts.remoteApplied', {
+					group: normalizedGroup,
+					count: entries.length,
+				}),
+				type: 'success',
+			})
+		},
+		[t]
+	)
 
 	const handleSave = useCallback(async () => {
 		if (!supported || busyAction !== null || !actionState.needsApply) return
@@ -615,12 +793,22 @@ export function HostsPage() {
 								)}
 							</Button>
 							<Button
+								variant="outline"
+								size="sm"
+								disabled={!supported || busyAction !== null}
+								onClick={() => setRemoteDialogOpen(true)}
+							>
+								<Globe className="size-4" />
+								{t('settings.hosts.actions.subscribeUrl')}
+							</Button>
+							<Button
 								size="sm"
 								disabled={!supported || busyAction !== null}
 								onClick={() =>
 									setAddDialog({
 										open: true,
 										initialIp: '127.0.0.1',
+										initialGroup: '',
 										quickLocal: false,
 									})
 								}
@@ -768,45 +956,85 @@ export function HostsPage() {
 										</FrameDescription>
 									</div>
 									<div className="flex flex-wrap items-center gap-2">
-										<div className="relative">
-											<Search className="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
-											<Input
-												size="sm"
-												nativeInput
-												type="search"
-												className="w-48 [&_input]:pl-7"
-												value={searchQuery}
-												onChange={(e) => setSearchQuery(e.target.value)}
-												placeholder={t(
-													'settings.hosts.filters.searchPlaceholder'
-												)}
-											/>
+										<div
+											role="tablist"
+											className="inline-flex items-center rounded-lg border border-border/75 bg-background/75 p-0.5 backdrop-blur-md"
+										>
+											<Button
+												role="tab"
+												aria-selected={viewMode === 'grouped'}
+												variant={viewMode === 'grouped' ? 'secondary' : 'ghost'}
+												size="xs"
+												onClick={() => setViewMode('grouped')}
+											>
+												<Layers className="size-3.5" />
+												{t('settings.hosts.actions.groupedMode')}
+											</Button>
+											<Button
+												role="tab"
+												aria-selected={viewMode === 'table'}
+												variant={viewMode === 'table' ? 'secondary' : 'ghost'}
+												size="xs"
+												onClick={() => setViewMode('table')}
+											>
+												<Table2 className="size-3.5" />
+												{t('settings.hosts.actions.tableMode')}
+											</Button>
+											<Button
+												role="tab"
+												aria-selected={viewMode === 'source'}
+												variant={viewMode === 'source' ? 'secondary' : 'ghost'}
+												size="xs"
+												onClick={() => setViewMode('source')}
+											>
+												<Code2 className="size-3.5" />
+												{t('settings.hosts.actions.sourceMode')}
+											</Button>
 										</div>
 
-										<Select
-											value={effectiveGroupFilter}
-											onValueChange={(value) =>
-												setGroupFilter(value ?? ALL_GROUPS)
-											}
-										>
-											<SelectTrigger size="sm" className="w-36 min-w-32">
-												<SelectValue>
-													{effectiveGroupFilter === ALL_GROUPS
-														? t('settings.hosts.filters.allGroups')
-														: effectiveGroupFilter}
-												</SelectValue>
-											</SelectTrigger>
-											<SelectContent>
-												<SelectItem value={ALL_GROUPS}>
-													{t('settings.hosts.filters.allGroups')}
-												</SelectItem>
-												{groups.map((group) => (
-													<SelectItem key={group} value={group}>
-														{group}
-													</SelectItem>
-												))}
-											</SelectContent>
-										</Select>
+										{viewMode !== 'source' && (
+											<>
+												<div className="relative">
+													<Search className="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
+													<Input
+														size="sm"
+														nativeInput
+														type="search"
+														className="w-48 [&_input]:pl-7"
+														value={searchQuery}
+														onChange={(e) => setSearchQuery(e.target.value)}
+														placeholder={t(
+															'settings.hosts.filters.searchPlaceholder'
+														)}
+													/>
+												</div>
+
+												<Select
+													value={effectiveGroupFilter}
+													onValueChange={(value) =>
+														setGroupFilter(value ?? ALL_GROUPS)
+													}
+												>
+													<SelectTrigger size="sm" className="w-36 min-w-32">
+														<SelectValue>
+															{effectiveGroupFilter === ALL_GROUPS
+																? t('settings.hosts.filters.allGroups')
+																: effectiveGroupFilter}
+														</SelectValue>
+													</SelectTrigger>
+													<SelectContent>
+														<SelectItem value={ALL_GROUPS}>
+															{t('settings.hosts.filters.allGroups')}
+														</SelectItem>
+														{groups.map((group) => (
+															<SelectItem key={group} value={group}>
+																{group}
+															</SelectItem>
+														))}
+													</SelectContent>
+												</Select>
+											</>
+										)}
 
 										<Button
 											variant="outline"
@@ -816,6 +1044,7 @@ export function HostsPage() {
 												setAddDialog({
 													open: true,
 													initialIp: '127.0.0.1',
+													initialGroup: '',
 													quickLocal: true,
 												})
 											}
@@ -826,215 +1055,322 @@ export function HostsPage() {
 									</div>
 								</FrameHeader>
 
+								{groupSummaries.length > 0 && (
+									<div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-background/50 px-4 py-2.5 backdrop-blur-md">
+										<span className="text-xs font-medium text-muted-foreground">
+											{t('settings.hosts.groups.barLabel')}
+										</span>
+										{groupSummaries.map((summary) => {
+											const label =
+												summary.name || t('settings.hosts.groups.ungrouped')
+											const allEnabled = summary.enabled === summary.total
+											const noneEnabled = summary.enabled === 0
+											const nextEnabled = !allEnabled
+											return (
+												<button
+													key={summary.name || '__ungrouped__'}
+													type="button"
+													disabled={!supported || busyAction !== null}
+													aria-pressed={allEnabled}
+													title={t('settings.hosts.groups.toggleTitle', {
+														group: label,
+													})}
+													onClick={() =>
+														handleToggleGroup(
+															summary.name,
+															nextEnabled,
+															summary.total
+														)
+													}
+													className={cn(
+														'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors',
+														'disabled:cursor-not-allowed disabled:opacity-50',
+														allEnabled
+															? 'border-emerald-500/35 bg-emerald-500/10 text-foreground hover:bg-emerald-500/15'
+															: noneEnabled
+																? 'border-border/75 bg-card/75 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+																: 'border-amber-500/35 bg-amber-500/10 text-foreground hover:bg-amber-500/15'
+													)}
+												>
+													<span
+														className={cn(
+															'size-1.5 shrink-0 rounded-full',
+															allEnabled
+																? 'bg-[#34c759] dark:bg-[#30d158]'
+																: noneEnabled
+																	? 'bg-muted-foreground/50'
+																	: 'bg-[#ff9500] dark:bg-[#ff9f0a]'
+														)}
+													/>
+													<span className="max-w-36 truncate font-medium">
+														{label}
+													</span>
+													<span className="font-mono text-[11px] text-muted-foreground">
+														{summary.enabled}/{summary.total}
+													</span>
+												</button>
+											)
+										})}
+									</div>
+								)}
+
 								<FramePanel className="overflow-hidden p-0 sm:p-0">
-									<div className="overflow-x-auto">
-										<table className="w-full border-collapse text-sm">
-											<thead>
-												<tr className="border-b bg-muted/30 text-left text-xs font-medium text-muted-foreground">
-													<th className="w-14 px-3 py-2.5">
-														{t('settings.hosts.table.enabled')}
-													</th>
-													<th className="w-40 px-2 py-2.5">
-														{t('settings.hosts.table.ip')}
-													</th>
-													<th className="min-w-44 px-2 py-2.5">
-														{t('settings.hosts.table.host')}
-													</th>
-													<th className="w-32 px-2 py-2.5">
-														{t('settings.hosts.table.group')}
-													</th>
-													<th className="min-w-40 px-2 py-2.5">
-														{t('settings.hosts.table.note')}
-													</th>
-													<th className="w-11 px-2 py-2.5" />
-												</tr>
-											</thead>
-											<tbody>
-												{filteredRows.length === 0 ? (
-													<tr>
-														<td
-															colSpan={6}
-															className="px-4 py-10 text-center text-muted-foreground text-sm"
-														>
-															{rows.length === 0 ? (
-																t('settings.hosts.table.emptyList')
-															) : (
-																<div className="flex flex-col items-center gap-2">
-																	<span>
-																		{t('settings.hosts.table.noMatches')}
-																	</span>
-																	<Button
-																		variant="ghost"
-																		size="xs"
-																		onClick={() => {
-																			setSearchQuery('')
-																			setGroupFilter(ALL_GROUPS)
-																		}}
-																	>
-																		{t('settings.hosts.filters.clear')}
-																	</Button>
-																</div>
-															)}
-														</td>
+									{viewMode === 'source' ? (
+										<HostsSourceEditor
+											rows={rows}
+											disabled={!supported || busyAction !== null}
+											onApply={handleApplySource}
+										/>
+									) : viewMode === 'grouped' ? (
+										<HostsIpGroupedView
+											rows={filteredRows}
+											totalRowsCount={rows.length}
+											searchQuery={searchQuery}
+											validations={validations}
+											disabled={!supported || busyAction !== null}
+											describeRowError={describeRowError}
+											onUpdateRow={updateRow}
+											onToggleIpGroup={handleToggleIpGroup}
+											onRenameIpGroup={handleRenameIpGroup}
+											onQuickAddForIp={(ip) =>
+												setAddDialog({
+													open: true,
+													initialIp: ip,
+													initialGroup:
+														effectiveGroupFilter === ALL_GROUPS
+															? ''
+															: effectiveGroupFilter,
+													quickLocal: false,
+												})
+											}
+											onDeleteRow={setDeleteTarget}
+											onDeleteIpGroup={(group) => {
+												if (group.totalCount === 1) {
+													setDeleteTarget(group.rows[0])
+												} else {
+													setDeleteGroupTarget(group)
+												}
+											}}
+											onClearFilters={() => {
+												setSearchQuery('')
+												setGroupFilter(ALL_GROUPS)
+											}}
+										/>
+									) : (
+										<div className="overflow-x-auto">
+											<table className="w-full border-collapse text-sm">
+												<thead>
+													<tr className="border-b bg-muted/30 text-left text-xs font-medium text-muted-foreground">
+														<th className="w-14 px-3 py-2.5">
+															{t('settings.hosts.table.enabled')}
+														</th>
+														<th className="w-40 px-2 py-2.5">
+															{t('settings.hosts.table.ip')}
+														</th>
+														<th className="min-w-44 px-2 py-2.5">
+															{t('settings.hosts.table.host')}
+														</th>
+														<th className="w-32 px-2 py-2.5">
+															{t('settings.hosts.table.group')}
+														</th>
+														<th className="min-w-40 px-2 py-2.5">
+															{t('settings.hosts.table.note')}
+														</th>
+														<th className="w-11 px-2 py-2.5" />
 													</tr>
-												) : (
-													filteredRows.map((row) => {
-														const v = validations.get(row.id)
-														const rowErrText = describeRowError(v)
-														const hasRowErr = Boolean(rowErrText)
-														return (
-															<Fragment key={row.id}>
-																<tr
-																	className={cn(
-																		'border-b transition-colors hover:bg-muted/20',
-																		hasRowErr && 'border-b-0 bg-destructive/4',
-																		!row.enabled &&
-																			'[&_input]:text-muted-foreground'
-																	)}
-																>
-																	<td className="px-3 py-2 align-middle">
-																		<Switch
-																			checked={row.enabled}
-																			aria-label={t(
-																				'settings.hosts.table.enabled'
-																			)}
-																			disabled={
-																				!supported || busyAction !== null
-																			}
-																			onCheckedChange={(checked) =>
-																				updateRow(row.id, 'enabled', checked)
-																			}
-																		/>
-																	</td>
-																	<td className="px-2 py-2 align-middle">
-																		<Input
-																			size="sm"
-																			nativeInput
-																			className="font-mono"
-																			value={row.ip}
-																			disabled={
-																				!supported || busyAction !== null
-																			}
-																			aria-invalid={v?.ipError !== null}
-																			onChange={(e) =>
-																				updateRow(row.id, 'ip', e.target.value)
-																			}
-																			placeholder="127.0.0.1"
-																		/>
-																	</td>
-																	<td className="px-2 py-2 align-middle">
-																		<Input
-																			size="sm"
-																			nativeInput
-																			className="font-mono"
-																			value={row.host}
-																			disabled={
-																				!supported || busyAction !== null
-																			}
-																			aria-invalid={v?.hostError !== null}
-																			onChange={(e) =>
-																				updateRow(
-																					row.id,
-																					'host',
-																					e.target.value
-																				)
-																			}
-																			placeholder="app.local.test"
-																		/>
-																	</td>
-																	<td className="px-2 py-2 align-middle">
-																		<Input
-																			size="sm"
-																			nativeInput
-																			list="hosts-group-suggestions"
-																			value={row.group}
-																			disabled={
-																				!supported || busyAction !== null
-																			}
-																			onChange={(e) =>
-																				updateRow(
-																					row.id,
-																					'group',
-																					e.target.value
-																				)
-																			}
-																			placeholder={t(
-																				'settings.hosts.table.groupPlaceholder'
-																			)}
-																		/>
-																	</td>
-																	<td className="px-2 py-2 align-middle">
-																		<div className="flex items-center gap-1.5">
+												</thead>
+												<tbody>
+													{filteredRows.length === 0 ? (
+														<tr>
+															<td
+																colSpan={6}
+																className="px-4 py-10 text-center text-muted-foreground text-sm"
+															>
+																{rows.length === 0 ? (
+																	t('settings.hosts.table.emptyList')
+																) : (
+																	<div className="flex flex-col items-center gap-2">
+																		<span>
+																			{t('settings.hosts.table.noMatches')}
+																		</span>
+																		<Button
+																			variant="ghost"
+																			size="xs"
+																			onClick={() => {
+																				setSearchQuery('')
+																				setGroupFilter(ALL_GROUPS)
+																			}}
+																		>
+																			{t('settings.hosts.filters.clear')}
+																		</Button>
+																	</div>
+																)}
+															</td>
+														</tr>
+													) : (
+														filteredRows.map((row) => {
+															const v = validations.get(row.id)
+															const rowErrText = describeRowError(v)
+															const hasRowErr = Boolean(rowErrText)
+															return (
+																<Fragment key={row.id}>
+																	<tr
+																		className={cn(
+																			'border-b transition-colors hover:bg-muted/20',
+																			hasRowErr &&
+																				'border-b-0 bg-destructive/4',
+																			!row.enabled &&
+																				'[&_input]:text-muted-foreground'
+																		)}
+																	>
+																		<td className="px-3 py-2 align-middle">
+																			<Switch
+																				checked={row.enabled}
+																				aria-label={t(
+																					'settings.hosts.table.enabled'
+																				)}
+																				disabled={
+																					!supported || busyAction !== null
+																				}
+																				onCheckedChange={(checked) =>
+																					updateRow(row.id, 'enabled', checked)
+																				}
+																			/>
+																		</td>
+																		<td className="px-2 py-2 align-middle">
 																			<Input
 																				size="sm"
 																				nativeInput
-																				value={row.note}
+																				className="font-mono"
+																				value={row.ip}
+																				disabled={
+																					!supported || busyAction !== null
+																				}
+																				aria-invalid={v?.ipError !== null}
+																				onChange={(e) =>
+																					updateRow(
+																						row.id,
+																						'ip',
+																						e.target.value
+																					)
+																				}
+																				placeholder="127.0.0.1"
+																			/>
+																		</td>
+																		<td className="px-2 py-2 align-middle">
+																			<Input
+																				size="sm"
+																				nativeInput
+																				className="font-mono"
+																				value={row.host}
+																				disabled={
+																					!supported || busyAction !== null
+																				}
+																				aria-invalid={v?.hostError !== null}
+																				onChange={(e) =>
+																					updateRow(
+																						row.id,
+																						'host',
+																						e.target.value
+																					)
+																				}
+																				placeholder="app.local.test"
+																			/>
+																		</td>
+																		<td className="px-2 py-2 align-middle">
+																			<Input
+																				size="sm"
+																				nativeInput
+																				list="hosts-group-suggestions"
+																				value={row.group}
 																				disabled={
 																					!supported || busyAction !== null
 																				}
 																				onChange={(e) =>
 																					updateRow(
 																						row.id,
-																						'note',
+																						'group',
 																						e.target.value
 																					)
 																				}
 																				placeholder={t(
-																					'settings.hosts.table.notePlaceholder'
+																					'settings.hosts.table.groupPlaceholder'
 																				)}
 																			/>
-																			{row.imported && (
-																				<Badge
+																		</td>
+																		<td className="px-2 py-2 align-middle">
+																			<div className="flex items-center gap-1.5">
+																				<Input
 																					size="sm"
-																					variant="secondary"
-																					title={t(
-																						'settings.hosts.table.importedHint'
+																					nativeInput
+																					value={row.note}
+																					disabled={
+																						!supported || busyAction !== null
+																					}
+																					onChange={(e) =>
+																						updateRow(
+																							row.id,
+																							'note',
+																							e.target.value
+																						)
+																					}
+																					placeholder={t(
+																						'settings.hosts.table.notePlaceholder'
 																					)}
-																				>
-																					{t('settings.hosts.table.imported')}
-																				</Badge>
-																			)}
-																		</div>
-																	</td>
-																	<td className="px-2 py-2 text-right align-middle">
-																		<Button
-																			variant="ghost"
-																			size="icon-sm"
-																			disabled={
-																				!supported || busyAction !== null
-																			}
-																			aria-label={t(
-																				'settings.hosts.table.delete'
-																			)}
-																			title={t('settings.hosts.table.delete')}
-																			className="text-muted-foreground hover:text-destructive"
-																			onClick={() => setDeleteTarget(row)}
-																		>
-																			<Trash2 className="size-4" />
-																		</Button>
-																	</td>
-																</tr>
-																{hasRowErr && (
-																	<tr className="border-b bg-destructive/4">
-																		<td />
-																		<td
-																			colSpan={5}
-																			className="px-2 pb-2 text-xs font-medium text-destructive"
-																		>
-																			<span className="inline-flex items-center gap-1.5">
-																				<AlertCircle className="size-3.5 shrink-0" />
-																				<span>{rowErrText}</span>
-																			</span>
+																				/>
+																				{row.imported && (
+																					<Badge
+																						size="sm"
+																						variant="secondary"
+																						title={t(
+																							'settings.hosts.table.importedHint'
+																						)}
+																					>
+																						{t('settings.hosts.table.imported')}
+																					</Badge>
+																				)}
+																			</div>
+																		</td>
+																		<td className="px-2 py-2 text-right align-middle">
+																			<Button
+																				variant="ghost"
+																				size="icon-sm"
+																				disabled={
+																					!supported || busyAction !== null
+																				}
+																				aria-label={t(
+																					'settings.hosts.table.delete'
+																				)}
+																				title={t('settings.hosts.table.delete')}
+																				className="text-muted-foreground hover:text-destructive"
+																				onClick={() => setDeleteTarget(row)}
+																			>
+																				<Trash2 className="size-4" />
+																			</Button>
 																		</td>
 																	</tr>
-																)}
-															</Fragment>
-														)
-													})
-												)}
-											</tbody>
-										</table>
-									</div>
+																	{hasRowErr && (
+																		<tr className="border-b bg-destructive/4">
+																			<td />
+																			<td
+																				colSpan={5}
+																				className="px-2 pb-2 text-xs font-medium text-destructive"
+																			>
+																				<span className="inline-flex items-center gap-1.5">
+																					<AlertCircle className="size-3.5 shrink-0" />
+																					<span>{rowErrText}</span>
+																				</span>
+																			</td>
+																		</tr>
+																	)}
+																</Fragment>
+															)
+														})
+													)}
+												</tbody>
+											</table>
+										</div>
+									)}
 									<datalist id="hosts-group-suggestions">
 										{groups.map((group) => (
 											<option key={group} value={group} />
@@ -1104,7 +1440,7 @@ export function HostsPage() {
 							</Frame>
 
 							{/* Sticky bottom action bar */}
-							<div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-border/80 apple-vibrancy apple-surface-elevated px-4 py-3">
+							<div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-[16px] glass-overlay apple-surface-elevated px-4 py-3">
 								<div className="flex items-center gap-2 text-[13px]">
 									<span
 										className={cn(
@@ -1185,6 +1521,7 @@ export function HostsPage() {
 				open={addDialog.open}
 				onOpenChange={(open) => setAddDialog((prev) => ({ ...prev, open }))}
 				initialIp={addDialog.initialIp}
+				initialGroup={addDialog.initialGroup}
 				title={
 					addDialog.quickLocal
 						? t('settings.hosts.actions.quickLocal')
@@ -1200,12 +1537,33 @@ export function HostsPage() {
 				onAdd={handleAddEntries}
 			/>
 
+			<HostsRemoteSubscribeDialog
+				open={remoteDialogOpen}
+				onOpenChange={setRemoteDialogOpen}
+				existingRows={rows}
+				supported={supported}
+				onApplyGroup={handleApplyRemoteGroup}
+			/>
+
 			<DeleteEntryDialog
 				entry={deleteTarget}
 				onOpenChange={(open) => {
 					if (!open) setDeleteTarget(null)
 				}}
 				onConfirm={handleDeleteConfirm}
+			/>
+
+			<DeleteIpGroupDialog
+				ip={
+					deleteGroupTarget
+						? deleteGroupTarget.ip || t('settings.hosts.ipGroups.missingIp')
+						: null
+				}
+				count={deleteGroupTarget?.totalCount ?? 0}
+				onOpenChange={(open) => {
+					if (!open) setDeleteGroupTarget(null)
+				}}
+				onConfirm={handleDeleteIpGroupConfirm}
 			/>
 
 			<BackupsDialog

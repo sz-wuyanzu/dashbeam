@@ -1,16 +1,20 @@
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import {
 	BellOff,
 	Check,
 	Copy,
+	FileCode2,
+	Keyboard,
 	Loader2,
 	Mail,
 	MessageSquare,
+	Monitor,
 	Plus,
 	Send,
 	Trash2,
 	Upload,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { DeviceAvatar } from '@/components/common/DeviceAvatar'
 import {
@@ -49,15 +53,26 @@ import {
 	validateChatDraft,
 } from '@/lib/chat'
 import type { ChatGroupMessageRecord, ChatMessageRecord } from '@/lib/chat-api'
+import { type HostsSnapshot, loadHosts } from '@/lib/hosts-api'
+import {
+	kvmGetState,
+	kvmSendTextInput,
+	onKvmSessionChanged,
+	onKvmStateChanged,
+} from '@/lib/kvm-api'
+import type { KvmActiveSessionStatus } from '@/lib/kvm-types'
 import { formatOtpCountdown, formatOtpReceivedTime } from '@/lib/otp'
+import { copyOtpWithAutoClear } from '@/lib/otp-clipboard'
 import { effectiveDisplayName, isPairedDeviceActive } from '@/lib/pairing-api'
 import {
 	IS_ANDROID,
+	IS_HOSTS_SUPPORTED,
 	IS_IOS,
 	IS_MAIL_WATCHER_SUPPORTED,
 	IS_TAURI,
+	SHOW_KVM_SETTINGS,
 } from '@/lib/platform'
-import { openDialog } from '@/lib/platform-api'
+import { openDialog, type UnlistenFn } from '@/lib/platform-api'
 import { copyTextToClipboard } from '@/lib/utils'
 import { selectSendDocument } from '@/plugins/nativeUtils'
 import { useAppSettingStore } from '@/store/app-setting'
@@ -105,10 +120,58 @@ export function OverviewPage() {
 	} = useReceiverContext()
 
 	const [copiedId, setCopiedId] = useState<string | null>(null)
+	const [typedId, setTypedId] = useState<string | null>(null)
 	const [copiedChatId, setCopiedChatId] = useState<string | null>(null)
 	const [quickChatTarget, setQuickChatTarget] = useState<string>('')
 	const [quickChatText, setQuickChatText] = useState('')
 	const [isSendingQuickChat, setIsSendingQuickChat] = useState(false)
+	const [kvmSession, setKvmSession] = useState<KvmActiveSessionStatus | null>(
+		null
+	)
+	const [hostsSnapshot, setHostsSnapshot] = useState<HostsSnapshot | null>(null)
+	const [isDragOver, setIsDragOver] = useState(false)
+
+	useEffect(() => {
+		if (!SHOW_KVM_SETTINGS || !IS_TAURI) return
+		let disposed = false
+		const stops: UnlistenFn[] = []
+		const keep = (stop: UnlistenFn) => {
+			if (disposed) stop()
+			else stops.push(stop)
+		}
+		void kvmGetState()
+			.then((s) => {
+				if (!disposed) setKvmSession(s.session)
+			})
+			.catch(() => {})
+		void onKvmStateChanged((s) => {
+			if (!disposed) setKvmSession(s.session)
+		})
+			.then(keep)
+			.catch(() => {})
+		void onKvmSessionChanged((session) => {
+			if (!disposed) setKvmSession(session)
+		})
+			.then(keep)
+			.catch(() => {})
+		return () => {
+			disposed = true
+			for (const stop of stops) stop()
+		}
+	}, [])
+
+	useEffect(() => {
+		if (!IS_HOSTS_SUPPORTED || !IS_TAURI) return
+		let disposed = false
+		void loadHosts()
+			.then((snap) => {
+				if (!disposed) setHostsSnapshot(snap)
+			})
+			.catch(() => {})
+		return () => {
+			disposed = true
+		}
+	}, [])
 
 	const pairedDevices = usePairingDataStore((s) => s.devices)
 	const thisDevice = usePairingDataStore((s) => s.thisDevice)
@@ -318,7 +381,10 @@ export function OverviewPage() {
 
 	const handleCopy = async (id: string, code: string) => {
 		try {
-			await copyTextToClipboard(code)
+			await copyOtpWithAutoClear(
+				code,
+				useAppSettingStore.getState().otpAutoClearClipboardSeconds
+			)
 			setCopiedId(id)
 			window.setTimeout(
 				() => setCopiedId((cur) => (cur === id ? null : cur)),
@@ -326,6 +392,31 @@ export function OverviewPage() {
 			)
 		} catch (error) {
 			console.error('Failed to copy OTP:', error)
+		}
+	}
+
+	const handleTypeOtp = async (id: string, code: string) => {
+		try {
+			await kvmSendTextInput(code)
+			setTypedId(id)
+			window.setTimeout(
+				() => setTypedId((cur) => (cur === id ? null : cur)),
+				1500
+			)
+			toastManager.add({
+				title: t('common:overview.otpCard.typedToKvm', {
+					defaultValue: 'Code typed to remote screen',
+				}),
+				type: 'success',
+			})
+		} catch (error) {
+			toastManager.add({
+				title: t('common:overview.otpCard.typeToKvmFailed', {
+					defaultValue: 'Failed to type code',
+				}),
+				description: error instanceof Error ? error.message : String(error),
+				type: 'error',
+			})
 		}
 	}
 
@@ -367,17 +458,137 @@ export function OverviewPage() {
 
 	const activeSend = isSharing || isTransporting
 	const activeRecv = isReceiving || isRecvTransporting
+	const isTransferIdle = !(activeSend || activeRecv)
+	const isTransferIdleRef = useRef(isTransferIdle)
+	isTransferIdleRef.current = isTransferIdle
+	const handleFilesSelectRef = useRef(handleFilesSelect)
+	handleFilesSelectRef.current = handleFilesSelect
+	const requestTabRef = useRef(requestTab)
+	requestTabRef.current = requestTab
+	const navigateRef = useRef(navigate)
+	navigateRef.current = navigate
+
+	useEffect(() => {
+		if (!IS_TAURI || IS_ANDROID || IS_IOS) return
+		let active = true
+		const stop = getCurrentWebview().onDragDropEvent(({ payload }) => {
+			if (!active) return
+			if (payload.type === 'enter' || payload.type === 'over') {
+				if (isTransferIdleRef.current) setIsDragOver(true)
+				return
+			}
+			if (payload.type === 'leave') {
+				setIsDragOver(false)
+				return
+			}
+			if (payload.type === 'drop') {
+				setIsDragOver(false)
+				if (isTransferIdleRef.current && payload.paths.length > 0) {
+					void handleFilesSelectRef.current(payload.paths).then(() => {
+						requestTabRef.current('send')
+						navigateRef.current('/transfer')
+					})
+				}
+			}
+		})
+		return () => {
+			active = false
+			void stop.then((unlisten) => unlisten()).catch(() => {})
+		}
+	}, [])
+
+	const enabledHostsCount = hostsSnapshot
+		? hostsSnapshot.entries.filter((e) => e.enabled).length
+		: null
 
 	return (
 		<div className="mx-auto w-full max-w-5xl flex-1 overflow-y-auto pb-6 pt-[calc(1.25rem+var(--safe-area-top))] pl-[calc(1rem+var(--safe-area-left))] pr-[calc(1rem+var(--safe-area-right))] sm:pl-[calc(1.5rem+var(--safe-area-left))] sm:pr-[calc(1.5rem+var(--safe-area-right))] space-y-5">
 			<div className="flex flex-wrap items-center justify-between gap-3">
-				<div>
+				<div className="space-y-1.5">
 					<h1 className="font-heading text-[22px] font-semibold tracking-[-0.02em] text-foreground">
 						{t('common:overview.title')}
 					</h1>
-					<p className="text-[13px] text-muted-foreground">
-						{t('common:overview.subtitle')}
-					</p>
+					<div className="flex flex-wrap items-center gap-2">
+						<p className="text-[13px] text-muted-foreground">
+							{t('common:overview.subtitle')}
+						</p>
+						{SHOW_KVM_SETTINGS && IS_TAURI ? (
+							<Link
+								to="/kvm"
+								className="inline-flex items-center gap-1.5 rounded-full border border-border/75 bg-muted/40 px-2.5 py-0.5 text-[11.5px] font-medium text-foreground hover:border-primary/50 hover:bg-muted/65 transition-colors"
+							>
+								<Monitor className="h-3 w-3 text-muted-foreground" />
+								<span
+									className={`h-1.5 w-1.5 rounded-full ${
+										kvmSession?.phase === 'controlling'
+											? 'bg-primary'
+											: kvmSession?.phase === 'controlled'
+												? 'bg-[#34c759] dark:bg-[#30d158]'
+												: kvmSession?.phase === 'connecting'
+													? 'bg-[#ff9500] dark:bg-[#ff9f0a] animate-pulse'
+													: 'bg-muted-foreground/40'
+									}`}
+								/>
+								<span>
+									{kvmSession?.phase === 'controlling'
+										? t('common:overview.status.kvmControlling', {
+												defaultValue: 'Controlling {{device}}',
+												device: kvmSession.peerName || '',
+											})
+										: kvmSession?.phase === 'controlled'
+											? t('common:overview.status.kvmControlled', {
+													defaultValue: 'Controlled by {{device}}',
+													device: kvmSession.peerName || '',
+												})
+											: kvmSession?.phase === 'connecting'
+												? t('common:overview.status.kvmConnecting', {
+														defaultValue: 'KVM connecting',
+													})
+												: `${t('common:nav.kvm')} · ${t(
+														'common:overview.status.kvmIdle',
+														{ defaultValue: 'Idle' }
+													)}`}
+								</span>
+							</Link>
+						) : null}
+						{IS_HOSTS_SUPPORTED && IS_TAURI && hostsSnapshot ? (
+							<Link
+								to="/hosts"
+								className="inline-flex items-center gap-1.5 rounded-full border border-border/75 bg-muted/40 px-2.5 py-0.5 text-[11.5px] font-medium text-foreground hover:border-primary/50 hover:bg-muted/65 transition-colors"
+								title={
+									hostsSnapshot.external_modified
+										? t('common:overview.status.hostsModified', {
+												defaultValue: 'Modified externally',
+											})
+										: undefined
+								}
+							>
+								<FileCode2 className="h-3 w-3 text-muted-foreground" />
+								<span>
+									{`${t('common:nav.hosts')} · ${t(
+										'common:overview.status.hostsCount',
+										{
+											defaultValue: '{{count}} active',
+											count: enabledHostsCount ?? 0,
+										}
+									)}`}
+								</span>
+								{hostsSnapshot.external_modified ? (
+									<>
+										<span
+											aria-hidden="true"
+											className="h-1.5 w-1.5 rounded-full bg-[#ff9500] dark:bg-[#ff9f0a]"
+										/>
+										<span className="sr-only">
+											{t('common:overview.status.hostsModified', {
+												defaultValue: 'Modified externally',
+											})}
+										</span>
+									</>
+								) : null}
+							</Link>
+						) : null}
+					</div>
 				</div>
 				<Button
 					type="button"
@@ -526,6 +737,28 @@ export function OverviewPage() {
 												</div>
 											</div>
 											<div className="flex items-center gap-1 shrink-0">
+												{kvmSession?.phase === 'controlling' ? (
+													<Button
+														type="button"
+														size="sm"
+														variant="outline"
+														onClick={() =>
+															void handleTypeOtp(item.id, item.code)
+														}
+														title={t('common:overview.otpCard.typeToKvm', {
+															defaultValue: 'Type to KVM',
+														})}
+													>
+														{typedId === item.id ? (
+															<Check className="h-3.5 w-3.5 mr-1" />
+														) : (
+															<Keyboard className="h-3.5 w-3.5 mr-1" />
+														)}
+														{t('common:overview.otpCard.typeToKvmShort', {
+															defaultValue: 'Type',
+														})}
+													</Button>
+												) : null}
 												<Button
 													type="button"
 													size="sm"
@@ -629,7 +862,23 @@ export function OverviewPage() {
 								</div>
 							</div>
 						) : (
-							<div className="flex-1 rounded-[14px] border border-dashed border-border/80 bg-muted/20 p-5 flex flex-col items-center justify-center text-center gap-3">
+							<div
+								data-drag-over={isDragOver ? 'true' : undefined}
+								onDragOver={(e) => {
+									e.preventDefault()
+									setIsDragOver(true)
+								}}
+								onDragLeave={() => setIsDragOver(false)}
+								onDrop={(e) => {
+									e.preventDefault()
+									setIsDragOver(false)
+								}}
+								className={`flex-1 rounded-[14px] border border-dashed p-5 flex flex-col items-center justify-center text-center gap-3 transition-colors ${
+									isDragOver
+										? 'border-primary bg-primary/[0.06] ring-2 ring-primary/25'
+										: 'border-border/80 bg-muted/20'
+								}`}
+							>
 								<div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/[0.1] text-primary ring-1 ring-primary/15">
 									<Upload className="h-5 w-5" />
 								</div>

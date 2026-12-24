@@ -167,7 +167,7 @@ export function WorkbenchTopTransferPill() {
 		<button
 			type="button"
 			onClick={() => navigate('/transfer')}
-			className="inline-flex items-center gap-2 rounded-full border border-border/80 bg-card/90 px-3 py-1 text-xs shadow-[0_1px_4px_rgba(0,0,0,0.08)] backdrop-blur-xl hover:border-primary/50 hover:bg-card transition-all cursor-pointer active:scale-[0.98]"
+			className="inline-flex items-center gap-2 rounded-full glass-overlay px-3 py-1 text-xs hover:border-primary/50 hover:bg-card/90 transition-all cursor-pointer active:scale-[0.98]"
 		>
 			<span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
 			<span className="max-w-[140px] truncate font-medium">{label}</span>

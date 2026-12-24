@@ -86,6 +86,7 @@ impl MailWatcherManager {
             .collect()
     }
 
+    #[allow(dead_code)]
     pub fn has_enabled_accounts(&self) -> bool {
         self.store.load().accounts.iter().any(|acc| acc.enabled)
     }

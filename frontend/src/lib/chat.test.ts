@@ -8,20 +8,28 @@ import {
 	buildSelectedMessagesCopyText,
 	CHAT_MAX_MESSAGES_PER_PEER,
 	CHAT_MAX_TEXT_BYTES,
+	CHAT_PAGE_SIZE,
 	chatConversationKey,
 	chatMessageSelectionKey,
 	computeAlertableChatTotalUnread,
 	computeAllChatTotalUnread,
 	computeChatTotalUnread,
+	extractQuoteExcerpt,
 	filterChatMessageList,
 	filterGroupMessageList,
+	findChatSearchMatches,
 	formatChatAttachmentLabel,
 	formatChatMessagePreview,
 	formatChatTimestamp,
+	formatQuotedReplyText,
 	getGroupDeliveryCounts,
 	getUtf8ByteLength,
+	groupMessagesByDate,
 	isChatConversationMuted,
+	isChatSearchShortcut,
+	mergeOlderMessagesPage,
 	normalizeMutedChatConversations,
+	parseChatMessageBlocks,
 	shouldSendOnKeyDown,
 	splitTextSegments,
 	toggleMutedChatConversation,
@@ -653,5 +661,186 @@ describe('group chat helpers', () => {
 			)
 			assert.ok(chunk.startsWith(`[Merged] (${idx + 1}/${chunked.length})\n`))
 		}
+	})
+
+	it('defines default pagination page size', () => {
+		assert.equal(CHAT_PAGE_SIZE, 50)
+	})
+
+	it('parses quote, fenced code, and text blocks safely without HTML', () => {
+		assert.deepEqual(parseChatMessageBlocks(''), [])
+
+		const parsed = parseChatMessageBlocks(
+			[
+				'> Alice: Check this snippet',
+				'> second line',
+				'',
+				'Here you go:',
+				'```ts',
+				'const a = 1',
+				'const b = 2',
+				'```',
+				'Done!',
+			].join('\n')
+		)
+		assert.deepEqual(parsed, [
+			{ type: 'quote', lines: ['Alice: Check this snippet', 'second line'] },
+			{ type: 'text', text: 'Here you go:' },
+			{ type: 'code', language: 'ts', code: 'const a = 1\nconst b = 2' },
+			{ type: 'text', text: 'Done!' },
+		])
+
+		// Unclosed trailing code fence still produces a code block.
+		assert.deepEqual(parseChatMessageBlocks('```\nline1\nline2'), [
+			{ type: 'code', language: null, code: 'line1\nline2' },
+		])
+
+		// Plain message with CRLF and no special blocks stays a single text block.
+		assert.deepEqual(parseChatMessageBlocks('hello\r\nworld'), [
+			{ type: 'text', text: 'hello\nworld' },
+		])
+	})
+
+	it('formats legacy-compatible quoted replies and extracts clean excerpts', () => {
+		assert.equal(extractQuoteExcerpt('  hello   world  '), 'hello world')
+		assert.equal(
+			extractQuoteExcerpt('> Old: nested\n\nActual message body'),
+			'Actual message body'
+		)
+		assert.equal(
+			extractQuoteExcerpt('> Only quote content'),
+			'Only quote content'
+		)
+		assert.equal(extractQuoteExcerpt('abcdef', 5), 'abcd…')
+		assert.equal(extractQuoteExcerpt('你好世界测试', 4), '你好世…')
+
+		assert.equal(
+			formatQuotedReplyText({
+				senderName: 'Alice',
+				excerpt: 'Hello team',
+				replyText: 'Sounds good!',
+			}),
+			'> Alice: Hello team\n\nSounds good!'
+		)
+		assert.equal(
+			formatQuotedReplyText({
+				senderName: '',
+				excerpt: 'Line 1\nLine 2',
+				replyText: 'Got it',
+			}),
+			'> Line 1\n> Line 2\n\nGot it'
+		)
+	})
+
+	it('groups consecutive messages by local calendar day', () => {
+		const now = new Date(2026, 11, 24, 15, 0, 0).getTime()
+		const older = new Date(2026, 11, 20, 10, 0, 0).getTime()
+		const yesterdayMorning = new Date(2026, 11, 23, 9, 0, 0).getTime()
+		const yesterdayNight = new Date(2026, 11, 23, 22, 0, 0).getTime()
+		const today = new Date(2026, 11, 24, 8, 30, 0).getTime()
+
+		const groups = groupMessagesByDate(
+			[
+				{ id: '1', createdAt: older },
+				{ id: '2', createdAt: yesterdayMorning },
+				{ id: '3', createdAt: yesterdayNight },
+				{ id: '4', createdAt: today },
+			],
+			now
+		)
+
+		assert.equal(groups.length, 3)
+		assert.equal(groups[0].kind, 'date')
+		assert.equal(groups[0].dateKey, '2026-12-20')
+		assert.deepEqual(
+			groups[0].messages.map((m) => m.id),
+			['1']
+		)
+		assert.equal(groups[1].kind, 'yesterday')
+		assert.equal(groups[1].dateKey, '2026-12-23')
+		assert.deepEqual(
+			groups[1].messages.map((m) => m.id),
+			['2', '3']
+		)
+		assert.equal(groups[2].kind, 'today')
+		assert.equal(groups[2].dateKey, '2026-12-24')
+		assert.deepEqual(
+			groups[2].messages.map((m) => m.id),
+			['4']
+		)
+		assert.deepEqual(groupMessagesByDate([], now), [])
+	})
+
+	it('finds case-insensitive search matches and detects Cmd/Ctrl+F shortcuts', () => {
+		const msgs = [
+			{ id: '1', direction: 'send' as const, text: 'Hello Dashbeam' },
+			{ id: '2', direction: 'receive' as const, text: 'Other note' },
+			{ id: '1', direction: 'receive' as const, text: 'dashbeam rules' },
+		]
+		assert.deepEqual(findChatSearchMatches(msgs, ''), [])
+		assert.deepEqual(findChatSearchMatches(msgs, '   '), [])
+		assert.deepEqual(findChatSearchMatches(msgs, 'DASH'), [
+			'send:1',
+			'receive:1',
+		])
+
+		assert.equal(
+			isChatSearchShortcut({
+				key: 'f',
+				metaKey: true,
+				ctrlKey: false,
+				shiftKey: false,
+				altKey: false,
+			}),
+			true
+		)
+		assert.equal(
+			isChatSearchShortcut({
+				key: 'F',
+				metaKey: false,
+				ctrlKey: true,
+				shiftKey: false,
+				altKey: false,
+			}),
+			true
+		)
+		assert.equal(
+			isChatSearchShortcut({
+				key: 'f',
+				metaKey: true,
+				ctrlKey: false,
+				shiftKey: true,
+				altKey: false,
+			}),
+			false
+		)
+		assert.equal(
+			isChatSearchShortcut({
+				key: 'k',
+				metaKey: true,
+				ctrlKey: false,
+				shiftKey: false,
+				altKey: false,
+			}),
+			false
+		)
+	})
+
+	it('prepends older paginated messages while deduplicating by direction and id', () => {
+		const merged = mergeOlderMessagesPage(
+			[
+				{ id: 'm2', direction: 'send' as const, text: 'two' },
+				{ id: 'm3', direction: 'receive' as const, text: 'three' },
+			],
+			[
+				{ id: 'm1', direction: 'send' as const, text: 'one' },
+				{ id: 'm2', direction: 'send' as const, text: 'two dup' },
+				{ id: 'm2', direction: 'receive' as const, text: 'two recv' },
+			]
+		)
+		assert.deepEqual(
+			merged.map((m) => `${m.direction}:${m.id}`),
+			['send:m1', 'receive:m2', 'send:m2', 'receive:m3']
+		)
 	})
 })

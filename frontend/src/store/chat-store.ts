@@ -2,13 +2,15 @@ import { create } from 'zustand'
 import {
 	applyIncomingChatUpdate,
 	applyIncomingGroupChatUpdate,
-	buildChatSummaryFromMessages as buildSummaryFromMessages,
 	buildGroupSummaryFromMessages,
+	buildChatSummaryFromMessages as buildSummaryFromMessages,
+	CHAT_PAGE_SIZE,
 	computeAllChatTotalUnread,
 	filterChatMessageList,
 	filterGroupMessageList,
-	upsertChatMessageList as upsertMessageList,
+	mergeOlderMessagesPage,
 	upsertGroupMessageList,
+	upsertChatMessageList as upsertMessageList,
 } from '@/lib/chat'
 import {
 	addChatGroupMembers,
@@ -29,9 +31,9 @@ import {
 	type GroupMemberDeliveryStatus,
 	leaveChatGroup,
 	listChatGroups,
-	listChatMessages,
+	listChatMessagesPage,
 	listChatSummaries,
-	listGroupMessages,
+	listGroupMessagesPage,
 	markChatRead,
 	markGroupRead as markGroupReadApi,
 	recordChatAttachmentMessage,
@@ -74,9 +76,13 @@ interface ChatState {
 	summariesByPeer: Record<string, ChatConversationSummary>
 	messagesByPeer: Record<string, ChatMessageRecord[]>
 	loadedPeers: Record<string, boolean>
+	hasMoreByPeer: Record<string, boolean>
+	loadingMoreByPeer: Record<string, boolean>
 	groupsById: Record<string, ChatGroupSummary>
 	groupMessagesById: Record<string, ChatGroupMessageRecord[]>
 	loadedGroups: Record<string, boolean>
+	hasMoreByGroup: Record<string, boolean>
+	loadingMoreByGroup: Record<string, boolean>
 	selectedConversation: SelectedConversation
 	selectedPeerId: string | null
 	activeViewPeerId: string | null
@@ -89,7 +95,9 @@ interface ChatState {
 	setActiveViewPeer: (peerEndpointId: string | null) => void
 	setActiveViewGroup: (groupId: string | null) => void
 	loadMessages: (peerEndpointId: string) => Promise<void>
+	loadMoreMessages: (peerEndpointId: string) => Promise<number>
 	loadGroupMessages: (groupId: string) => Promise<void>
+	loadMoreGroupMessages: (groupId: string) => Promise<number>
 	markRead: (peerEndpointId: string) => Promise<void>
 	markGroupRead: (groupId: string) => Promise<void>
 	sendMessage: (
@@ -178,9 +186,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
 	summariesByPeer: {},
 	messagesByPeer: {},
 	loadedPeers: {},
+	hasMoreByPeer: {},
+	loadingMoreByPeer: {},
 	groupsById: {},
 	groupMessagesById: {},
 	loadedGroups: {},
+	hasMoreByGroup: {},
+	loadingMoreByGroup: {},
 	selectedConversation: null,
 	selectedPeerId: null,
 	activeViewPeerId: null,
@@ -301,12 +313,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
 	loadMessages: async (peerEndpointId) => {
 		const peer = normalizePeer(peerEndpointId)
-		const messages = await listChatMessages(peer)
+		const page = await listChatMessagesPage(peer, { limit: CHAT_PAGE_SIZE })
+		const messages = page.items
 		set((state) => {
 			const summariesByPeer = { ...state.summariesByPeer }
+			const prevSummary = summariesByPeer[peer]
 			const rebuilt = buildSummaryFromMessages(peer, messages)
 			if (rebuilt) {
-				summariesByPeer[peer] = rebuilt
+				summariesByPeer[peer] = page.hasMore
+					? {
+							...rebuilt,
+							totalCount: Math.max(
+								rebuilt.totalCount,
+								prevSummary?.totalCount ?? 0
+							),
+							unreadCount: Math.max(
+								rebuilt.unreadCount,
+								prevSummary?.unreadCount ?? 0
+							),
+						}
+					: rebuilt
 			} else {
 				delete summariesByPeer[peer]
 			}
@@ -319,6 +345,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 					...state.loadedPeers,
 					[peer]: true,
 				},
+				hasMoreByPeer: {
+					...state.hasMoreByPeer,
+					[peer]: page.hasMore,
+				},
+				loadingMoreByPeer: {
+					...state.loadingMoreByPeer,
+					[peer]: false,
+				},
 				summariesByPeer,
 				totalUnread: computeAllChatTotalUnread(
 					summariesByPeer,
@@ -328,16 +362,110 @@ export const useChatStore = create<ChatState>((set, get) => ({
 		})
 	},
 
+	loadMoreMessages: async (peerEndpointId) => {
+		const peer = normalizePeer(peerEndpointId)
+		const stateBefore = get()
+		if (
+			!stateBefore.hasMoreByPeer[peer] ||
+			stateBefore.loadingMoreByPeer[peer]
+		) {
+			return 0
+		}
+		const current = stateBefore.messagesByPeer[peer] ?? []
+		const oldest = current[0]
+		if (!oldest) return 0
+
+		set((state) => ({
+			loadingMoreByPeer: {
+				...state.loadingMoreByPeer,
+				[peer]: true,
+			},
+		}))
+
+		try {
+			const page = await listChatMessagesPage(peer, {
+				limit: CHAT_PAGE_SIZE,
+				beforeCreatedAt: oldest.createdAt,
+				beforeId: oldest.id,
+			})
+			let addedCount = 0
+			set((state) => {
+				const existing = state.messagesByPeer[peer] ?? []
+				const merged = mergeOlderMessagesPage(existing, page.items)
+				addedCount = merged.length - existing.length
+				const summariesByPeer = { ...state.summariesByPeer }
+				const prevSummary = summariesByPeer[peer]
+				const rebuilt = buildSummaryFromMessages(peer, merged)
+				if (rebuilt) {
+					summariesByPeer[peer] = page.hasMore
+						? {
+								...rebuilt,
+								totalCount: Math.max(
+									rebuilt.totalCount,
+									prevSummary?.totalCount ?? 0
+								),
+								unreadCount: Math.max(
+									rebuilt.unreadCount,
+									prevSummary?.unreadCount ?? 0
+								),
+							}
+						: rebuilt
+				}
+				return {
+					messagesByPeer: {
+						...state.messagesByPeer,
+						[peer]: merged,
+					},
+					hasMoreByPeer: {
+						...state.hasMoreByPeer,
+						[peer]: page.hasMore,
+					},
+					loadingMoreByPeer: {
+						...state.loadingMoreByPeer,
+						[peer]: false,
+					},
+					summariesByPeer,
+					totalUnread: computeAllChatTotalUnread(
+						summariesByPeer,
+						state.groupsById
+					),
+				}
+			})
+			return addedCount
+		} catch (error) {
+			console.error('Failed to load earlier chat messages:', error)
+			set((state) => ({
+				loadingMoreByPeer: {
+					...state.loadingMoreByPeer,
+					[peer]: false,
+				},
+			}))
+			return 0
+		}
+	},
+
 	loadGroupMessages: async (groupId) => {
-		const messages = await listGroupMessages(groupId)
+		const page = await listGroupMessagesPage(groupId, { limit: CHAT_PAGE_SIZE })
+		const messages = page.items
 		set((state) => {
 			const groupsById = { ...state.groupsById }
-			const existingGroup = groupsById[groupId]?.group
+			const prevSummary = groupsById[groupId]
+			const existingGroup = prevSummary?.group
 			if (existingGroup) {
-				groupsById[groupId] = buildGroupSummaryFromMessages(
-					existingGroup,
-					messages
-				)
+				const rebuilt = buildGroupSummaryFromMessages(existingGroup, messages)
+				groupsById[groupId] = page.hasMore
+					? {
+							...rebuilt,
+							totalCount: Math.max(
+								rebuilt.totalCount,
+								prevSummary?.totalCount ?? 0
+							),
+							unreadCount: Math.max(
+								rebuilt.unreadCount,
+								prevSummary?.unreadCount ?? 0
+							),
+						}
+					: rebuilt
 			}
 			return {
 				groupMessagesById: {
@@ -348,6 +476,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 					...state.loadedGroups,
 					[groupId]: true,
 				},
+				hasMoreByGroup: {
+					...state.hasMoreByGroup,
+					[groupId]: page.hasMore,
+				},
+				loadingMoreByGroup: {
+					...state.loadingMoreByGroup,
+					[groupId]: false,
+				},
 				groupsById,
 				totalUnread: computeAllChatTotalUnread(
 					state.summariesByPeer,
@@ -355,6 +491,88 @@ export const useChatStore = create<ChatState>((set, get) => ({
 				),
 			}
 		})
+	},
+
+	loadMoreGroupMessages: async (groupId) => {
+		const stateBefore = get()
+		if (
+			!stateBefore.hasMoreByGroup[groupId] ||
+			stateBefore.loadingMoreByGroup[groupId]
+		) {
+			return 0
+		}
+		const current = stateBefore.groupMessagesById[groupId] ?? []
+		const oldest = current[0]
+		if (!oldest) return 0
+
+		set((state) => ({
+			loadingMoreByGroup: {
+				...state.loadingMoreByGroup,
+				[groupId]: true,
+			},
+		}))
+
+		try {
+			const page = await listGroupMessagesPage(groupId, {
+				limit: CHAT_PAGE_SIZE,
+				beforeCreatedAt: oldest.createdAt,
+				beforeId: oldest.id,
+			})
+			let addedCount = 0
+			set((state) => {
+				const existing = state.groupMessagesById[groupId] ?? []
+				const merged = mergeOlderMessagesPage(existing, page.items)
+				addedCount = merged.length - existing.length
+				const groupsById = { ...state.groupsById }
+				const prevSummary = groupsById[groupId]
+				const existingGroup = prevSummary?.group
+				if (existingGroup) {
+					const rebuilt = buildGroupSummaryFromMessages(existingGroup, merged)
+					groupsById[groupId] = page.hasMore
+						? {
+								...rebuilt,
+								totalCount: Math.max(
+									rebuilt.totalCount,
+									prevSummary?.totalCount ?? 0
+								),
+								unreadCount: Math.max(
+									rebuilt.unreadCount,
+									prevSummary?.unreadCount ?? 0
+								),
+							}
+						: rebuilt
+				}
+				return {
+					groupMessagesById: {
+						...state.groupMessagesById,
+						[groupId]: merged,
+					},
+					hasMoreByGroup: {
+						...state.hasMoreByGroup,
+						[groupId]: page.hasMore,
+					},
+					loadingMoreByGroup: {
+						...state.loadingMoreByGroup,
+						[groupId]: false,
+					},
+					groupsById,
+					totalUnread: computeAllChatTotalUnread(
+						state.summariesByPeer,
+						groupsById
+					),
+				}
+			})
+			return addedCount
+		} catch (error) {
+			console.error('Failed to load earlier group messages:', error)
+			set((state) => ({
+				loadingMoreByGroup: {
+					...state.loadingMoreByGroup,
+					[groupId]: false,
+				},
+			}))
+			return 0
+		}
 	},
 
 	markRead: async (peerEndpointId) => {
@@ -586,6 +804,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
 			delete groupMessagesById[groupId]
 			const loadedGroups = { ...state.loadedGroups }
 			delete loadedGroups[groupId]
+			const hasMoreByGroup = { ...state.hasMoreByGroup }
+			delete hasMoreByGroup[groupId]
+			const loadingMoreByGroup = { ...state.loadingMoreByGroup }
+			delete loadingMoreByGroup[groupId]
 			const isSelected =
 				state.selectedConversation?.kind === 'group' &&
 				state.selectedConversation.id === groupId
@@ -593,6 +815,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
 				groupsById,
 				groupMessagesById,
 				loadedGroups,
+				hasMoreByGroup,
+				loadingMoreByGroup,
 				selectedConversation: isSelected ? null : state.selectedConversation,
 				activeViewGroupId:
 					state.activeViewGroupId === groupId ? null : state.activeViewGroupId,
@@ -1053,6 +1277,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 					...state.loadedPeers,
 					[peer]: true,
 				},
+				hasMoreByPeer: {
+					...state.hasMoreByPeer,
+					[peer]: false,
+				},
+				loadingMoreByPeer: {
+					...state.loadingMoreByPeer,
+					[peer]: false,
+				},
 				summariesByPeer,
 				totalUnread: computeAllChatTotalUnread(
 					summariesByPeer,
@@ -1079,6 +1311,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 				loadedGroups: {
 					...state.loadedGroups,
 					[groupId]: true,
+				},
+				hasMoreByGroup: {
+					...state.hasMoreByGroup,
+					[groupId]: false,
+				},
+				loadingMoreByGroup: {
+					...state.loadingMoreByGroup,
+					[groupId]: false,
 				},
 				groupsById,
 				totalUnread: computeAllChatTotalUnread(

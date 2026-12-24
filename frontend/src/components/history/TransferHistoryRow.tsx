@@ -3,6 +3,7 @@ import {
 	ArrowUpFromLine,
 	ChevronDown,
 	ExternalLink,
+	RotateCcw,
 	Trash2,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -11,6 +12,7 @@ import { deviceTypeIcon } from '@/lib/device-icon'
 import { canOpenTransfer } from '@/lib/history-open-target'
 import { formatReceiveSavePath } from '@/lib/receive-save-path'
 import {
+	canRetryTransfer,
 	formatTransferDuration,
 	formatTransferSpeed,
 	resolvePeerLabel,
@@ -82,6 +84,7 @@ export function TransferHistoryRow({
 	onRemove,
 	onOpen,
 	onClearTempData,
+	onRetry,
 	isBusy,
 }: {
 	record: TransferRecord
@@ -90,6 +93,7 @@ export function TransferHistoryRow({
 	onRemove: (record: TransferRecord) => void
 	onOpen: (record: TransferRecord) => void
 	onClearTempData: (id: string) => void
+	onRetry?: (record: TransferRecord) => void
 	isBusy: boolean
 }) {
 	const { t } = useTranslation()
@@ -124,6 +128,7 @@ export function TransferHistoryRow({
 	// read two ways on Android.
 	const savePath = formatReceiveSavePath(record.savePath)
 	const canOpen = canOpenTransfer(record)
+	const canRetry = Boolean(onRetry && canRetryTransfer(record))
 
 	// Render order matters: the delete button rides the trailing edge of
 	// whichever entry lands last.
@@ -257,6 +262,21 @@ export function TransferHistoryRow({
 								{t('common:history.temp.clearSized', {
 									size: formatFileSize(tempData.sizeBytes),
 								})}
+							</Button>
+						)}
+						{canRetry && (
+							<Button
+								variant="outline"
+								size="xs"
+								disabled={isBusy}
+								onClick={() => onRetry?.(record)}
+							>
+								<RotateCcw />
+								{t(
+									isSend
+										? 'common:history.row.resend'
+										: 'common:history.row.retry'
+								)}
 							</Button>
 						)}
 						{canOpen && (

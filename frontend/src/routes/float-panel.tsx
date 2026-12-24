@@ -3,27 +3,34 @@ import {
 	ArrowUpRight,
 	Clipboard,
 	FileUp,
+	Keyboard,
 	Link2,
 	MessageCircle,
 	Monitor,
+	ScreenShare,
 	UploadCloud,
 	X,
 	Zap,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from '@/i18n'
+import type { FloatRoute } from '@/lib/floating-ball'
 import { useFloatingWindow } from '@/lib/floating-ball-api'
-import { IS_WINDOWS } from '@/lib/platform'
-import { floatingDropPoint } from './float-coordinates'
+import {
+	IS_HOSTS_SUPPORTED,
+	IS_WINDOWS,
+	SHOW_KVM_SETTINGS,
+} from '@/lib/platform'
 import { openDialog } from '@/lib/platform-api'
+import { floatingDropPoint } from './float-coordinates'
 import {
 	act,
 	CodeButton,
 	percent,
 	run,
 	TransferDetail,
-	useNativeDrop,
 	useDeadline,
+	useNativeDrop,
 } from './float-shared'
 import './float-windows.css'
 
@@ -147,6 +154,13 @@ export function FloatPanelPage() {
 		}
 	}
 	const { devices, transfer, otp, kvm } = snapshot
+	const navItems: Array<readonly [FloatRoute, string]> = [
+		['/transfer', 'nav.transfer'],
+		['/otp', 'nav.mailbox'],
+		...(SHOW_KVM_SETTINGS ? ([['/kvm', 'nav.kvm']] as const) : []),
+		...(IS_HOSTS_SUPPORTED ? ([['/hosts', 'nav.hosts']] as const) : []),
+		['/settings', 'nav.settings'],
+	]
 	return (
 		<main
 			className="fb-panel"
@@ -305,6 +319,24 @@ export function FloatPanelPage() {
 										)}
 									</small>
 								</div>
+								{SHOW_KVM_SETTINGS && device.online && (
+									<button
+										type="button"
+										className="fb-icon"
+										title={t('floatingBall.panel.kvmSwitch', {
+											defaultValue: 'Switch KVM screen',
+										})}
+										aria-label={`${device.name}: ${t(
+											'floatingBall.panel.kvmSwitch',
+											{
+												defaultValue: 'Switch KVM screen',
+											}
+										)}`}
+										onClick={() => act({ type: 'kvm-switch', peer: device.id })}
+									>
+										<ScreenShare size={15} />
+									</button>
+								)}
 								<button
 									type="button"
 									className="fb-icon"
@@ -343,11 +375,33 @@ export function FloatPanelPage() {
 						{otp && otp.expiresAt > Date.now() ? (
 							<div className="fb-card fb-copy">
 								<small>{otp.service}</small>
-								<CodeButton
-									key={`${otp.id}-${panelVisible}-${placement.privacy}`}
-									otp={otp}
-									privacy={placement.privacy}
-								/>
+								<div className="fb-otp-row">
+									<CodeButton
+										key={`${otp.id}-${panelVisible}-${placement.privacy}`}
+										otp={otp}
+										privacy={placement.privacy}
+									/>
+									{kvm?.role === 'controlling' && (
+										<button
+											type="button"
+											className="fb-chip fb-accent fb-otp-type"
+											title={t('floatingBall.capsule.typeToKvm', {
+												defaultValue: 'Type to KVM',
+											})}
+											aria-label={t('floatingBall.capsule.typeToKvm', {
+												defaultValue: 'Type to KVM',
+											})}
+											onClick={() => act({ type: 'kvm-type-otp', id: otp.id })}
+										>
+											<Keyboard size={12} />
+											<span>
+												{t('floatingBall.capsule.typeToKvmShort', {
+													defaultValue: 'Type',
+												})}
+											</span>
+										</button>
+									)}
+								</div>
 							</div>
 						) : (
 							<p className="fb-empty">{t('floatingBall.panel.noOtp')}</p>
@@ -403,13 +457,7 @@ export function FloatPanelPage() {
 						)}
 					</div>
 					<nav className="fb-nav">
-						{(
-							[
-								['/transfer', 'nav.transfer'],
-								['/otp', 'nav.mailbox'],
-								['/settings', 'nav.settings'],
-							] as const
-						).map(([route, label]) => (
+						{navItems.map(([route, label]) => (
 							<button
 								key={route}
 								type="button"

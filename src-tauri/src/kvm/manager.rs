@@ -14,8 +14,8 @@ use engine::{
     inspect_connection_link, read_kvm_message, short_fingerprint_from_endpoint_id,
     write_kvm_message, KvmControlMessage, KvmEdge, KvmIncomingConnection, KvmInputEvent,
     KvmLinkQuality, KvmOs, KvmScreenMetrics, KvmTransportPath, NodeService, PairedDeviceInfo,
-    KVM_KEEPALIVE_INTERVAL_MS, KVM_MAX_INPUT_BATCH_LEN, KVM_PROTOCOL_VERSION,
-    KVM_WATCHDOG_TIMEOUT_MS,
+    KVM_KEEPALIVE_INTERVAL_MS, KVM_MAX_INPUT_BATCH_LEN, KVM_MAX_TEXT_INPUT_BYTES,
+    KVM_PROTOCOL_VERSION, KVM_WATCHDOG_TIMEOUT_MS,
 };
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter as _};
@@ -208,10 +208,53 @@ struct KvmMutableState {
 pub struct KvmManager {
     app: AppHandle,
     store: KvmConfigStore,
+    persist_lock: AsyncMutex<()>,
     node: AsyncMutex<Option<Arc<NodeService>>>,
     state: StdMutex<KvmMutableState>,
     capture_state: Arc<StdMutex<CaptureRuntimeState>>,
     clipboard_guard: Arc<StdMutex<ClipboardSyncGuard>>,
+}
+
+/// Validates a UTF-8 text payload before queuing it as `KvmInputEvent::TextInput`.
+/// Rejects empty strings and payloads exceeding the protocol cap while preserving exact text.
+pub fn validate_text_input(text: &str) -> Result<String, String> {
+    if text.is_empty() {
+        return Err("Text input cannot be empty".to_string());
+    }
+    if text.len() > KVM_MAX_TEXT_INPUT_BYTES {
+        return Err(format!(
+            "Text input exceeds {KVM_MAX_TEXT_INPUT_BYTES} UTF-8 bytes"
+        ));
+    }
+    Ok(text.to_string())
+}
+
+fn take_text_input_tx(
+    state: &StdMutex<KvmMutableState>,
+) -> Result<mpsc::UnboundedSender<ControllerSignal>, String> {
+    let st = state.lock().unwrap_or_else(|e| e.into_inner());
+    if st.session.phase != KvmSessionPhase::Controlling {
+        return Err("KVM is not actively controlling a remote screen".to_string());
+    }
+    st.controller_signal_tx
+        .clone()
+        .ok_or_else(|| "KVM controller capture loop is not active".to_string())
+}
+
+async fn persist_config_snapshot(
+    store: &KvmConfigStore,
+    persist_lock: &AsyncMutex<()>,
+    state: &StdMutex<KvmMutableState>,
+) -> Result<(), String> {
+    let _persist_guard = persist_lock.lock().await;
+    let snapshot = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.config.clone()
+    };
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || store.save(&snapshot))
+        .await
+        .map_err(|e| format!("failed to join KVM config save task: {e}"))?
 }
 
 impl KvmManager {
@@ -225,6 +268,7 @@ impl KvmManager {
         Arc::new(Self {
             app,
             store,
+            persist_lock: AsyncMutex::new(()),
             node: AsyncMutex::new(None),
             state: StdMutex::new(KvmMutableState {
                 config,
@@ -240,6 +284,10 @@ impl KvmManager {
             capture_state: Arc::new(StdMutex::new(cap_state)),
             clipboard_guard: Arc::new(StdMutex::new(ClipboardSyncGuard::new())),
         })
+    }
+
+    async fn persist_current_config(&self) -> Result<(), String> {
+        persist_config_snapshot(&self.store, &self.persist_lock, &self.state).await
     }
 
     /// Attaches the DashBeam `NodeService` once initialized and starts any
@@ -456,8 +504,8 @@ impl KvmManager {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.config.preferences = sanitized.clone();
             st.runtime_error = None;
-            self.store.save(&st.config)?;
         }
+        self.persist_current_config().await?;
         {
             let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
             cap.update_preferences(sanitized);
@@ -492,8 +540,8 @@ impl KvmManager {
             if let Some(en) = enabled {
                 entry.enabled = en;
             }
-            self.store.save(&st.config)?;
         }
+        self.persist_current_config().await?;
 
         let snapshot = self.broadcast_state().await;
         Ok(snapshot)
@@ -535,7 +583,6 @@ impl KvmManager {
         let disconnect_handle = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             trust::revoke_trusted_controller(&mut st.config, &peer_id);
-            self.store.save(&st.config)?;
 
             if st
                 .active_controlled
@@ -548,9 +595,13 @@ impl KvmManager {
             }
         };
 
+        let save_res = self.persist_current_config().await;
+
         if let Some(handle) = disconnect_handle {
             cancel_controlled_handle_gracefully(handle, 403, "kvm trust revoked".to_string());
         }
+
+        save_res?;
 
         let snapshot = self.broadcast_state().await;
         Ok(snapshot)
@@ -573,11 +624,26 @@ impl KvmManager {
         }
     }
 
+    pub async fn send_text_input(&self, text: String) -> Result<(), String> {
+        let validated = validate_text_input(&text)?;
+        let tx = take_text_input_tx(&self.state)?;
+        tx.send(ControllerSignal::ForwardInput(KvmInputEvent::TextInput {
+            text: validated,
+        }))
+        .map_err(|_| "KVM controller channel is closed".to_string())
+    }
+
     pub async fn release_control(self: &Arc<Self>) -> Result<KvmStateSnapshot, String> {
         // Controller side: send release signal & immediately drop local cursor suppression.
         // Controlled side (Option A): explicitly notify the controller and pause
         // Controlled receiving so the remote controller cannot silently auto-reconnect.
-        let (controller_tx, controlled_handle, updated_prefs, paused_controlled_mode) = {
+        let (
+            controller_tx,
+            controlled_handle,
+            updated_prefs,
+            paused_controlled_mode,
+            needs_persist,
+        ) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cap) = st.capture_handle.as_ref() {
                 cap.set_suppressed(false, None);
@@ -585,10 +651,11 @@ impl KvmManager {
             let controlled = st.active_controlled.take();
             let mut updated_prefs = None;
             let mut paused_controlled_mode = false;
+            let mut needs_persist = false;
             if let Some(ref handle) = controlled {
                 let was_controlled_role = st.config.preferences.role == KvmRole::Controlled;
                 if apply_host_manual_disconnect_policy(&mut st.config.preferences, handle.peer_os) {
-                    let _ = self.store.save(&st.config);
+                    needs_persist = true;
                     updated_prefs = Some(st.config.preferences.clone());
                     paused_controlled_mode = was_controlled_role;
                 }
@@ -598,8 +665,13 @@ impl KvmManager {
                 controlled,
                 updated_prefs,
                 paused_controlled_mode,
+                needs_persist,
             )
         };
+
+        if needs_persist {
+            let _ = self.persist_current_config().await;
+        }
 
         {
             let mut cap = self.capture_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1618,8 +1690,8 @@ impl KvmManager {
                 });
             entry.screen = peer_screen;
             entry.authorized = true;
-            let _ = self.store.save(&st.config);
         }
+        let _ = self.persist_current_config().await;
         self.refresh_canvas_snapshot().await;
 
         let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<KvmControlMessage>();
@@ -1662,11 +1734,11 @@ impl KvmManager {
                             } else {
                                 None
                             };
-                            if edge_offset.is_some() {
-                                let _ = mgr_reader.store.save(&st.config);
-                            }
                             (edge_offset, st.controller_signal_tx.clone())
                         };
+                        if layout_edge_offset.is_some() {
+                            let _ = mgr_reader.persist_current_config().await;
+                        }
                         if let Some(tx) = signal_tx {
                             let _ = tx.send(ControllerSignal::RemoteMetricsUpdated {
                                 remote_id: peer_id_for_reader.clone(),
@@ -2065,13 +2137,15 @@ impl KvmManager {
         };
 
         if already_trusted {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            trust::touch_trusted_controller(
-                &mut st.config,
-                &incoming.peer_endpoint_id,
-                now_epoch_ms(),
-            );
-            let _ = self.store.save(&st.config);
+            {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                trust::touch_trusted_controller(
+                    &mut st.config,
+                    &incoming.peer_endpoint_id,
+                    now_epoch_ms(),
+                );
+            }
+            let _ = self.persist_current_config().await;
         } else {
             let (resp_tx, resp_rx) = oneshot::channel::<AuthDecision>();
             let req_dto = KvmPendingAuthRequestDto {
@@ -2148,8 +2222,8 @@ impl KvmManager {
                         &fingerprint,
                         now_epoch_ms(),
                     );
-                    let _ = self.store.save(&st.config);
                 }
+                let _ = self.persist_current_config().await;
                 self.broadcast_state().await;
             }
         }
@@ -3180,687 +3254,5 @@ fn now_epoch_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn coalesces_consecutive_pointer_moves_only() {
-        let mut batch = Vec::new();
-        push_coalesced_input(
-            &mut batch,
-            KvmInputEvent::PointerDelta { dx: 3.0, dy: -2.0 },
-        );
-        push_coalesced_input(&mut batch, KvmInputEvent::PointerDelta { dx: 5.0, dy: 4.0 });
-        push_coalesced_input(
-            &mut batch,
-            KvmInputEvent::MouseButton {
-                button: engine::KvmMouseButton::Left,
-                pressed: true,
-            },
-        );
-        push_coalesced_input(&mut batch, KvmInputEvent::PointerDelta { dx: 1.0, dy: 1.0 });
-
-        assert_eq!(batch.len(), 3);
-        assert_eq!(batch[0], KvmInputEvent::PointerDelta { dx: 8.0, dy: 2.0 });
-        assert_eq!(batch[2], KvmInputEvent::PointerDelta { dx: 1.0, dy: 1.0 });
-    }
-
-    #[test]
-    fn corner_dead_zone_blocks_edge_crossing_and_center_allows_it() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut cap = CaptureRuntimeState::new();
-        cap.preferences.enabled = true;
-        cap.preferences.role = KvmRole::Controller;
-        cap.preferences.edge_dwell_ms = 0;
-        cap.preferences.corner_dead_zone_px = 48;
-        cap.local_rect = ScreenRect {
-            id: "local".to_string(),
-            x: 0,
-            y: 0,
-            width: 1512,
-            height: 982,
-        };
-        cap.remotes.push(RemoteCanvasSnapshot {
-            id: "win-1".to_string(),
-            name: "Win Desktop".to_string(),
-            os: KvmOs::Windows,
-            edge: KvmEdge::Right,
-            remote_rect: ScreenRect {
-                id: "win-1".to_string(),
-                x: 1512,
-                y: 0,
-                width: 1707,
-                height: 960,
-            },
-            online: true,
-            enabled: true,
-        });
-        let shared = Arc::new(StdMutex::new(cap));
-        let suppression = backend::CaptureSuppressionState::new_for_test(false);
-
-        // Corner dead-zone (y=18 < 48): must NOT trigger crossing
-        let swallowed = handle_captured_event(
-            &shared,
-            &suppression,
-            &tx,
-            KvmCapturedEvent::PointerMove {
-                x: 1511.5,
-                y: 18.0,
-                dx: 5.0,
-                dy: 0.0,
-            },
-        );
-        assert!(!swallowed);
-        assert!(rx.try_recv().is_err());
-
-        // Safe mid-seam (y=490): triggers CrossToRemote immediately with dwell=0
-        let _ = handle_captured_event(
-            &shared,
-            &suppression,
-            &tx,
-            KvmCapturedEvent::PointerMove {
-                x: 1511.5,
-                y: 490.0,
-                dx: 5.0,
-                dy: 0.0,
-            },
-        );
-        match rx.try_recv().expect("expected CrossToRemote") {
-            ControllerSignal::CrossToRemote {
-                remote_id, edge, ..
-            } => {
-                assert_eq!(remote_id, "win-1");
-                assert_eq!(edge, KvmEdge::Right);
-            }
-            _ => panic!("expected CrossToRemote signal"),
-        }
-    }
-
-    #[test]
-    fn panic_hotkey_immediately_clears_active_remote_and_emits_release() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut cap = CaptureRuntimeState::new();
-        cap.preferences.enabled = true;
-        cap.preferences.role = KvmRole::Controller;
-        cap.active_remote = Some(ActiveRemoteTrack {
-            remote_id: "win-1".to_string(),
-            remote_os: KvmOs::Windows,
-            edge_on_local: KvmEdge::Right,
-            remote_rect: ScreenRect {
-                id: "win-1".to_string(),
-                x: 1512,
-                y: 0,
-                width: 1707,
-                height: 960,
-            },
-            virtual_x: 1900.0,
-            virtual_y: 400.0,
-        });
-        cap.held_local_keys =
-            HashSet::from([keymap::HID_LCTRL, keymap::HID_LALT, keymap::HID_LSHIFT]);
-        let shared = Arc::new(StdMutex::new(cap));
-        let suppression = backend::CaptureSuppressionState::new_for_test(true);
-
-        let swallowed = handle_captured_event(
-            &shared,
-            &suppression,
-            &tx,
-            KvmCapturedEvent::Key {
-                hid_usage: keymap::HID_ESCAPE,
-                pressed: true,
-                repeat: false,
-            },
-        );
-        assert!(swallowed);
-        assert!(!suppression.is_suppressed());
-        assert!(shared.lock().unwrap().active_remote.is_none());
-        assert!(matches!(
-            rx.try_recv().expect("expected PanicRelease"),
-            ControllerSignal::PanicRelease
-        ));
-    }
-
-    #[test]
-    fn return_to_local_synchronously_clears_suppression_and_active_remote() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut cap = CaptureRuntimeState::new();
-        cap.preferences.enabled = true;
-        cap.preferences.role = KvmRole::Controller;
-        cap.preferences.corner_dead_zone_px = 48;
-        cap.local_rect = ScreenRect {
-            id: "local".to_string(),
-            x: 0,
-            y: 0,
-            width: 1512,
-            height: 982,
-        };
-        cap.active_remote = Some(ActiveRemoteTrack {
-            remote_id: "win-1".to_string(),
-            remote_os: KvmOs::Windows,
-            edge_on_local: KvmEdge::Right,
-            remote_rect: ScreenRect {
-                id: "win-1".to_string(),
-                x: 1512,
-                y: 0,
-                width: 1707,
-                height: 960,
-            },
-            virtual_x: 1518.0,
-            virtual_y: 400.0,
-        });
-        let shared = Arc::new(StdMutex::new(cap));
-        let suppression = backend::CaptureSuppressionState::new_for_test(true);
-
-        let swallowed = handle_captured_event(
-            &shared,
-            &suppression,
-            &tx,
-            KvmCapturedEvent::PointerMove {
-                x: 756.0,
-                y: 491.0,
-                dx: -12.0,
-                dy: 0.0,
-            },
-        );
-        assert!(swallowed);
-        assert!(!suppression.is_suppressed());
-        assert!(shared.lock().unwrap().active_remote.is_none());
-        match rx.try_recv().expect("expected ReturnToLocal") {
-            ControllerSignal::ReturnToLocal {
-                remote_id, edge, ..
-            } => {
-                assert_eq!(remote_id, "win-1");
-                assert_eq!(edge, KvmEdge::Right);
-            }
-            _ => panic!("expected ReturnToLocal signal"),
-        }
-    }
-
-    #[test]
-    fn relay_policy_and_session_link_refresh_rules() {
-        assert!(should_disconnect_for_relay_policy(
-            KvmTransportPath::Relay,
-            false
-        ));
-        assert!(!should_disconnect_for_relay_policy(
-            KvmTransportPath::Relay,
-            true
-        ));
-        assert!(!should_disconnect_for_relay_policy(
-            KvmTransportPath::Direct,
-            false
-        ));
-        assert!(!should_disconnect_for_relay_policy(
-            KvmTransportPath::Offline,
-            false
-        ));
-
-        let base = KvmActiveSessionStatus {
-            phase: KvmSessionPhase::Controlling,
-            peer_id: Some("peer-1".to_string()),
-            peer_name: Some("Win".to_string()),
-            peer_os: Some(KvmOs::Windows),
-            transport: KvmTransportPath::Direct,
-            latency_ms: Some(4.0),
-            entry_edge: Some(KvmEdge::Right),
-            detail: None,
-        };
-        assert!(!should_refresh_session_link(
-            &base,
-            KvmTransportPath::Direct,
-            Some(5.0)
-        ));
-        assert!(should_refresh_session_link(
-            &base,
-            KvmTransportPath::Direct,
-            Some(5.5)
-        ));
-        assert!(should_refresh_session_link(
-            &base,
-            KvmTransportPath::Relay,
-            Some(4.0)
-        ));
-        assert!(should_refresh_session_link(
-            &base,
-            KvmTransportPath::Direct,
-            None
-        ));
-
-        let mut no_rtt = base.clone();
-        no_rtt.latency_ms = None;
-        assert!(!should_refresh_session_link(
-            &no_rtt,
-            KvmTransportPath::Direct,
-            None
-        ));
-        assert!(should_refresh_session_link(
-            &no_rtt,
-            KvmTransportPath::Direct,
-            Some(2.0)
-        ));
-    }
-
-    #[test]
-    fn mobile_inbound_admission_respects_enabled_and_allow_mobile_toggle() {
-        let mut prefs = KvmPreferences::default();
-        assert!(prefs.allow_mobile_controller);
-
-        // Disabled KVM rejects everyone.
-        prefs.enabled = false;
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Android).is_err());
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Windows).is_err());
-
-        // Enabled Controller mode: admits Android iff allow_mobile_controller, rejects desktop controllers.
-        prefs.enabled = true;
-        prefs.role = KvmRole::Controller;
-        prefs.allow_mobile_controller = true;
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Android).is_ok());
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Windows).is_err());
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Macos).is_err());
-
-        prefs.allow_mobile_controller = false;
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Android).is_err());
-
-        // Enabled Controlled mode: admits desktop always, admits Android iff allow_mobile_controller.
-        prefs.role = KvmRole::Controlled;
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Windows).is_ok());
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Android).is_err());
-
-        prefs.allow_mobile_controller = true;
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Android).is_ok());
-        assert!(parse_paired_kvm_os("android").is_none());
-        assert_eq!(default_screen_for_os(KvmOs::Android).scale_factor, 3.0);
-    }
-
-    #[test]
-    fn host_manual_disconnect_pauses_controlled_mode() {
-        // Controlled host manually disconnects Windows controller -> disables KVM receiving
-        let mut prefs = KvmPreferences {
-            enabled: true,
-            role: KvmRole::Controlled,
-            allow_mobile_controller: true,
-            ..KvmPreferences::default()
-        };
-        assert!(apply_host_manual_disconnect_policy(
-            &mut prefs,
-            KvmOs::Windows
-        ));
-        assert!(!prefs.enabled);
-        assert!(should_admit_inbound_controller(&prefs, KvmOs::Windows).is_err());
-        // Already disabled -> idempotent false
-        assert!(!apply_host_manual_disconnect_policy(
-            &mut prefs,
-            KvmOs::Windows
-        ));
-
-        // Controller host manually disconnects Android touchpad -> only disables mobile controller
-        let mut controller_prefs = KvmPreferences {
-            enabled: true,
-            role: KvmRole::Controller,
-            allow_mobile_controller: true,
-            ..KvmPreferences::default()
-        };
-        assert!(apply_host_manual_disconnect_policy(
-            &mut controller_prefs,
-            KvmOs::Android
-        ));
-        assert!(controller_prefs.enabled);
-        assert!(!controller_prefs.allow_mobile_controller);
-        assert!(should_admit_inbound_controller(&controller_prefs, KvmOs::Android).is_err());
-    }
-
-    #[test]
-    fn reentry_and_peer_cooldowns_block_immediate_edge_retrigger() {
-        let mut cap = CaptureRuntimeState::new();
-        cap.update_preferences(KvmPreferences {
-            enabled: true,
-            role: KvmRole::Controller,
-            edge_dwell_ms: 0,
-            corner_dead_zone_px: 0,
-            ..KvmPreferences::default()
-        });
-        cap.local_rect = ScreenRect {
-            id: "local".to_string(),
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-        let remote_rect = ScreenRect {
-            id: "mac-peer".to_string(),
-            x: 1920,
-            y: 0,
-            width: 1440,
-            height: 900,
-        };
-        cap.remotes = vec![RemoteCanvasSnapshot {
-            id: "mac-peer".to_string(),
-            name: "MacBook".to_string(),
-            os: KvmOs::Macos,
-            edge: KvmEdge::Right,
-            remote_rect: remote_rect.clone(),
-            online: true,
-            enabled: true,
-        }];
-        cap.active_remote = Some(ActiveRemoteTrack {
-            remote_id: "mac-peer".to_string(),
-            remote_os: KvmOs::Macos,
-            edge_on_local: KvmEdge::Right,
-            remote_rect,
-            virtual_x: 1922.0,
-            virtual_y: 450.0,
-        });
-
-        let state = Arc::new(std::sync::Mutex::new(cap));
-        let suppression = Arc::new(backend::CaptureSuppressionState::new());
-        suppression.set_suppressed(true, Some((960.0, 540.0)));
-        let (sig_tx, mut sig_rx) = mpsc::unbounded_channel();
-
-        // 1. Moving left across remote left seam returns to local and arms pending + anti-bounce.
-        let swallowed = handle_captured_event(
-            &state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::PointerMove {
-                x: 960.0,
-                y: 540.0,
-                dx: -10.0,
-                dy: 0.0,
-            },
-        );
-        assert!(swallowed);
-        assert!(!suppression.is_suppressed());
-        assert!(matches!(
-            sig_rx.try_recv(),
-            Ok(ControllerSignal::ReturnToLocal { .. })
-        ));
-        {
-            let guard = state.lock().unwrap();
-            assert!(guard.active_remote.is_none());
-            assert!(guard.crossing_pending.is_some());
-            assert!(guard.reentry_cooldown_until.is_some());
-        }
-
-        // 2. While crossing_pending is active, touching the right edge must NOT re-trigger.
-        let swallowed = handle_captured_event(
-            &state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::PointerMove {
-                x: 1919.0,
-                y: 450.0,
-                dx: 2.0,
-                dy: 0.0,
-            },
-        );
-        assert!(!swallowed);
-        assert!(sig_rx.try_recv().is_err());
-
-        // 3. Even after crossing_pending clears, reentry_cooldown_until blocks immediate oscillation.
-        {
-            let mut guard = state.lock().unwrap();
-            guard.crossing_pending = None;
-        }
-        let _ = handle_captured_event(
-            &state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::PointerMove {
-                x: 1919.0,
-                y: 450.0,
-                dx: 2.0,
-                dy: 0.0,
-            },
-        );
-        assert!(sig_rx.try_recv().is_err());
-
-        // 4. After anti-bounce expires, per-peer disconnect cooldown still blocks that peer.
-        {
-            let mut guard = state.lock().unwrap();
-            guard.reentry_cooldown_until = None;
-            guard.peer_reentry_cooldowns.insert(
-                "mac-peer".to_string(),
-                Instant::now() + Duration::from_secs(5),
-            );
-        }
-        let _ = handle_captured_event(
-            &state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::PointerMove {
-                x: 1919.0,
-                y: 450.0,
-                dx: 2.0,
-                dy: 0.0,
-            },
-        );
-        assert!(sig_rx.try_recv().is_err());
-
-        // 5. Once peer cooldown expires, edge crossing works normally again.
-        {
-            let mut guard = state.lock().unwrap();
-            guard.peer_reentry_cooldowns.clear();
-        }
-        let _ = handle_captured_event(
-            &state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::PointerMove {
-                x: 1919.0,
-                y: 450.0,
-                dx: 2.0,
-                dy: 0.0,
-            },
-        );
-        assert!(matches!(
-            sig_rx.try_recv(),
-            Ok(ControllerSignal::CrossToRemote { .. })
-        ));
-    }
-
-    #[test]
-    fn screen_metrics_change_and_clamshell_pointer_remapping() {
-        let builtin_retina = KvmScreenMetrics {
-            width_px: 3024,
-            height_px: 1964,
-            scale_factor: 2.0,
-        };
-        let external_2k = KvmScreenMetrics {
-            width_px: 2560,
-            height_px: 1440,
-            scale_factor: 1.0,
-        };
-
-        assert!(!screen_metrics_changed(builtin_retina, builtin_retina));
-        assert!(screen_metrics_changed(builtin_retina, external_2k));
-        assert!(screen_metrics_changed(
-            external_2k,
-            KvmScreenMetrics {
-                scale_factor: 1.5,
-                ..external_2k
-            }
-        ));
-
-        // Controller active_remote remaps proportionally when Mac switches from built-in to external
-        let mut active = ActiveRemoteTrack {
-            remote_id: "mac-peer".to_string(),
-            remote_os: KvmOs::Macos,
-            edge_on_local: KvmEdge::Right,
-            remote_rect: ScreenRect {
-                id: "mac-peer".to_string(),
-                x: 1920,
-                y: 0,
-                width: 1512,
-                height: 982,
-            },
-            virtual_x: 1920.0 + 755.5,
-            virtual_y: 490.5,
-        };
-        let new_rect = ScreenRect {
-            id: "mac-peer".to_string(),
-            x: 1920,
-            y: 0,
-            width: 2560,
-            height: 1440,
-        };
-        remap_active_remote_for_rect(&mut active, new_rect.clone());
-        assert_eq!(active.remote_rect, new_rect);
-        assert!((active.virtual_x - (1920.0 + 1279.5)).abs() < 1.0);
-        assert!((active.virtual_y - 719.5).abs() < 1.0);
-
-        // Controlled host HeldInputState remaps cleanly when switching from larger external to smaller display
-        let mut held = HeldInputState {
-            last_pointer_x: 2559.0,
-            last_pointer_y: 1439.0,
-            ..HeldInputState::default()
-        };
-        remap_held_pointer_for_metrics(&mut held, external_2k, builtin_retina);
-        assert!((held.last_pointer_x - 1511.0).abs() < 1.0);
-        assert!((held.last_pointer_y - 981.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn inbound_permissions_require_accessibility_but_not_input_monitoring() {
-        let mac_controlled_ok = KvmPermissionStatus {
-            supported: true,
-            platform: "macos".to_string(),
-            accessibility_granted: true,
-            input_monitoring_granted: false,
-            needs_restart_hint: true,
-            elevated: false,
-            secure_input_enabled: false,
-            secure_input_app: None,
-        };
-        assert!(should_admit_inbound_permissions(&mac_controlled_ok).is_ok());
-
-        let mac_missing_ax = KvmPermissionStatus {
-            accessibility_granted: false,
-            input_monitoring_granted: true,
-            ..mac_controlled_ok.clone()
-        };
-        let err = should_admit_inbound_permissions(&mac_missing_ax)
-            .expect_err("missing Accessibility must be rejected");
-        assert!(
-            err.contains("Accessibility"),
-            "rejection reason should mention Accessibility: {err}"
-        );
-
-        let unsupported = KvmPermissionStatus {
-            supported: false,
-            accessibility_granted: true,
-            ..mac_controlled_ok
-        };
-        assert!(should_admit_inbound_permissions(&unsupported).is_err());
-    }
-
-    #[test]
-    fn controlled_session_cleanup_does_not_clobber_newer_session_for_same_peer() {
-        assert!(should_clear_controlled_session(Some(42), 42));
-        assert!(!should_clear_controlled_session(Some(43), 42));
-        assert!(!should_clear_controlled_session(None, 42));
-    }
-
-    #[test]
-    fn controller_lock_screen_suppresses_edge_crossing_and_quick_switch() {
-        let mut cap = CaptureRuntimeState::new();
-        cap.preferences.enabled = true;
-        cap.preferences.role = KvmRole::Controller;
-        cap.local_rect = ScreenRect {
-            id: "local".to_string(),
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-        cap.remotes.push(RemoteCanvasSnapshot {
-            id: "remote-1".to_string(),
-            name: "Remote Mac".to_string(),
-            os: KvmOs::Macos,
-            edge: KvmEdge::Right,
-            remote_rect: ScreenRect {
-                id: "remote-1".to_string(),
-                x: 1920,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            },
-            online: true,
-            enabled: true,
-        });
-        cap.local_screen_locked = true;
-
-        let cap_state = Arc::new(std::sync::Mutex::new(cap));
-        let suppression = Arc::new(backend::CaptureSuppressionState::new_for_test(false));
-        let (sig_tx, mut sig_rx) = mpsc::unbounded_channel();
-
-        // Pushing to the right edge while locked must NOT cross into remote
-        let swallowed = handle_captured_event(
-            &cap_state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::PointerMove {
-                x: 1919.0,
-                y: 540.0,
-                dx: 5.0,
-                dy: 0.0,
-            },
-        );
-        assert!(!swallowed);
-        assert!(sig_rx.try_recv().is_err());
-
-        // Pressing QuickSwitch (Ctrl+Alt+S) while locked and local must NOT switch to remote
-        assert!(!handle_captured_event(
-            &cap_state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::Key {
-                hid_usage: keymap::HID_LCTRL,
-                pressed: true,
-                repeat: false,
-            },
-        ));
-        assert!(!handle_captured_event(
-            &cap_state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::Key {
-                hid_usage: keymap::HID_LALT,
-                pressed: true,
-                repeat: false,
-            },
-        ));
-        assert!(!handle_captured_event(
-            &cap_state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::Key {
-                hid_usage: 0x16, // 'S'
-                pressed: true,
-                repeat: false,
-            },
-        ));
-        assert!(sig_rx.try_recv().is_err());
-
-        // Unlocking resumes edge crossing immediately
-        {
-            let mut st = cap_state.lock().unwrap_or_else(|e| e.into_inner());
-            st.local_screen_locked = false;
-            st.held_local_keys.clear();
-        }
-        let _ = handle_captured_event(
-            &cap_state,
-            &suppression,
-            &sig_tx,
-            KvmCapturedEvent::PointerMove {
-                x: 1919.0,
-                y: 540.0,
-                dx: 5.0,
-                dy: 0.0,
-            },
-        );
-        assert!(matches!(
-            sig_rx.try_recv(),
-            Ok(ControllerSignal::CrossToRemote { .. })
-        ));
-    }
-}
+#[path = "manager_tests.rs"]
+mod tests;

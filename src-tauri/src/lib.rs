@@ -303,6 +303,8 @@ pub fn run() {
             chat_list_summaries,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_list_messages,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_list_messages_page,
             #[cfg(desktop)]
             chat_list_queued_attachments,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
@@ -333,6 +335,8 @@ pub fn run() {
             chat_delete_group,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_list_group_messages,
+            #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
+            chat_list_group_messages_page,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
             chat_send_group_message,
             #[cfg(any(desktop, target_os = "android", target_os = "ios"))]
@@ -406,6 +410,8 @@ pub fn run() {
             #[cfg(desktop)]
             hosts::commands::hosts_open_location,
             #[cfg(desktop)]
+            hosts::commands::hosts_fetch_remote,
+            #[cfg(desktop)]
             kvm::commands::kvm_get_state,
             #[cfg(desktop)]
             kvm::commands::kvm_update_preferences,
@@ -425,6 +431,8 @@ pub fn run() {
             kvm::commands::kvm_switch_to_remote,
             #[cfg(desktop)]
             kvm::commands::kvm_release_control,
+            #[cfg(desktop)]
+            kvm::commands::kvm_send_text_input,
             #[cfg(desktop)]
             kvm::commands::kvm_preview_edge_glow,
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -791,6 +799,11 @@ fn setup_common(app: &tauri::App) {
     #[cfg(target_os = "windows")]
     if let Some(window) = app.handle().get_webview_window("main") {
         platform::windows::window::adjust_initial_window_size(&window);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(window) = app.handle().get_webview_window("main") {
+        platform::window_material::apply_main_window_material(&window);
     }
 }
 

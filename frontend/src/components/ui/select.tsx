@@ -83,7 +83,7 @@ function SelectPopup({
 					>
 						<ChevronUpIcon className="relative size-4.5 sm:size-4" />
 					</SelectPrimitive.ScrollUpArrow>
-					<div className="relative h-full rounded-[14px] border border-border/80 bg-popover/95 bg-clip-padding backdrop-blur-2xl apple-surface-elevated">
+					<div className="relative h-full rounded-[14px] border border-[var(--glass-border)] bg-[var(--glass-overlay-bg)] bg-clip-padding backdrop-blur-2xl backdrop-saturate-[185%] apple-surface-elevated">
 						<SelectPrimitive.List
 							className={cn(
 								'max-h-(--available-height) min-w-(--anchor-width) overflow-y-auto p-1',

@@ -74,6 +74,10 @@ export function kvmReleaseControl(): Promise<KvmStateSnapshot> {
 	return invoke<KvmStateSnapshot>('kvm_release_control')
 }
 
+export function kvmSendTextInput(text: string): Promise<void> {
+	return invoke<void>('kvm_send_text_input', { text })
+}
+
 export function kvmPreviewEdgeGlow(
 	edge: KvmEdge,
 	anchorPercent: number,

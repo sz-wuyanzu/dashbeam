@@ -31,9 +31,9 @@ const buttonVariants = cva(
 			},
 			variant: {
 				default:
-					'border-primary/90 bg-primary text-primary-foreground shadow-[inset_0_0.5px_0_rgba(255,255,255,0.28),0_1px_2px_rgba(0,122,255,0.24)] [:hover,[data-pressed]]:bg-primary/90 [:active,[data-pressed]]:shadow-none',
+					'border-primary/90 bg-primary text-primary-foreground shadow-[inset_0_0.5px_0_rgba(255,255,255,0.28),0_1px_2px_var(--glass-primary-shadow)] [:hover,[data-pressed]]:bg-primary/90 [:active,[data-pressed]]:shadow-none',
 				destructive:
-					'border-destructive/90 bg-destructive text-white shadow-[inset_0_0.5px_0_rgba(255,255,255,0.24),0_1px_2px_rgba(255,59,48,0.24)] [:hover,[data-pressed]]:bg-destructive/90 [:active,[data-pressed]]:shadow-none',
+					'border-destructive/90 bg-destructive text-white shadow-[inset_0_0.5px_0_rgba(255,255,255,0.24),0_1px_2px_var(--glass-destructive-shadow)] [:hover,[data-pressed]]:bg-destructive/90 [:active,[data-pressed]]:shadow-none',
 				'destructive-outline':
 					'border-destructive/25 bg-card text-destructive-foreground shadow-[0_0.5px_1px_rgba(0,0,0,0.04)] dark:bg-white/[0.04] [:hover,[data-pressed]]:border-destructive/40 [:hover,[data-pressed]]:bg-destructive/10',
 				ghost:

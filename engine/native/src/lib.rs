@@ -38,7 +38,8 @@ pub use avatar::{
 pub use chat::{
     aggregate_group_status, validate_chat_text, validate_group_name, ChatAttachment,
     ChatConversationSummary, ChatDeliveryStatus, ChatDirection, ChatGroupMember,
-    ChatGroupMessageRecord, ChatGroupRecord, ChatGroupSummary, ChatMessageKind, ChatMessageRecord,
+    ChatGroupMessageRecord, ChatGroupRecord, ChatGroupSummary, ChatMessageKind, ChatMessagePage,
+    ChatMessageRecord,
     ChatStore, GroupMemberDelivery, GroupMemberDeliveryStatus, PendingGroupSync,
     MAX_MESSAGES_PER_GROUP, MAX_MESSAGES_PER_PEER,
 };

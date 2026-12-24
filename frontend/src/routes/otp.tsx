@@ -48,6 +48,14 @@ import {
 	testMailSandbox,
 	upsertMailAccount,
 } from '@/lib/mail-watcher-api'
+import {
+	applyMailProviderPreset,
+	detectMailProviderPreset,
+	MAIL_PROVIDER_PRESETS,
+	OTP_AUTO_CLEAR_OPTIONS,
+} from '@/lib/otp'
+import { IS_MACOS } from '@/lib/platform'
+import { useAppSettingStore } from '@/store/app-setting'
 import { useOtpStore } from '@/store/otp-store'
 
 const emptyProxyForm = (): MailProxyInput => ({
@@ -140,6 +148,12 @@ export function OtpPage() {
 	const setAccounts = useOtpStore((s) => s.setAccounts)
 	const setStatuses = useOtpStore((s) => s.setStatuses)
 	const setStoreRules = useOtpStore((s) => s.setRules)
+	const otpAutoClearClipboardSeconds = useAppSettingStore(
+		(s) => s.otpAutoClearClipboardSeconds
+	)
+	const setOtpAutoClearClipboardSeconds = useAppSettingStore(
+		(s) => s.setOtpAutoClearClipboardSeconds
+	)
 
 	const [showForm, setShowForm] = useState(false)
 	const [form, setForm] = useState<MailAccountInput>(emptyAccountForm)
@@ -225,6 +239,11 @@ export function OtpPage() {
 		? accounts.find((a) => a.id === form.id)
 		: undefined
 	const proxyType: MailProxyType = form.proxy?.proxyType ?? 'none'
+	const activePreset = detectMailProviderPreset(form.imapHost)
+	const isMac =
+		IS_MACOS ||
+		(typeof navigator !== 'undefined' && /mac/i.test(navigator.userAgent))
+	const copyShortcutLabel = isMac ? '⌘⇧O' : 'Ctrl+Shift+O'
 
 	const handleProxyTypeChange = (nextType: MailProxyType) => {
 		setForm((p) => {
@@ -517,6 +536,38 @@ export function OtpPage() {
 						</FrameDescription>
 					</FrameHeader>
 					<FramePanel className="space-y-3 text-xs">
+						<div className="space-y-1.5">
+							<div className="flex flex-wrap items-center gap-1.5">
+								<span className="text-[11px] font-medium text-muted-foreground mr-1">
+									{t('common:otp.presets.title')}
+								</span>
+								{MAIL_PROVIDER_PRESETS.map((preset) => {
+									const isActive = activePreset?.id === preset.id
+									return (
+										<button
+											key={preset.id}
+											type="button"
+											onClick={() =>
+												setForm((p) => applyMailProviderPreset(p, preset))
+											}
+											className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+												isActive
+													? 'border-primary bg-primary/12 text-primary'
+													: 'border-border/80 bg-muted/35 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+											}`}
+										>
+											{t(`common:otp.presets.provider.${preset.id}`)}
+										</button>
+									)
+								})}
+							</div>
+							{activePreset ? (
+								<p className="text-[11px] text-muted-foreground">
+									{t(`common:otp.presets.hint.${activePreset.id}`)}
+								</p>
+							) : null}
+						</div>
+
 						<div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
 							<div className="space-y-1">
 								<Label>{t('common:otp.accounts.labelField')}</Label>
@@ -558,9 +609,19 @@ export function OtpPage() {
 								<Label>{t('common:otp.accounts.usernameField')}</Label>
 								<Input
 									value={form.username}
-									onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-										setForm((p) => ({ ...p, username: e.target.value }))
-									}
+									onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+										const nextUsername = e.target.value
+										setForm((p) => {
+											const next = { ...p, username: nextUsername }
+											if (!p.imapHost.trim()) {
+												const matched = detectMailProviderPreset(nextUsername)
+												if (matched) {
+													return applyMailProviderPreset(next, matched)
+												}
+											}
+											return next
+										})
+									}}
 									placeholder="user@example.com"
 								/>
 							</div>
@@ -906,6 +967,67 @@ export function OtpPage() {
 							)
 						})
 					)}
+				</FramePanel>
+			</Frame>
+
+			<Frame>
+				<FrameHeader>
+					<FrameTitle>{t('common:otp.clipboard.title')}</FrameTitle>
+					<FrameDescription>{t('common:otp.clipboard.desc')}</FrameDescription>
+				</FrameHeader>
+				<FramePanel className="space-y-3 text-xs">
+					<div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-border/70 bg-muted/25 px-3.5 py-2.5">
+						<div className="space-y-0.5 min-w-0">
+							<div className="font-medium text-foreground">
+								{t('common:otp.clipboard.autoClearLabel')}
+							</div>
+							<div className="text-[11px] text-muted-foreground">
+								{t('common:otp.clipboard.autoClearHint')}
+							</div>
+						</div>
+						<Select
+							value={String(otpAutoClearClipboardSeconds)}
+							onValueChange={(value) => {
+								if (value != null) {
+									setOtpAutoClearClipboardSeconds(Number.parseInt(value, 10))
+								}
+							}}
+						>
+							<SelectTrigger size="sm" className="w-36 shrink-0">
+								<SelectValue>
+									{(value: string | null) => {
+										const seconds = Number.parseInt(value ?? '0', 10)
+										return seconds === 0
+											? t('common:otp.clipboard.optionDisabled')
+											: t('common:otp.clipboard.optionSeconds', { seconds })
+									}}
+								</SelectValue>
+							</SelectTrigger>
+							<SelectPopup>
+								{OTP_AUTO_CLEAR_OPTIONS.map((seconds) => (
+									<SelectItem key={seconds} value={String(seconds)}>
+										{seconds === 0
+											? t('common:otp.clipboard.optionDisabled')
+											: t('common:otp.clipboard.optionSeconds', { seconds })}
+									</SelectItem>
+								))}
+							</SelectPopup>
+						</Select>
+					</div>
+
+					<div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-border/70 bg-muted/25 px-3.5 py-2.5">
+						<div className="space-y-0.5 min-w-0">
+							<div className="font-medium text-foreground">
+								{t('common:otp.clipboard.shortcutLabel')}
+							</div>
+							<div className="text-[11px] text-muted-foreground">
+								{t('common:otp.clipboard.shortcutHint')}
+							</div>
+						</div>
+						<kbd className="inline-flex shrink-0 items-center rounded-md border border-border bg-background px-2 py-1 font-mono text-[11px] font-medium text-foreground shadow-xs">
+							{copyShortcutLabel}
+						</kbd>
+					</div>
 				</FramePanel>
 			</Frame>
 

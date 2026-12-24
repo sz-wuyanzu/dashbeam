@@ -34,6 +34,13 @@ export interface HostsVerifyResult {
 	error: string | null
 }
 
+export interface RemoteHostsResponse {
+	url: string
+	content: string
+	bytes: number
+	fetchedAt: number
+}
+
 export function loadHosts(): Promise<HostsSnapshot> {
 	return invoke<HostsSnapshot>('hosts_load')
 }
@@ -66,4 +73,8 @@ export function verifyHostsEntries(
 
 export function openHostsLocation(): Promise<void> {
 	return invoke<void>('hosts_open_location')
+}
+
+export function fetchRemoteHosts(url: string): Promise<RemoteHostsResponse> {
+	return invoke<RemoteHostsResponse>('hosts_fetch_remote', { url })
 }

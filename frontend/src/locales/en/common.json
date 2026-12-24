@@ -601,7 +601,11 @@
 				"verify": "Verify resolution",
 				"retry": "Retry",
 				"close": "Close",
-				"done": "Done"
+				"done": "Done",
+				"sourceMode": "Source",
+				"subscribeUrl": "Subscribe URL",
+				"tableMode": "Flat",
+				"groupedMode": "By IP"
 			},
 			"unsupported": {
 				"title": "Not supported on this platform yet",
@@ -733,7 +737,83 @@
 				"dnsFlushed": "System DNS cache flushed",
 				"dnsFlushFailed": "Failed to flush DNS cache",
 				"openLocationFailed": "Failed to open hosts file location",
-				"verifyFailed": "Resolution check failed"
+				"verifyFailed": "Resolution check failed",
+				"groupToggled": "Updated {{count}} entry(s) in \"{{group}}\"",
+				"remoteApplied": "Applied {{count}} entry(s) to group \"{{group}}\" in draft",
+				"sourceApplied": "Applied {{count}} entry(s) from source editor to draft",
+				"ipGroupDeleted": "Removed {{count}} entry(s) for {{ip}} from draft",
+				"ipGroupMerged": "Merged {{count}} entry(s) into {{ip}} in draft",
+				"ipGroupRenamed": "Updated IP to {{ip}} for {{count}} entry(s) in draft",
+				"ipGroupToggled": "Updated {{count}} entry(s) for {{ip}}"
+			},
+			"groups": {
+				"barLabel": "Quick toggle groups:",
+				"toggleTitle": "Click to enable or disable all entries in {{group}}",
+				"ungrouped": "Ungrouped"
+			},
+			"remoteDialog": {
+				"applyToDraft": "Apply to draft",
+				"bytesMeta": "{{bytes}} B fetched",
+				"description": "Fetch a hosts-format list over HTTPS, preview the diff for a target group, and apply it to your draft without touching the system hosts file.",
+				"emptyPreview": "No valid hosts entries found in the fetched content.",
+				"errBlockedHost": "Local, private, and link-local addresses are blocked.",
+				"errCredentials": "URLs with embedded credentials are not allowed.",
+				"errEmpty": "Enter an HTTPS URL.",
+				"errInvalidUrl": "Enter a valid URL without spaces.",
+				"errUnsupportedScheme": "Only https:// URLs are supported.",
+				"fetchFailed": "Failed to fetch remote hosts",
+				"fetchPreview": "Fetch & preview",
+				"fetching": "Fetching…",
+				"groupLabel": "Target group",
+				"groupPlaceholder": "Derived from hostname if left blank",
+				"moreRows": "… and {{count}} more entry(s)",
+				"parsedCount": "{{count}} parsed",
+				"replaceHint": "Applying replaces entries in group \"{{group}}\" in your draft only. Review and click Save & apply to update your hosts file.",
+				"title": "Subscribe to remote hosts URL",
+				"urlLabel": "HTTPS URL",
+				"urlPlaceholder": "https://example.com/hosts.txt"
+			},
+			"source": {
+				"applyToDraft": "Apply to draft",
+				"diffSummary": "+{{added}} / -{{removed}} / ~{{modified}} / ⇄{{toggled}}",
+				"errDuplicateHostname": "duplicate hostname ({{value}})",
+				"errInvalidAddress": "invalid IP address ({{value}})",
+				"errInvalidHostname": "invalid hostname ({{value}})",
+				"errMissingHost": "missing hostname",
+				"errReservedHostname": "reserved hostname ({{value}})",
+				"errorCount": "{{count}} syntax error(s)",
+				"format": "Format",
+				"hint": "Supports # group: <name>, # @group <name>, disabled # lines, multiple hostnames per line, and inline # notes. Applying updates the table draft only — click Save & apply to write your hosts file.",
+				"lineError": "Line {{line}}: {{reason}}",
+				"placeholder": "# group: Local dev\n127.0.0.1  app.local.test  # optional note\n# 127.0.0.1  paused.local.test",
+				"resetFromTable": "Reset from table",
+				"skippedCount": "{{count}} skipped",
+				"validSummary": "{{count}} valid entry(s)",
+				"compactByIp": "Merge by IP",
+				"compactByIpHint": "Group matching IP + note lines into compact lines (max 6 hostnames and 255 chars per line)."
+			},
+			"deleteGroupDialog": {
+				"title": "Delete all entries for {{ip}}?",
+				"description": "Remove all {{count}} hostname(s) pointing to {{ip}} from the draft? The change takes effect after you click \"Save & apply\".",
+				"confirm": "Delete group"
+			},
+			"ipGroups": {
+				"addHost": "Add",
+				"addHostTitle": "Add hostnames for {{ip}}",
+				"cancelIp": "Cancel IP edit",
+				"chipToggleHint": "Click to toggle enabled state",
+				"collapse": "Collapse IP group details",
+				"compact": "Compact",
+				"deleteGroupAria": "Delete all entries for {{ip}}",
+				"details": "Details",
+				"editIpTitle": "Click to change IP for all hostnames in this group",
+				"emptyHost": "(empty host)",
+				"errorBadge": "{{count}} error(s)",
+				"expand": "Expand IP group details",
+				"hostCount": "{{count}} host(s)",
+				"missingIp": "(no IP)",
+				"saveIp": "Save IP address",
+				"toggleGroupAria": "Toggle all entries for {{ip}}"
 			}
 		},
 		"kvm": {
@@ -888,8 +968,9 @@
 				"title": "Clipboard Sync (Text & Images)",
 				"controlledDescription": "Choose whether trusted controllers can sync plain-text and PNG image clipboard entries when entering this screen.",
 				"label": "Sync text & image clipboard on screen switch",
-				"description": "Supports plain text (up to {{kb}} KB) and screenshots / PNG images (up to 4 MB), with hash deduplication to prevent loops.",
-				"privacyNote": "Privacy guard: automatically skips password manager concealed/transient items (macOS ConcealedType & Windows ExcludeClipboardContent)."
+				"description": "Supports plain text (up to {{kb}} KB) and screenshots / PNG images (up to {{imageMb}} MB), with hash deduplication to prevent loops.",
+				"privacyNote": "Privacy guard: automatically skips password manager concealed/transient items (macOS ConcealedType & Windows ExcludeClipboardContent).",
+				"limitsBadge": "Text ≤ {{kb}} KB · PNG ≤ {{imageMb}} MB"
 			},
 			"controlled": {
 				"statusTitle": "Controlled Status & First-Time Authorization",
@@ -946,7 +1027,18 @@
 				"actionFailed": "KVM action failed: {{message}}",
 				"runtimeTitle": "KVM runtime issue"
 			},
-			"loading": "Loading Cross-Screen KVM…"
+			"loading": "Loading Cross-Screen KVM…",
+			"hotkeyEditor": {
+				"record": "Record",
+				"cancel": "Cancel",
+				"reset": "Reset to default",
+				"recordingHint": "Press combo (Esc to cancel)…",
+				"errorEmpty": "Enter a keyboard shortcut.",
+				"errorMissingModifier": "Include at least one modifier key (Ctrl, Alt, Shift, or Meta).",
+				"errorMissingKey": "Include a non-modifier trigger key (letter, digit, F1–F12, arrow, Esc, Enter, Space, Tab, Backspace, or Delete).",
+				"errorUnsupportedKey": "Unsupported key \"{{token}}\". Use A–Z, 0–9, F1–F12, arrows, Esc, Enter, Space, Tab, Backspace, or Delete.",
+				"errorConflict": "This shortcut conflicts with the other KVM hotkey."
+			}
 		}
 	},
 	"updater": {
@@ -1056,7 +1148,16 @@
 			"failed": "Failed",
 			"cancelled": "Cancelled",
 			"interrupted": "Interrupted",
-			"count": "{{count}} shown"
+			"count": "{{count}} shown",
+			"directionLabel": "Direction",
+			"direction": {
+				"all": "All",
+				"send": "Sent",
+				"receive": "Received"
+			},
+			"searchPlaceholder": "Search file, device, or error…",
+			"clearSearch": "Clear search",
+			"reset": "Reset filters"
 		},
 		"status": {
 			"inProgress": "In progress",
@@ -1091,7 +1192,11 @@
 			"openFailed": "Could not open that transfer",
 			"missingTitle": "Files are no longer there",
 			"missingBody": "Nothing from this transfer is left in {{path}}. It was moved or deleted after the transfer finished.",
-			"unknownDestination": "its destination"
+			"unknownDestination": "its destination",
+			"retry": "Retry",
+			"resend": "Resend",
+			"retrySendHint": "Re-select \"{{name}}\" to send it again.",
+			"retryReceiveHint": "Ask the sender to share \"{{name}}\" again or enter the new ticket."
 		},
 		"temp": {
 			"cleared": "Space freed",
@@ -1103,6 +1208,12 @@
 			"description": "Keep a record of what you send and receive on this device.",
 			"toggle": "Record transfers",
 			"toggleHint": "Turning this off stops new entries. Anything already recorded stays until you clear it."
+		},
+		"groups": {
+			"today": "Today",
+			"yesterday": "Yesterday",
+			"thisWeek": "This week",
+			"earlier": "Earlier"
 		}
 	},
 	"nav": {
@@ -1137,7 +1248,8 @@
 			"settings": "Touchpad preferences",
 			"fullscreen": "Fullscreen",
 			"exitFullscreen": "Exit fullscreen",
-			"sendText": "Send"
+			"sendText": "Send",
+			"toggleSystemKeys": "Toggle system keys"
 		},
 		"status": {
 			"idle": "Disconnected",
@@ -1154,7 +1266,13 @@
 			"autoPullOnDisconnect": "Auto-pull PC clipboard on disconnect",
 			"autoPullHint": "Fetches plain text from PC right before closing session",
 			"allowRelay": "Allow relay fallback",
-			"allowRelayHint": "Connect via relay if direct LAN is unreachable"
+			"allowRelayHint": "Connect via relay if direct LAN is unreachable",
+			"pinchZoom": "Pinch to zoom",
+			"pinchZoomHint": "Spread or pinch two fingers to zoom on desktop",
+			"threeFingerGestures": "Three-finger gestures",
+			"threeFingerGesturesHint": "Swipe with three fingers to switch spaces or open overview",
+			"haptics": "Haptic feedback",
+			"hapticsHint": "Vibrate subtly on taps, clicks, drags, and gestures"
 		},
 		"shortcuts": {
 			"copy": "Copy",
@@ -1187,6 +1305,33 @@
 			"connectFailed": "Failed to connect to desktop",
 			"sessionError": "Touchpad session ended",
 			"actionFailed": "Touchpad action failed"
+		},
+		"hud": {
+			"zoomIn": "Zoom in",
+			"zoomOut": "Zoom out",
+			"missionControl": "Mission Control",
+			"appWindows": "App Windows",
+			"spaceLeft": "Previous Space",
+			"spaceRight": "Next Space",
+			"taskView": "Task View",
+			"showDesktop": "Show Desktop",
+			"desktopLeft": "Previous Desktop",
+			"desktopRight": "Next Desktop"
+		},
+		"systemKeys": {
+			"esc": "Esc",
+			"tab": "Tab",
+			"space": "Space",
+			"home": "Home",
+			"end": "End",
+			"pageUp": "PgUp",
+			"pageDown": "PgDn",
+			"delete": "Del",
+			"fullscreen": "Fullscreen",
+			"search": "Search",
+			"screenshot": "Screenshot",
+			"lock": "Lock",
+			"playPauseHint": "Space toggles play/pause in most players"
 		}
 	},
 	"overview": {
@@ -1201,7 +1346,11 @@
 			"retentionHint": "In-memory only · auto-expires after 10 min",
 			"clearAll": "Clear all",
 			"empty": "Waiting for incoming verification codes...",
-			"setupButton": "Connect mailbox"
+			"setupButton": "Connect mailbox",
+			"typeToKvm": "Type to KVM",
+			"typeToKvmFailed": "Failed to type code",
+			"typeToKvmShort": "Type",
+			"typedToKvm": "Code typed to remote screen"
 		},
 		"transferCard": {
 			"title": "Quick file transfer",
@@ -1224,6 +1373,14 @@
 			"selectDevice": "Select paired device",
 			"quickInputPlaceholder": "Type a quick message and press Enter to send…",
 			"noOnlineDevices": "No paired devices yet. Pair a device to quick-send text here."
+		},
+		"status": {
+			"hostsCount": "{{count}} active",
+			"hostsModified": "Modified externally",
+			"kvmConnecting": "KVM connecting",
+			"kvmControlled": "Controlled by {{device}}",
+			"kvmControlling": "Controlling {{device}}",
+			"kvmIdle": "Idle"
 		}
 	},
 	"otp": {
@@ -1312,7 +1469,35 @@
 			"toggleFailed": "Failed to update mailbox state",
 			"deleteFailed": "Failed to delete mailbox",
 			"rulesSaved": "Extraction rules saved",
-			"rulesSaveFailed": "Failed to save extraction rules"
+			"rulesSaveFailed": "Failed to save extraction rules",
+			"copiedLatest": "Copied latest {{service}} code"
+		},
+		"presets": {
+			"title": "Quick presets",
+			"provider": {
+				"qq": "QQ Mail",
+				"gmail": "Gmail",
+				"netease163": "163 Mail",
+				"outlook": "Outlook",
+				"icloud": "iCloud"
+			},
+			"hint": {
+				"qq": "Use a 16-character IMAP authorization code generated in QQ Mail Settings → Accounts, not your login password.",
+				"gmail": "Enable 2-Step Verification and generate a Google App Password for IMAP access.",
+				"netease163": "Enable IMAP/SMTP in 163 Mail Settings and enter the generated authorization code.",
+				"outlook": "Use an App Password (or ensure IMAP access is enabled for your Microsoft 365 / Outlook account).",
+				"icloud": "Generate an app-specific password in your Apple Account settings (account.apple.com) for iCloud Mail."
+			}
+		},
+		"clipboard": {
+			"title": "Clipboard security",
+			"desc": "Automatically clear copied verification codes and copy the latest code with an in-app shortcut.",
+			"autoClearLabel": "Auto-clear clipboard",
+			"autoClearHint": "Only clears if the clipboard still contains the copied code; leaves other content untouched.",
+			"optionDisabled": "Disabled",
+			"optionSeconds": "After {{seconds}}s",
+			"shortcutLabel": "Copy latest OTP (in-app)",
+			"shortcutHint": "Works while this window is focused to copy the most recent unexpired code."
 		}
 	},
 	"chat": {
@@ -1476,7 +1661,24 @@
 		"forwardPartialSkippedDesc": "Sent to {{targets}} conversation(s); some attachments were skipped because the file was missing, busy, or recipients were offline.",
 		"forwardPartialFailedDesc": "Some items could not be forwarded. Check recipient status and retry if needed.",
 		"forwardFailedTitle": "Forward failed",
-		"forwardAttachmentsUnavailableDesc": "The selected attachment file(s) are unavailable locally or recipients are offline."
+		"forwardAttachmentsUnavailableDesc": "The selected attachment file(s) are unavailable locally or recipients are offline.",
+		"codeLabel": "Code",
+		"codeCopy": "Copy code",
+		"codeCopied": "Copied",
+		"searchButton": "Search",
+		"searchPlaceholder": "Search messages…",
+		"searchNoResults": "No matches",
+		"searchPrev": "Previous match",
+		"searchNext": "Next match",
+		"searchClose": "Close search",
+		"dateToday": "Today",
+		"dateYesterday": "Yesterday",
+		"loadEarlier": "Load earlier messages",
+		"loadingEarlier": "Loading earlier messages…",
+		"replyAction": "Reply",
+		"replyingTo": "Replying to {{name}}",
+		"replyCancel": "Cancel reply",
+		"editAndResend": "Edit & resend"
 	},
 	"floatingBall": {
 		"menu": {
@@ -1515,7 +1717,9 @@
 			"kvmRelay": "Via relay",
 			"kvmMeta": "{{ms}} ms",
 			"kvmRelease": "Release",
-			"kvmDisconnect": "Disconnect"
+			"kvmDisconnect": "Disconnect",
+			"typeToKvm": "Type to KVM",
+			"typeToKvmShort": "Type"
 		},
 		"panel": {
 			"openMain": "Open main window",
@@ -1532,7 +1736,8 @@
 			"transfer": "Transfer",
 			"idle": "Ready",
 			"shareLink": "Share link",
-			"kvmSection": "Cross-Screen KVM"
+			"kvmSection": "Cross-Screen KVM",
+			"kvmSwitch": "Switch KVM screen"
 		},
 		"drop": {
 			"title": "Drop to send",
@@ -1555,7 +1760,39 @@
 			"otpCopied": "Code copied",
 			"queueFlushed": "Queued files sent to {{name}}",
 			"cancelled": "Transfer cancelled",
-			"kvmReleased": "KVM control released"
+			"kvmReleased": "KVM control released",
+			"kvmSwitched": "Switched KVM screen",
+			"otpTyped": "Code typed to remote screen"
 		}
+	},
+	"commandPalette": {
+		"actionFailed": "Action failed",
+		"chooseDeviceHint": "Choose an online paired device in Chat",
+		"copyLatestOtp": "Copy latest verification code",
+		"disabled": "Disabled",
+		"empty": "No matching commands found.",
+		"enabled": "Enabled",
+		"hintClose": "Close",
+		"hintNavigate": "Navigate",
+		"hintSelect": "Open",
+		"kvmSwitched": "Switched KVM to {{name}}",
+		"openSettings": "Open settings",
+		"otpExpired": "Verification code expired",
+		"placeholder": "Search actions, pages, devices, chats, hosts…",
+		"quickReceive": "Receive files",
+		"quickSend": "Send files",
+		"releaseKvm": "Release KVM control",
+		"sections": {
+			"actions": "Quick Actions",
+			"chats": "Conversations",
+			"devices": "Paired Devices",
+			"history": "Transfer History",
+			"hosts": "Hosts",
+			"navigation": "Navigation",
+			"otp": "Verification Codes"
+		},
+		"sendClipboard": "Send clipboard to device",
+		"sendClipboardTo": "Send clipboard to {{name}}",
+		"switchKvmTo": "Switch KVM to {{name}}"
 	}
 }

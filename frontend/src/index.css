@@ -116,9 +116,9 @@
 	@apply h-10 flex items-center shrink-0;
 	@apply border-b border-border/70;
 	@apply px-4;
-	background: color-mix(in srgb, var(--background) 84%, transparent);
-	backdrop-filter: saturate(180%) blur(20px);
-	-webkit-backdrop-filter: saturate(180%) blur(20px);
+	background: var(--glass-chrome-bg);
+	backdrop-filter: saturate(185%) blur(24px);
+	-webkit-backdrop-filter: saturate(185%) blur(24px);
 	color: var(--foreground);
 }
 
@@ -133,9 +133,9 @@
 
 @utility custom-title-bar {
 	@apply h-10 flex items-center justify-between shrink-0 px-4 select-none border-b border-border/70;
-	background: color-mix(in srgb, var(--background) 84%, transparent);
-	backdrop-filter: saturate(180%) blur(20px);
-	-webkit-backdrop-filter: saturate(180%) blur(20px);
+	background: var(--glass-chrome-bg);
+	backdrop-filter: saturate(185%) blur(24px);
+	-webkit-backdrop-filter: saturate(185%) blur(24px);
 	color: var(--foreground);
 }
 
@@ -164,24 +164,26 @@
 }
 
 @utility glass-effect {
-	background: color-mix(in srgb, var(--card) 78%, transparent);
-	backdrop-filter: saturate(180%) blur(20px);
-	-webkit-backdrop-filter: saturate(180%) blur(20px);
-	border: 1px solid var(--border);
+	background: var(--glass-chrome-bg);
+	backdrop-filter: saturate(185%) blur(22px);
+	-webkit-backdrop-filter: saturate(185%) blur(22px);
+	border: 0.5px solid var(--glass-border);
+	box-shadow: inset 0 0.5px 0 var(--glass-specular);
 }
 
 @utility glass-overlay {
-	background: color-mix(in srgb, var(--popover) 82%, transparent);
-	backdrop-filter: saturate(180%) blur(24px);
-	-webkit-backdrop-filter: saturate(180%) blur(24px);
-	border: 1px solid var(--border);
+	background: var(--glass-overlay-bg);
+	backdrop-filter: saturate(185%) blur(26px);
+	-webkit-backdrop-filter: saturate(185%) blur(26px);
+	border: 0.5px solid var(--glass-border);
+	box-shadow: var(--apple-shadow-elevated);
 }
 
 @utility glass-panel {
-	background: color-mix(in srgb, var(--card) 88%, transparent);
-	backdrop-filter: saturate(170%) blur(18px);
-	-webkit-backdrop-filter: saturate(170%) blur(18px);
-	border: 1px solid var(--border);
+	background: color-mix(in oklch, var(--card) 86%, transparent);
+	backdrop-filter: saturate(175%) blur(20px);
+	-webkit-backdrop-filter: saturate(175%) blur(20px);
+	border: 0.5px solid var(--glass-border);
 }
 
 @utility glass-background {
@@ -196,8 +198,8 @@
 
 @utility apple-vibrancy {
 	background: var(--apple-vibrancy-bg);
-	backdrop-filter: saturate(180%) blur(24px);
-	-webkit-backdrop-filter: saturate(180%) blur(24px);
+	backdrop-filter: saturate(185%) blur(24px);
+	-webkit-backdrop-filter: saturate(185%) blur(24px);
 }
 
 @utility apple-card {
@@ -207,8 +209,7 @@
 }
 
 @utility apple-surface-elevated {
-	background: var(--card);
-	border: 1px solid var(--border);
+	border: 0.5px solid var(--glass-border);
 	box-shadow: var(--apple-shadow-elevated);
 }
 
@@ -284,6 +285,25 @@
 
 	html {
 		background: var(--background);
+	}
+
+	/* Desktop main window with native L0 glass/Mica backdrop. */
+	html.desktop-glass-shell,
+	body.desktop-glass-shell {
+		background: transparent;
+	}
+
+	html.desktop-glass-shell .glass-background {
+		background: transparent;
+	}
+
+	/* L2 crisp content plane inside the translucent desktop shell. */
+	.content-plane {
+		background: var(--background);
+	}
+
+	html.desktop-glass-shell .content-plane {
+		background: color-mix(in oklch, var(--background) 88%, transparent);
 	}
 
 	/* Desktop floating ball / panel windows: fully transparent canvas. */
@@ -435,13 +455,51 @@ textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
-	html > *,
-	html > *::before,
-	html > *::after {
+	*,
+	*::before,
+	*::after {
 		animation-duration: 0.01ms;
 		animation-iteration-count: 1;
 		transition-duration: 0.01ms;
 		scroll-behavior: auto;
+	}
+}
+
+@media (prefers-reduced-transparency: reduce) {
+	:root,
+	.dark {
+		--glass-chrome-bg: var(--background);
+		--glass-overlay-bg: var(--card);
+		--apple-vibrancy-bg: var(--background);
+	}
+
+	html.desktop-glass-shell,
+	body.desktop-glass-shell,
+	html.desktop-glass-shell .glass-background,
+	html.desktop-glass-shell .content-plane {
+		background: var(--background);
+	}
+
+	.title-bar,
+	.custom-title-bar,
+	.glass-effect,
+	.glass-overlay,
+	.glass-panel,
+	.apple-vibrancy,
+	.backdrop-blur-xs,
+	.backdrop-blur-sm,
+	.backdrop-blur-md,
+	.backdrop-blur-lg,
+	.backdrop-blur-xl,
+	.backdrop-blur-2xl,
+	.backdrop-blur-3xl {
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
+	}
+
+	.glass-overlay,
+	.apple-surface-elevated {
+		background: var(--card);
 	}
 }
 
@@ -494,11 +552,23 @@ textarea {
 	--success-foreground: #1b7e34;
 	--warning: #ff9500;
 	--warning-foreground: #b25000;
-	--apple-vibrancy-bg: rgba(246, 246, 249, 0.78);
+	--glass-chrome-bg: color-mix(in oklch, var(--background) 70%, transparent);
+	--glass-overlay-bg: color-mix(in oklch, var(--popover) 84%, transparent);
+	--glass-border: rgba(0, 0, 0, 0.085);
+	--glass-specular: rgba(255, 255, 255, 0.78);
+	--glass-primary-shadow: color-mix(in oklch, var(--primary) 26%, transparent);
+	--glass-destructive-shadow: color-mix(
+		in oklch,
+		var(--destructive) 26%,
+		transparent
+	);
+	--apple-vibrancy-bg: var(--glass-chrome-bg);
 	--apple-shadow-card:
-		0 0.5px 1px rgba(0, 0, 0, 0.04), 0 4px 16px -4px rgba(0, 0, 0, 0.05);
+		inset 0 0.5px 0 rgba(255, 255, 255, 0.85), 0 0.5px 1px rgba(0, 0, 0, 0.04),
+		0 4px 16px -4px rgba(0, 0, 0, 0.05);
 	--apple-shadow-elevated:
-		0 1px 2px rgba(0, 0, 0, 0.05), 0 12px 32px -8px rgba(0, 0, 0, 0.09);
+		inset 0 0.5px 0 var(--glass-specular), 0 1px 2px rgba(0, 0, 0, 0.05),
+		0 12px 32px -8px rgba(0, 0, 0, 0.11);
 }
 
 /*
@@ -574,13 +644,22 @@ textarea {
 	--success-foreground: #63e084;
 	--warning: #ff9f0a;
 	--warning-foreground: #ffb84d;
-	--apple-vibrancy-bg: rgba(28, 28, 31, 0.78);
+	--glass-chrome-bg: color-mix(in oklch, var(--background) 76%, transparent);
+	--glass-overlay-bg: color-mix(in oklch, var(--popover) 88%, transparent);
+	--glass-border: rgba(255, 255, 255, 0.12);
+	--glass-specular: rgba(255, 255, 255, 0.16);
+	--glass-primary-shadow: color-mix(in oklch, var(--primary) 30%, transparent);
+	--glass-destructive-shadow: color-mix(
+		in oklch,
+		var(--destructive) 30%,
+		transparent
+	);
+	--apple-vibrancy-bg: var(--glass-chrome-bg);
 	--apple-shadow-card:
-		inset 0 0.5px 0 rgba(255, 255, 255, 0.07),
+		inset 0 0.5px 0 rgba(255, 255, 255, 0.08),
 		0 4px 16px -4px rgba(0, 0, 0, 0.36);
 	--apple-shadow-elevated:
-		inset 0 0.5px 0 rgba(255, 255, 255, 0.09),
-		0 16px 40px -10px rgba(0, 0, 0, 0.52);
+		inset 0 0.5px 0 var(--glass-specular), 0 16px 40px -10px rgba(0, 0, 0, 0.52);
 }
 
 /*

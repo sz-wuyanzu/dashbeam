@@ -1,9 +1,9 @@
+import { History as HistoryIcon, Loader2, Search, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { History as HistoryIcon, Loader2 } from 'lucide-react'
-import { useTranslation } from '../i18n'
-import { TransferHistoryRow } from '../components/history/TransferHistoryRow'
+import { Link, useNavigate } from 'react-router-dom'
+import { AppAlertDialog } from '../components/AppAlertDialog'
 import { BackArrowIcon } from '../components/back-arrow-icon'
+import { TransferHistoryRow } from '../components/history/TransferHistoryRow'
 import {
 	AlertDialog,
 	AlertDialogContent,
@@ -21,6 +21,7 @@ import {
 	EmptyTitle,
 } from '../components/ui/empty'
 import { Frame } from '../components/ui/frame'
+import { Input } from '../components/ui/input'
 import { ScrollArea } from '../components/ui/scroll-area'
 import {
 	Select,
@@ -30,17 +31,25 @@ import {
 	SelectValue,
 } from '../components/ui/select'
 import { toastManager } from '../components/ui/toast'
-import { listPairedDevices } from '../lib/pairing-api'
-import { IS_ANDROID, IS_IOS, IS_PAIRING_CAPABLE } from '../lib/platform'
-import { listen, revealItemInDir, type UnlistenFn } from '../lib/platform-api'
+import { useTranslation } from '../i18n'
 import { resolveAndroidOpenTarget } from '../lib/history-open-target'
-import { openDownloadFolder, openDownloadTarget } from '../plugins/nativeUtils'
-import { AppAlertDialog } from '../components/AppAlertDialog'
-import { formatFileSize } from '../lib/utils'
+import { listPairedDevices } from '../lib/pairing-api'
+import {
+	IS_ANDROID,
+	IS_IOS,
+	IS_PAIRING_CAPABLE,
+	IS_TAURI,
+} from '../lib/platform'
+import { listen, revealItemInDir, type UnlistenFn } from '../lib/platform-api'
 import { formatReceiveSavePath } from '../lib/receive-save-path'
 import {
-	filterTransferHistory,
+	filterHistoryRecords,
+	groupTransferHistoryByDate,
+	summarizeTransferItems,
+	TRANSFER_DIRECTION_FILTERS,
 	TRANSFER_STATUS_FILTERS,
+	type TransferDirectionFilter,
+	type TransferHistoryDateGroup,
 	type TransferRecord,
 	type TransferStatusFilter,
 } from '../lib/transfer-history'
@@ -50,9 +59,12 @@ import {
 	deleteTransferRecord,
 	getTransferTempData,
 	listTransferHistory,
-	transferOpenTarget,
 	type TransferTempData,
+	transferOpenTarget,
 } from '../lib/transfer-history-api'
+import { cn, formatFileSize } from '../lib/utils'
+import { openDownloadFolder, openDownloadTarget } from '../plugins/nativeUtils'
+import { useTransferTabStore } from '../store/transfer-tab-store'
 
 interface KnownDevice {
 	endpoint_id: string
@@ -60,11 +72,15 @@ interface KnownDevice {
 }
 
 export function HistoryPage() {
-	const { t } = useTranslation()
+	const { t, i18n } = useTranslation()
+	const navigate = useNavigate()
+	const requestTab = useTransferTabStore((state) => state.requestTab)
 	const [records, setRecords] = useState<TransferRecord[]>([])
 	const [pairedDevices, setPairedDevices] = useState<KnownDevice[]>([])
 	const [tempData, setTempData] = useState<Record<string, TransferTempData>>({})
 	const [status, setStatus] = useState<TransferStatusFilter>('all')
+	const [direction, setDirection] = useState<TransferDirectionFilter>('all')
+	const [searchQuery, setSearchQuery] = useState('')
 	const [isLoading, setIsLoading] = useState(true)
 	const [isBusy, setIsBusy] = useState(false)
 	const [confirmClearAll, setConfirmClearAll] = useState(false)
@@ -142,9 +158,77 @@ export function HistoryPage() {
 		}
 	}, [refresh])
 
+	const hasActiveFilters =
+		status !== 'all' || direction !== 'all' || searchQuery.trim().length > 0
+
 	const visible = useMemo(
-		() => filterTransferHistory(records, status),
-		[records, status]
+		() =>
+			filterHistoryRecords(
+				records,
+				{ status, direction, query: searchQuery },
+				pairedDevices
+			),
+		[records, status, direction, searchQuery, pairedDevices]
+	)
+
+	const groups = useMemo(() => groupTransferHistoryByDate(visible), [visible])
+
+	const monthFormatter = useMemo(
+		() =>
+			new Intl.DateTimeFormat(i18n.language, {
+				year: 'numeric',
+				month: 'long',
+			}),
+		[i18n.language]
+	)
+
+	const formatGroupLabel = useCallback(
+		(group: TransferHistoryDateGroup) => {
+			if (group.kind === 'today') return t('common:history.groups.today')
+			if (group.kind === 'yesterday')
+				return t('common:history.groups.yesterday')
+			if (group.kind === 'thisWeek') return t('common:history.groups.thisWeek')
+			if (group.kind === 'earlier') return t('common:history.groups.earlier')
+			const first = group.records[0]
+			if (first) {
+				return monthFormatter.format(new Date(first.startedAt))
+			}
+			return group.label ?? t('common:history.groups.earlier')
+		},
+		[monthFormatter, t]
+	)
+
+	const handleResetFilters = () => {
+		setStatus('all')
+		setDirection('all')
+		setSearchQuery('')
+	}
+
+	const handleRetry = useCallback(
+		(record: TransferRecord) => {
+			const summary = summarizeTransferItems(record)
+			const name =
+				summary.kind === 'named'
+					? summary.name
+					: summary.kind === 'counted'
+						? t('common:history.row.items', { count: summary.count })
+						: t('common:history.row.unknownItem')
+
+			const targetRoute = IS_TAURI ? '/transfer' : '/'
+			requestTab(record.direction)
+			navigate(targetRoute)
+
+			toastManager.add({
+				title: t(
+					record.direction === 'send'
+						? 'common:history.row.retrySendHint'
+						: 'common:history.row.retryReceiveHint',
+					{ name }
+				),
+				type: 'info',
+			})
+		},
+		[navigate, requestTab, t]
 	)
 
 	const handleRemove = async (id: string) => {
@@ -277,32 +361,101 @@ export function HistoryPage() {
 			</div>
 
 			<div className="flex min-h-0 flex-1 flex-col gap-3 pt-3 pl-[calc(1rem+var(--safe-area-left))] pr-[calc(1rem+var(--safe-area-right))]">
-				{/* A dropdown, not five chips: status is usually left on "All".
-				    Direction isn't a filter — one timeline, each row has its arrow. */}
-				<div className="flex items-center gap-2">
-					<Select value={status}>
-						<SelectTrigger size="sm" className="w-44">
-							<SelectValue placeholder={t('common:history.filters.all')}>
-								{(value: string | null) =>
-									t(`common:history.filters.${value ?? 'all'}`)
-								}
-							</SelectValue>
-						</SelectTrigger>
-						<SelectPopup>
-							{TRANSFER_STATUS_FILTERS.map((option) => (
-								<SelectItem
-									key={option}
-									value={option}
-									onClick={() => setStatus(option)}
+				<div className="flex flex-col gap-2 rounded-[14px] border border-[var(--glass-border)] bg-[var(--glass-chrome-bg)] p-2 shadow-[inset_0_0.5px_0_var(--glass-specular)] backdrop-blur-xl backdrop-saturate-[185%]">
+					<div className="flex flex-wrap items-center gap-2">
+						<fieldset
+							aria-label={t('common:history.filters.directionLabel')}
+							className="m-0 inline-flex h-8 shrink-0 items-center rounded-[9px] border border-border/70 bg-foreground/[0.04] p-0.5 sm:h-7 dark:bg-white/[0.05]"
+						>
+							{TRANSFER_DIRECTION_FILTERS.map((option) => {
+								const active = direction === option
+								return (
+									<button
+										key={option}
+										type="button"
+										aria-pressed={active}
+										onClick={() => setDirection(option)}
+										className={cn(
+											'inline-flex h-full cursor-pointer items-center rounded-[7px] px-2.5 font-medium text-xs transition-[background-color,color,box-shadow] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+											active
+												? 'bg-card text-foreground shadow-[0_0.5px_2px_rgba(0,0,0,0.08)] dark:bg-white/[0.14]'
+												: 'text-muted-foreground hover:text-foreground'
+										)}
+									>
+										{t(`common:history.filters.direction.${option}`)}
+									</button>
+								)
+							})}
+						</fieldset>
+
+						<Select
+							value={status}
+							onValueChange={(value) => {
+								if (value) setStatus(value as TransferStatusFilter)
+							}}
+						>
+							<SelectTrigger size="sm" className="w-36 shrink-0">
+								<SelectValue placeholder={t('common:history.filters.all')}>
+									{(value: string | null) =>
+										t(`common:history.filters.${value ?? 'all'}`)
+									}
+								</SelectValue>
+							</SelectTrigger>
+							<SelectPopup>
+								{TRANSFER_STATUS_FILTERS.map((option) => (
+									<SelectItem key={option} value={option}>
+										{t(`common:history.filters.${option}`)}
+									</SelectItem>
+								))}
+							</SelectPopup>
+						</Select>
+
+						<div className="relative flex min-w-44 flex-1 items-center gap-1 rounded-[9px] border border-border/80 bg-card/80 pl-2 pr-1 text-foreground shadow-[inset_0_0.5px_1px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-150 has-focus-visible:border-primary/70 has-focus-visible:ring-[3px] has-focus-visible:ring-primary/22 dark:bg-white/[0.06] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.06)]">
+							<Search
+								className="size-3.5 shrink-0 text-muted-foreground"
+								aria-hidden="true"
+							/>
+							<Input
+								nativeInput
+								unstyled
+								size="sm"
+								type="search"
+								value={searchQuery}
+								onChange={(event) => setSearchQuery(event.target.value)}
+								placeholder={t('common:history.filters.searchPlaceholder')}
+								aria-label={t('common:history.filters.searchPlaceholder')}
+								className="min-w-0 flex-1 text-sm sm:text-[13px]"
+							/>
+							{searchQuery.length > 0 && (
+								<Button
+									variant="ghost"
+									size="icon-xs"
+									className="size-6 shrink-0 rounded-[6px] text-muted-foreground hover:text-foreground sm:size-5"
+									aria-label={t('common:history.filters.clearSearch')}
+									onClick={() => setSearchQuery('')}
 								>
-									{t(`common:history.filters.${option}`)}
-								</SelectItem>
-							))}
-						</SelectPopup>
-					</Select>
-					<span className="text-muted-foreground text-sm">
-						{t('common:history.filters.count', { count: visible.length })}
-					</span>
+									<X className="size-3.5" />
+								</Button>
+							)}
+						</div>
+					</div>
+
+					<div className="flex items-center justify-between gap-2 px-0.5 text-muted-foreground text-xs">
+						<span>
+							{t('common:history.filters.count', { count: visible.length })}
+						</span>
+						{hasActiveFilters && (
+							<Button
+								variant="ghost"
+								size="xs"
+								className="h-6 px-2 text-xs text-foreground"
+								onClick={handleResetFilters}
+							>
+								<X className="size-3" />
+								{t('common:history.filters.reset')}
+							</Button>
+						)}
+					</div>
 				</div>
 
 				<div className="min-h-0 flex-1">
@@ -324,27 +477,51 @@ export function HistoryPage() {
 									</EmptyMedia>
 									<EmptyTitle>{t('common:history.empty.title')}</EmptyTitle>
 									<EmptyDescription>
-										{status === 'all'
-											? t('common:history.empty.description')
-											: t('common:history.empty.filtered')}
+										{hasActiveFilters
+											? t('common:history.empty.filtered')
+											: t('common:history.empty.description')}
 									</EmptyDescription>
 								</EmptyHeader>
+								{hasActiveFilters && (
+									<Button
+										variant="outline"
+										size="xs"
+										onClick={handleResetFilters}
+									>
+										{t('common:history.filters.reset')}
+									</Button>
+								)}
 							</Empty>
 						) : (
-							<Frame className="mb-12">
-								{visible.map((record) => (
-									<TransferHistoryRow
-										key={record.id}
-										record={record}
-										pairedDevices={pairedDevices}
-										tempData={tempData[record.id]}
-										onOpen={handleOpen}
-										onRemove={setPendingRemove}
-										onClearTempData={handleClearTempData}
-										isBusy={isBusy}
-									/>
+							<div className="flex flex-col gap-4 pb-12">
+								{groups.map((group) => (
+									<section key={group.key} className="flex flex-col gap-2">
+										<div className="sticky top-0 z-10 flex items-center justify-between rounded-[8px] bg-background/75 px-2 py-1.5 backdrop-blur-md">
+											<h2 className="font-medium text-muted-foreground text-xs tracking-tight">
+												{formatGroupLabel(group)}
+											</h2>
+											<span className="text-[11px] text-muted-foreground/75 tabular-nums">
+												{group.records.length}
+											</span>
+										</div>
+										<Frame>
+											{group.records.map((record) => (
+												<TransferHistoryRow
+													key={record.id}
+													record={record}
+													pairedDevices={pairedDevices}
+													tempData={tempData[record.id]}
+													onOpen={handleOpen}
+													onRemove={setPendingRemove}
+													onClearTempData={handleClearTempData}
+													onRetry={handleRetry}
+													isBusy={isBusy}
+												/>
+											))}
+										</Frame>
+									</section>
 								))}
-							</Frame>
+							</div>
 						)}
 					</ScrollArea>
 				</div>

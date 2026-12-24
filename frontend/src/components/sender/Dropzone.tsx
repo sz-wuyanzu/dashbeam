@@ -1,5 +1,3 @@
-import { AnimatePresence, motion } from 'framer-motion'
-import { invoke } from '@/lib/platform-api'
 import {
 	ChevronDown,
 	ChevronRight,
@@ -9,10 +7,12 @@ import {
 	Upload,
 	X,
 } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
+import { invoke } from '@/lib/platform-api'
 import { useTranslation } from '../../i18n/react-i18next-compat'
-import type { DropzoneProps } from '../../types/sender'
 import { getPreviewFileIcon } from '../../lib/fileIcons'
+import type { DropzoneProps } from '../../types/sender'
 import { Button } from '../ui/button'
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from '../ui/menu'
 import {

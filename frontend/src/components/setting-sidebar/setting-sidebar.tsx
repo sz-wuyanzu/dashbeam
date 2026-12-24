@@ -6,7 +6,12 @@ import {
 import { handleExternalLinkClick } from '@/lib/openExternalUrl'
 import { useTranslation } from '../../i18n'
 import { cn } from '../../lib/utils'
-import { LICENSE_LINK, PRIVACY_LINK, VERSION_DISPLAY } from '../../lib/version'
+import {
+	DOWNLOAD_PAGE_LINK,
+	LICENSE_LINK,
+	PRIVACY_LINK,
+	VERSION_DISPLAY,
+} from '../../lib/version'
 import { BackArrowIcon } from '../back-arrow-icon'
 import { LazyIcon } from '../icons'
 import { Badge } from '../ui/badge'
@@ -138,12 +143,7 @@ function SettingSidebarCore() {
 												isMobile && 'h-11 gap-3 px-3'
 											)}
 										>
-											{item.icon && (
-												<LazyIcon
-													weight={isActive ? 'duotone' : 'regular'}
-													name={item.icon}
-												/>
-											)}
+											{item.icon && <LazyIcon name={item.icon} />}
 											<span>
 												{item.translationNs
 													? t(item.translationNs)
@@ -180,8 +180,15 @@ function SettingSidebarFooter({
 			)}
 			{...props}
 		>
-			{/*TODO: Add link*/}
-			<span>{VERSION_DISPLAY}</span>
+			<a
+				className="hover:underline hover:text-foreground transition-colors"
+				href={DOWNLOAD_PAGE_LINK}
+				onClick={(event) => handleExternalLinkClick(event, DOWNLOAD_PAGE_LINK)}
+				target="_blank"
+				rel="noopener noreferrer"
+			>
+				{VERSION_DISPLAY}
+			</a>
 			<div className="size-1 rounded-full bg-muted-foreground" />
 			<a
 				className="hover:underline hover:text-foreground transition-color"
@@ -208,9 +215,9 @@ function SettingSidebarFooter({
 
 export {
 	SettingSidebarContent,
+	SettingSidebarCore,
+	SettingSidebarFooter,
 	SettingSidebarHeader,
 	SettingSidebarRoot,
 	SettingSidebarTitle,
-	SettingSidebarCore,
-	SettingSidebarFooter,
 }

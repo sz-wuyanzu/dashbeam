@@ -211,6 +211,250 @@ pub async fn hosts_open_location() -> Result<(), HostsCommandError> {
     })
 }
 
+const MAX_REMOTE_HOSTS_BYTES: usize = 1024 * 1024;
+const REMOTE_HOSTS_TIMEOUT_SECS: u64 = 15;
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHostsResponse {
+    pub url: String,
+    pub content: String,
+    pub bytes: usize,
+    pub fetched_at: u64,
+}
+
+fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+}
+
+fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_blocked_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ipv4(v4);
+            }
+            let seg0 = v6.segments()[0];
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_link_local
+                || is_unique_local
+        }
+    }
+}
+
+fn validate_remote_hosts_url(raw: &str) -> Result<reqwest::Url, HostsCommandError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HostsCommandError {
+            code: "error",
+            message: "Remote hosts URL must not be empty.".to_string(),
+            value: None,
+        });
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(HostsCommandError {
+            code: "error",
+            message: "Remote hosts URL contains invalid whitespace or control characters."
+                .to_string(),
+            value: None,
+        });
+    }
+
+    let url = reqwest::Url::parse(trimmed).map_err(|e| HostsCommandError {
+        code: "error",
+        message: format!("Invalid remote hosts URL: {e}"),
+        value: None,
+    })?;
+
+    if url.scheme() != "https" {
+        return Err(HostsCommandError {
+            code: "error",
+            message: "Only https:// URLs are allowed for remote hosts subscriptions.".to_string(),
+            value: Some(url.scheme().to_string()),
+        });
+    }
+
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(HostsCommandError {
+            code: "error",
+            message: "Remote hosts URLs must not include embedded credentials.".to_string(),
+            value: None,
+        });
+    }
+
+    let host_raw = url.host_str().ok_or_else(|| HostsCommandError {
+        code: "error",
+        message: "Remote hosts URL must include a hostname.".to_string(),
+        value: None,
+    })?;
+    let host_norm = host_raw
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if host_norm.is_empty() || host_norm == "localhost" || host_norm.ends_with(".localhost") {
+        return Err(HostsCommandError {
+            code: "error",
+            message: "Localhost URLs are not allowed for remote hosts subscriptions.".to_string(),
+            value: Some(host_norm),
+        });
+    }
+
+    if let Ok(ip) = host_norm.parse::<std::net::IpAddr>() {
+        if is_blocked_ip(ip) {
+            return Err(HostsCommandError {
+                code: "error",
+                message: "Private, loopback, and link-local IP addresses are not allowed."
+                    .to_string(),
+                value: Some(host_norm),
+            });
+        }
+    }
+
+    Ok(url)
+}
+
+#[tauri::command]
+pub async fn hosts_fetch_remote(url: String) -> Result<RemoteHostsResponse, HostsCommandError> {
+    let parsed = validate_remote_hosts_url(&url)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| HostsCommandError {
+            code: "error",
+            message: "Remote hosts URL must include a hostname.".to_string(),
+            value: None,
+        })?
+        .to_string();
+    let host_for_lookup = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let port = parsed.port_or_known_default().unwrap_or(443);
+
+    // Resolve and validate targets up front, then pin reqwest to those
+    // validated socket addresses to prevent DNS rebinding / SSRF to private nets.
+    let addrs: Vec<std::net::SocketAddr> =
+        if let Ok(ip) = host_for_lookup.parse::<std::net::IpAddr>() {
+            vec![std::net::SocketAddr::new(ip, port)]
+        } else {
+            tokio::net::lookup_host((host_for_lookup.as_str(), port))
+                .await
+                .map_err(|e| HostsCommandError {
+                    code: "error",
+                    message: format!("Failed to resolve remote hosts domain: {e}"),
+                    value: Some(host.clone()),
+                })?
+                .collect()
+        };
+
+    if addrs.is_empty() {
+        return Err(HostsCommandError {
+            code: "error",
+            message: "Remote hosts domain did not resolve to any address.".to_string(),
+            value: Some(host.clone()),
+        });
+    }
+    if addrs.iter().any(|addr| is_blocked_ip(addr.ip())) {
+        return Err(HostsCommandError {
+            code: "error",
+            message: "Remote hosts domain resolved to a blocked private or local IP address."
+                .to_string(),
+            value: Some(host.clone()),
+        });
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(REMOTE_HOSTS_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("DashBeam-Hosts/1.0")
+        .resolve_to_addrs(&host_for_lookup, &addrs)
+        .build()
+        .map_err(|e| HostsCommandError {
+            code: "error",
+            message: format!("Failed to create HTTP client: {e}"),
+            value: None,
+        })?;
+
+    let mut response = client
+        .get(parsed.clone())
+        .send()
+        .await
+        .map_err(|e| HostsCommandError {
+            code: "error",
+            message: format!("Failed to fetch remote hosts: {e}"),
+            value: None,
+        })?;
+
+    if !response.status().is_success() {
+        return Err(HostsCommandError {
+            code: "error",
+            message: format!("Remote server returned HTTP {}", response.status()),
+            value: Some(response.status().as_u16().to_string()),
+        });
+    }
+
+    if let Some(len) = response.content_length() {
+        if len > MAX_REMOTE_HOSTS_BYTES as u64 {
+            return Err(HostsCommandError {
+                code: "error",
+                message: format!(
+                    "Remote hosts file exceeds maximum allowed size of {} bytes.",
+                    MAX_REMOTE_HOSTS_BYTES
+                ),
+                value: None,
+            });
+        }
+    }
+
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| HostsCommandError {
+        code: "error",
+        message: format!("Failed to read remote hosts response: {e}"),
+        value: None,
+    })? {
+        if buf.len().saturating_add(chunk.len()) > MAX_REMOTE_HOSTS_BYTES {
+            return Err(HostsCommandError {
+                code: "error",
+                message: format!(
+                    "Remote hosts file exceeds maximum allowed size of {} bytes.",
+                    MAX_REMOTE_HOSTS_BYTES
+                ),
+                value: None,
+            });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    let bytes = buf.len();
+    let content = String::from_utf8(buf).map_err(|_| HostsCommandError {
+        code: "error",
+        message: "Remote hosts file is not valid UTF-8 text.".to_string(),
+        value: None,
+    })?;
+
+    let fetched_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    Ok(RemoteHostsResponse {
+        url: parsed.to_string(),
+        content,
+        bytes,
+        fetched_at,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +639,68 @@ mod tests {
             assert_eq!(snap.entries[0].host, "api.local.test");
             assert!(snap.last_applied_at.is_some());
         });
+    }
+
+    #[test]
+    fn remote_hosts_url_validation_accepts_https_and_blocks_ssrf_targets() {
+        assert!(validate_remote_hosts_url("https://example.com/hosts").is_ok());
+        assert!(validate_remote_hosts_url(
+            "https://raw.githubusercontent.com/user/repo/main/hosts"
+        )
+        .is_ok());
+        assert!(validate_remote_hosts_url("https://example.com:8443/list.txt?v=1").is_ok());
+
+        let rejected = [
+            "",
+            "   ",
+            "https://example.com/a b",
+            "not-a-url",
+            "http://example.com/hosts",
+            "file:///etc/hosts",
+            "data:text/plain,127.0.0.1%20a.b",
+            "javascript:alert(1)",
+            "https://user:pass@example.com/hosts",
+            "https://user@example.com/hosts",
+            "https://localhost/hosts",
+            "https://sub.localhost/hosts",
+            "https://LOCALHOST./hosts",
+            "https://127.0.0.1/x",
+            "https://127.255.255.1/x",
+            "https://0.0.0.0/x",
+            "https://[::1]/x",
+            "https://[::]/x",
+            "https://[fe80::1]/x",
+            "https://[fc00::1]/x",
+            "https://[fd12:3456::1]/x",
+            "https://[::ffff:127.0.0.1]/x",
+            "https://[::ffff:10.0.0.1]/x",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://10.0.0.1/x",
+            "https://172.16.0.1/x",
+            "https://172.31.255.255/x",
+            "https://192.168.1.1/x",
+        ];
+
+        for raw in rejected {
+            assert!(
+                validate_remote_hosts_url(raw).is_err(),
+                "expected URL to be rejected: {raw}"
+            );
+        }
+
+        // Public IP literals outside private/loopback/link-local ranges are allowed.
+        assert!(validate_remote_hosts_url("https://172.32.0.1/hosts").is_ok());
+        assert!(validate_remote_hosts_url("https://93.184.216.34/hosts").is_ok());
+
+        // Wire contract serialization check (camelCase).
+        let resp = RemoteHostsResponse {
+            url: "https://example.com/hosts".into(),
+            content: "127.0.0.1 app.local\n".into(),
+            bytes: 20,
+            fetched_at: 1_700_000_000,
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["fetchedAt"], 1_700_000_000);
+        assert!(json.get("fetched_at").is_none());
     }
 }

@@ -37,7 +37,7 @@ function TooltipPopup({
 			>
 				<TooltipPrimitive.Popup
 					className={cn(
-						'relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) text-balance rounded-[9px] border border-border/80 bg-popover/95 bg-clip-padding text-popover-foreground text-xs backdrop-blur-xl shadow-[0_6px_18px_rgba(0,0,0,0.12)] transition-[width,height,scale,opacity] data-ending-style:scale-97 data-starting-style:scale-97 data-ending-style:opacity-0 data-starting-style:opacity-0 data-instant:duration-0',
+						'relative flex h-(--popup-height,auto) w-(--popup-width,auto) origin-(--transform-origin) text-balance rounded-[9px] border border-[var(--glass-border)] bg-[var(--glass-overlay-bg)] bg-clip-padding text-popover-foreground text-xs backdrop-blur-xl backdrop-saturate-[185%] shadow-[inset_0_0.5px_0_var(--glass-specular),0_6px_18px_rgba(0,0,0,0.12)] transition-[width,height,scale,opacity] data-ending-style:scale-97 data-starting-style:scale-97 data-ending-style:opacity-0 data-starting-style:opacity-0 data-instant:duration-0',
 						className
 					)}
 					data-slot="tooltip-popup"

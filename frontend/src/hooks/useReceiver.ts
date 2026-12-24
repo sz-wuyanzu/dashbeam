@@ -1,5 +1,5 @@
-import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { floatingNotificationsAvailable } from '@/lib/floating-notification'
 import type { PairedInvitePayload } from '@/lib/pairing-api'
 import { IS_ANDROID, IS_DESKTOP, IS_IOS, IS_WEB } from '@/lib/platform'
 import {
@@ -11,8 +11,15 @@ import {
 	pickDownloadDirectory,
 	revealItemInDir,
 	supportsWebSaveLocationPicker,
-	type UnlistenFn,
 } from '@/lib/platform-api'
+import {
+	resolveSavePath,
+	type SavePathResolution,
+	type SavePathSource,
+	savePathAfterDefaultChange,
+} from '@/lib/receive-folder-resolution'
+import { isReceiveSessionBusy } from '@/lib/receive-session'
+import { createListenerRegistry } from '@/lib/transfer-lifecycle'
 import {
 	getWebPreviewErrorMessage,
 	isWebPreviewError,
@@ -28,34 +35,27 @@ import {
 	waitForAppSettingHydration,
 } from '@/store/app-setting'
 import { useChatStore } from '@/store/chat-store'
-import { isReceiveSessionBusy } from '@/lib/receive-session'
 import {
-	resolveSavePath,
-	type SavePathResolution,
-	type SavePathSource,
-	savePathAfterDefaultChange,
-} from '@/lib/receive-folder-resolution'
-import {
-	useReceiverActionsStore,
 	type AcceptPairedInviteOptions,
+	useReceiverActionsStore,
 } from '@/store/receiver-actions-store'
 import { useTransferTabStore } from '@/store/transfer-tab-store'
 import { useTranslation } from '../i18n/react-i18next-compat'
-import { getRelayConfigArg } from '../lib/relay'
 import { getDiscoveryConfigArg } from '../lib/discovery'
 import { getProxyConfigArg } from '../lib/proxy'
 import { ticketFromReceiveLink } from '../lib/receive-link'
+import { getRelayConfigArg } from '../lib/relay'
 import { sendSystemNotification } from '../lib/systemNotification'
+import {
+	parseCompletionPayload,
+	parseProgressPayload,
+} from '../lib/transfer-events'
 import type {
 	TicketPreviewMetadata,
 	TransferMetadata,
 	TransferProgress,
 } from '../types/transfer'
 import type { AlertDialogState, AlertType } from '../types/ui'
-import {
-	parseCompletionPayload,
-	parseProgressPayload,
-} from '../lib/transfer-events'
 
 interface BackendFileMetadata {
 	file_name: string
@@ -71,6 +71,23 @@ interface BackendFileMetadata {
 				mime_type?: string | null
 		  }[]
 		| null
+}
+
+type ReceiveDownloadFallbackPayload =
+	| string
+	| {
+			path?: string
+			reason?: string
+	  }
+
+interface ReceiveDownloadMediaStorePayload {
+	path?: string
+	uris?: string[]
+}
+
+interface ReceiveConflictEntry {
+	original: string
+	resolved: string
 }
 
 const isAbsolutePath = (path: string) => {
@@ -413,233 +430,238 @@ export function useReceiver(): UseReceiverReturn {
 		}
 	}, [downloadsPath, defaultSavePath, appSettingsHydrated, updateSavePath])
 
-	useEffect(() => {
-		let disposed = false
-		const unlistenFns: UnlistenFn[] = []
+	const tRef = useRef(t)
+	tRef.current = t
+	const showAlertRef = useRef(showAlert)
+	showAlertRef.current = showAlert
+	const updateSavePathRef = useRef(updateSavePath)
+	updateSavePathRef.current = updateSavePath
 
-		const registerListener = async (
-			eventName: string,
-			handler: Parameters<typeof listen>[1]
-		) => {
-			const unlisten = await listen(eventName, handler)
-			if (disposed) {
-				unlisten()
-				return
-			}
-			unlistenFns.push(unlisten)
-		}
+	useEffect(() => {
+		const registry = createListenerRegistry(listen)
 
 		const setupListeners = async () => {
-			await registerListener('receive-started', () => {
-				if (transferSeqRef.current === 0) return
-				setIsTransporting(true)
-				setIsCompleted(false)
-				setTransferStartTime(Date.now())
-				setTransferProgress(null)
-			})
+			await Promise.all([
+				registry.register<unknown>('receive-started', () => {
+					if (transferSeqRef.current === 0) return
+					setIsTransporting(true)
+					setIsCompleted(false)
+					setTransferStartTime(Date.now())
+					setTransferProgress(null)
+				}),
 
-			await registerListener('receive-progress', (event: any) => {
-				if (transferSeqRef.current === 0) return
-				try {
-					// The engine already windows the speed and derives the ETA
-					// from it; averaging again here only adds lag.
-					const progress = parseProgressPayload(event.payload as string)
-					if (progress) {
-						setTransferProgress(progress)
+				registry.register<string>('receive-progress', (event) => {
+					if (transferSeqRef.current === 0) return
+					try {
+						// The engine already windows the speed and derives the ETA
+						// from it; averaging again here only adds lag.
+						const progress = parseProgressPayload(event.payload)
+						if (progress) {
+							setTransferProgress(progress)
+						}
+					} catch (error) {
+						console.error('Failed to parse progress event:', error)
 					}
-				} catch (error) {
-					console.error('Failed to parse progress event:', error)
-				}
-			})
+				}),
 
-			await registerListener('receive-file-names', (event: any) => {
-				if (transferSeqRef.current === 0) return
-				try {
-					const payload = event.payload as string
-					const names = JSON.parse(payload) as string[]
+				registry.register<string>('receive-file-names', (event) => {
+					if (transferSeqRef.current === 0) return
+					try {
+						const names = JSON.parse(event.payload) as string[]
 
-					setFileNames(names)
-					fileNamesRef.current = names
-				} catch (error) {
-					console.error('Failed to parse file names event:', error)
-				}
-			})
-
-			await registerListener('receive-download-fallback', (event: any) => {
-				if (!IS_ANDROID) return
-				try {
-					const payload = event.payload as
-						| string
-						| { path?: string; reason?: string }
-					const fallbackPath =
-						typeof payload === 'string'
-							? payload.trim()
-							: String(payload?.path ?? '').trim()
-					const reason =
-						typeof payload === 'object' ? payload?.reason : undefined
-					if (!fallbackPath) return
-					androidOpenUriRef.current = ''
-					updateSavePath(fallbackPath)
-					setTransferMetadata((prev) =>
-						prev ? { ...prev, downloadPath: fallbackPath } : prev
-					)
-					showAlert(
-						t('common:receiver.downloadFallbackTitle'),
-						reason === 'saf'
-							? t('common:receiver.downloadFallbackSafDescription', {
-									path: fallbackPath,
-								})
-							: t('common:receiver.downloadFallbackDescription', {
-									path: fallbackPath,
-								}),
-						'info'
-					)
-				} catch (error) {
-					console.error('Failed to handle download fallback notice:', error)
-				}
-			})
-
-			// Files reached the public Downloads collection; the success screen
-			// shows the path and the URIs make "Open" work without a tree URI.
-			await registerListener('receive-download-mediastore', (event: any) => {
-				if (!IS_ANDROID) return
-				try {
-					const payload = event.payload as {
-						path?: string
-						uris?: string[]
+						setFileNames(names)
+						fileNamesRef.current = names
+					} catch (error) {
+						console.error('Failed to parse file names event:', error)
 					}
-					const path = String(payload?.path ?? '').trim()
-					androidMediaStoreUrisRef.current = Array.isArray(payload?.uris)
-						? payload.uris
-						: []
-					androidMediaStorePathRef.current = path
-					if (!path) return
-					updateSavePath(path)
-					setTransferMetadata((prev) =>
-						prev ? { ...prev, downloadPath: path } : prev
-					)
-				} catch (error) {
-					console.error('Failed to handle MediaStore export notice:', error)
-				}
-			})
+				}),
 
-			// The export is done, so "Open" now has somewhere to go.
-			await registerListener('receive-export-finished', () => {
-				setIsExportPending(false)
-			})
-
-			await registerListener('receive-conflicts', (event: any) => {
-				if (transferSeqRef.current === 0) return
-				try {
-					const payload = event.payload as string
-					const conflicts = JSON.parse(payload) as Array<{
-						original: string
-						resolved: string
-					}>
-
-					if (conflicts.length === 0) return
-
-					const basename = (p: string) =>
-						normalizeSeparators(p).split('/').pop() || p
-					const preview = conflicts
-						.slice(0, 3)
-						.map((c) => `${basename(c.original)} → ${basename(c.resolved)}`)
-						.join('\n')
-
-					pendingConflictNoticeRef.current =
-						conflicts.length > 3
-							? `${preview}\n${t('common:receiver.conflictsMore', {
-									count: conflicts.length - 3,
-								})}`
-							: preview
-				} catch (error) {
-					console.error('Failed to parse receive-conflicts event:', error)
-				}
-			})
-
-			await registerListener('receive-completed', (event: any) => {
-				if (transferSeqRef.current === 0) return
-				setIsTransporting(false)
-				setIsCompleted(true)
-				setTransferProgress(null)
-
-				const endTime = Date.now()
-				// Prefer the engine's wire time — the wall clock here also covers
-				// connection setup and the disk write.
-				const completion = parseCompletionPayload(event?.payload)
-				completedOutputDirRef.current = completion?.outputDir ?? ''
-				const duration =
-					completion?.durationMs ??
-					(transferStartTimeRef.current
-						? endTime - transferStartTimeRef.current
-						: 0)
-
-				const currentFileNames = fileNamesRef.current
-				const itemCount =
-					transferItemCountRef.current ?? countTopLevelItems(currentFileNames)
-				let displayName = t('common:receiver.downloadedFile')
-
-				if (previewMetadataRef.current?.fileName) {
-					displayName = previewMetadataRef.current.fileName
-				} else if (currentFileNames.length > 0) {
-					if (itemCount <= 1) {
-						const fullPath = currentFileNames[0]
-						displayName = fullPath.split('/').pop() || fullPath
-					} else {
-						const multipleFilesLabel = t('common:transfer.multipleFiles', {
-							count: itemCount,
-						})
-						const firstPath = currentFileNames[0]
-						const pathParts = firstPath.split('/')
-						if (pathParts.length > 1) {
-							displayName = pathParts[0] || multipleFilesLabel
-						} else {
-							displayName = multipleFilesLabel
+				registry.register<ReceiveDownloadFallbackPayload>(
+					'receive-download-fallback',
+					(event) => {
+						if (!IS_ANDROID) return
+						try {
+							const payload = event.payload
+							const fallbackPath =
+								typeof payload === 'string'
+									? payload.trim()
+									: String(payload?.path ?? '').trim()
+							const reason =
+								typeof payload === 'object' ? payload?.reason : undefined
+							if (!fallbackPath) return
+							androidOpenUriRef.current = ''
+							updateSavePathRef.current(fallbackPath)
+							setTransferMetadata((prev) =>
+								prev ? { ...prev, downloadPath: fallbackPath } : prev
+							)
+							const translate = tRef.current
+							showAlertRef.current(
+								translate('common:receiver.downloadFallbackTitle'),
+								reason === 'saf'
+									? translate(
+											'common:receiver.downloadFallbackSafDescription',
+											{
+												path: fallbackPath,
+											}
+										)
+									: translate('common:receiver.downloadFallbackDescription', {
+											path: fallbackPath,
+										}),
+								'info'
+							)
+						} catch (error) {
+							console.error('Failed to handle download fallback notice:', error)
 						}
 					}
-				}
+				),
 
-				let pathType: 'file' | 'directory' | null = null
-				if (previewMetadataRef.current) {
-					if (previewMetadataRef.current.mimeType === 'inode/directory') {
+				// Files reached the public Downloads collection; the success screen
+				// shows the path and the URIs make "Open" work without a tree URI.
+				registry.register<ReceiveDownloadMediaStorePayload>(
+					'receive-download-mediastore',
+					(event) => {
+						if (!IS_ANDROID) return
+						try {
+							const payload = event.payload
+							const path = String(payload?.path ?? '').trim()
+							androidMediaStoreUrisRef.current = Array.isArray(payload?.uris)
+								? payload.uris
+								: []
+							androidMediaStorePathRef.current = path
+							if (!path) return
+							updateSavePathRef.current(path)
+							setTransferMetadata((prev) =>
+								prev ? { ...prev, downloadPath: path } : prev
+							)
+						} catch (error) {
+							console.error('Failed to handle MediaStore export notice:', error)
+						}
+					}
+				),
+
+				// The export is done, so "Open" now has somewhere to go.
+				registry.register<unknown>('receive-export-finished', () => {
+					setIsExportPending(false)
+				}),
+
+				registry.register<string>('receive-conflicts', (event) => {
+					if (transferSeqRef.current === 0) return
+					try {
+						const conflicts = JSON.parse(
+							event.payload
+						) as ReceiveConflictEntry[]
+
+						if (conflicts.length === 0) return
+
+						const basename = (p: string) =>
+							normalizeSeparators(p).split('/').pop() || p
+						const preview = conflicts
+							.slice(0, 3)
+							.map((c) => `${basename(c.original)} → ${basename(c.resolved)}`)
+							.join('\n')
+
+						pendingConflictNoticeRef.current =
+							conflicts.length > 3
+								? `${preview}\n${tRef.current('common:receiver.conflictsMore', {
+										count: conflicts.length - 3,
+									})}`
+								: preview
+					} catch (error) {
+						console.error('Failed to parse receive-conflicts event:', error)
+					}
+				}),
+
+				registry.register<string | undefined>('receive-completed', (event) => {
+					if (transferSeqRef.current === 0) return
+					setIsTransporting(false)
+					setIsCompleted(true)
+					setTransferProgress(null)
+
+					const endTime = Date.now()
+					// Prefer the engine's wire time — the wall clock here also covers
+					// connection setup and the disk write.
+					const completion = parseCompletionPayload(event?.payload)
+					completedOutputDirRef.current = completion?.outputDir ?? ''
+					const duration =
+						completion?.durationMs ??
+						(transferStartTimeRef.current
+							? endTime - transferStartTimeRef.current
+							: 0)
+
+					const translate = tRef.current
+					const currentFileNames = fileNamesRef.current
+					const itemCount =
+						transferItemCountRef.current ?? countTopLevelItems(currentFileNames)
+					let displayName = translate('common:receiver.downloadedFile')
+
+					if (previewMetadataRef.current?.fileName) {
+						displayName = previewMetadataRef.current.fileName
+					} else if (currentFileNames.length > 0) {
+						if (itemCount <= 1) {
+							const fullPath = currentFileNames[0]
+							displayName = fullPath.split('/').pop() || fullPath
+						} else {
+							const multipleFilesLabel = translate(
+								'common:transfer.multipleFiles',
+								{
+									count: itemCount,
+								}
+							)
+							const firstPath = currentFileNames[0]
+							const pathParts = firstPath.split('/')
+							if (pathParts.length > 1) {
+								displayName = pathParts[0] || multipleFilesLabel
+							} else {
+								displayName = multipleFilesLabel
+							}
+						}
+					}
+
+					let pathType: 'file' | 'directory' | null = null
+					if (previewMetadataRef.current) {
+						if (previewMetadataRef.current.mimeType === 'inode/directory') {
+							pathType = 'directory'
+						} else {
+							pathType = 'file'
+						}
+					} else if (itemCount === 1 && currentFileNames.length > 1) {
 						pathType = 'directory'
-					} else {
+					} else if (itemCount === 1) {
 						pathType = 'file'
 					}
-				} else if (itemCount === 1 && currentFileNames.length > 1) {
-					pathType = 'directory'
-				} else if (itemCount === 1) {
-					pathType = 'file'
-				}
 
-				const metadata = {
-					fileName: displayName,
-					fileSize: transferProgressRef.current?.totalBytes || 0,
-					duration,
-					startTime: transferStartTimeRef.current || endTime,
-					endTime,
-					downloadPath: completion?.outputDir || savePathRef.current,
-					itemCount: itemCount > 1 ? itemCount : undefined,
-					pathType,
-				}
-				setTransferMetadata(metadata)
+					const metadata = {
+						fileName: displayName,
+						fileSize: transferProgressRef.current?.totalBytes || 0,
+						duration,
+						startTime: transferStartTimeRef.current || endTime,
+						endTime,
+						downloadPath: completion?.outputDir || savePathRef.current,
+						itemCount: itemCount > 1 ? itemCount : undefined,
+						pathType,
+					}
+					setTransferMetadata(metadata)
 
-				if (pendingConflictNoticeRef.current) {
-					showAlert(
-						t('common:receiver.downloadCompletedWithConflicts'),
-						pendingConflictNoticeRef.current,
-						'info'
-					)
-					pendingConflictNoticeRef.current = null
-				}
+					if (pendingConflictNoticeRef.current) {
+						showAlertRef.current(
+							translate('common:receiver.downloadCompletedWithConflicts'),
+							pendingConflictNoticeRef.current,
+							'info'
+						)
+						pendingConflictNoticeRef.current = null
+					}
 
-				if (!isChatAttachmentRef.current && !floatingNotificationsAvailable()) {
-					void sendSystemNotification({
-						title: t('common:receiver.downloadCompleted'),
-						body: displayName,
-					})
-				}
-			})
+					if (
+						!isChatAttachmentRef.current &&
+						!floatingNotificationsAvailable()
+					) {
+						void sendSystemNotification({
+							title: translate('common:receiver.downloadCompleted'),
+							body: displayName,
+						})
+					}
+				}),
+			])
 		}
 
 		setupListeners().catch((error) => {
@@ -647,12 +669,9 @@ export function useReceiver(): UseReceiverReturn {
 		})
 
 		return () => {
-			disposed = true
-			unlistenFns.forEach((unlisten) => {
-				unlisten()
-			})
+			registry.dispose()
 		}
-	}, [t, showAlert, updateSavePath])
+	}, [])
 
 	const handleTicketChange = useCallback((newTicket: string) => {
 		const fromLink = ticketFromReceiveLink(newTicket)

@@ -547,3 +547,615 @@ export function buildVerifyResultKeys<
 		}
 	})
 }
+
+export interface HostsGroupSummary {
+	name: string
+	total: number
+	enabled: number
+	disabled: number
+}
+
+export function summarizeHostsGroups(
+	rows: readonly Pick<HostsEntry, 'group' | 'enabled'>[]
+): HostsGroupSummary[] {
+	const map = new Map<string, HostsGroupSummary>()
+	for (const row of rows) {
+		const name = sanitizeSingleLine(row.group)
+		let summary = map.get(name)
+		if (!summary) {
+			summary = { name, total: 0, enabled: 0, disabled: 0 }
+			map.set(name, summary)
+		}
+		summary.total += 1
+		if (row.enabled) {
+			summary.enabled += 1
+		} else {
+			summary.disabled += 1
+		}
+	}
+
+	const named: HostsGroupSummary[] = []
+	let ungrouped: HostsGroupSummary | null = null
+	for (const summary of map.values()) {
+		if (summary.name === '') {
+			ungrouped = summary
+		} else {
+			named.push(summary)
+		}
+	}
+	named.sort((a, b) => a.name.localeCompare(b.name))
+	return ungrouped ? [...named, ungrouped] : named
+}
+
+export function toggleHostsGroup<
+	T extends Pick<HostsEntry, 'group' | 'enabled'>,
+>(rows: readonly T[], groupName: string, enabled: boolean): T[] {
+	const target = sanitizeSingleLine(groupName)
+	return rows.map((row) => {
+		if (sanitizeSingleLine(row.group) !== target || row.enabled === enabled) {
+			return row
+		}
+		return { ...row, enabled }
+	})
+}
+
+export const MAX_HOSTS_PER_LINE = 6
+export const MAX_HOSTS_LINE_LENGTH = 255
+
+export interface HostsIpGroup<T> {
+	key: string
+	ip: string
+	rows: T[]
+	enabledCount: number
+	totalCount: number
+	groups: string[]
+	allEnabled: boolean
+	noneEnabled: boolean
+}
+
+export function normalizeIpGroupKey(ip: string): string {
+	const trimmed = ip.trim().toLowerCase()
+	return trimmed || '__empty__'
+}
+
+export function groupHostsRowsByIp<
+	T extends Pick<HostsEntry, 'ip' | 'enabled' | 'group'>,
+>(rows: readonly T[]): HostsIpGroup<T>[] {
+	const order: string[] = []
+	const map = new Map<
+		string,
+		{
+			ip: string
+			rows: T[]
+			enabledCount: number
+			groupSet: Set<string>
+		}
+	>()
+
+	for (const row of rows) {
+		const trimmedIp = row.ip.trim()
+		const key = normalizeIpGroupKey(trimmedIp)
+		let bucket = map.get(key)
+		if (!bucket) {
+			bucket = {
+				ip: trimmedIp,
+				rows: [],
+				enabledCount: 0,
+				groupSet: new Set<string>(),
+			}
+			map.set(key, bucket)
+			order.push(key)
+		}
+		bucket.rows.push(row)
+		if (row.enabled) {
+			bucket.enabledCount += 1
+		}
+		const groupName = sanitizeSingleLine(row.group)
+		if (groupName) {
+			bucket.groupSet.add(groupName)
+		}
+	}
+
+	return order.map((key) => {
+		const bucket = map.get(key)!
+		const totalCount = bucket.rows.length
+		return {
+			key,
+			ip: bucket.ip,
+			rows: bucket.rows,
+			enabledCount: bucket.enabledCount,
+			totalCount,
+			groups: [...bucket.groupSet].sort((a, b) => a.localeCompare(b)),
+			allEnabled: bucket.enabledCount === totalCount,
+			noneEnabled: bucket.enabledCount === 0,
+		}
+	})
+}
+
+export function updateHostsRowsIp<T extends { id: string; ip: string }>(
+	rows: readonly T[],
+	ids: ReadonlySet<string>,
+	nextIp: string
+): T[] {
+	const cleaned = nextIp.trim()
+	return rows.map((row) =>
+		ids.has(row.id) && row.ip !== cleaned ? { ...row, ip: cleaned } : row
+	)
+}
+
+export function toggleHostsRowsByIds<
+	T extends { id: string; enabled: boolean },
+>(rows: readonly T[], ids: ReadonlySet<string>, enabled: boolean): T[] {
+	return rows.map((row) =>
+		ids.has(row.id) && row.enabled !== enabled ? { ...row, enabled } : row
+	)
+}
+
+export function removeHostsRowsByIds<T extends { id: string }>(
+	rows: readonly T[],
+	ids: ReadonlySet<string>
+): T[] {
+	return rows.filter((row) => !ids.has(row.id))
+}
+
+export interface SerializeHostsSourceOptions {
+	compactByIp?: boolean
+	maxHostsPerLine?: number
+	maxLineLength?: number
+}
+
+export function serializeHostsToSource(
+	rows: readonly HostsEntry[],
+	options: SerializeHostsSourceOptions = {}
+): string {
+	if (rows.length === 0) return ''
+
+	const compactByIp = options.compactByIp ?? false
+	const maxHostsPerLine = Math.max(
+		1,
+		options.maxHostsPerLine ?? MAX_HOSTS_PER_LINE
+	)
+	const maxLineLength = Math.max(
+		40,
+		options.maxLineLength ?? MAX_HOSTS_LINE_LENGTH
+	)
+
+	const normalized = rows.map((entry) => normalizeEntry(entry))
+	const width =
+		normalized.reduce((max, entry) => Math.max(max, entry.ip.length), 9) + 2
+	const padIp = (ip: string) => ip + ' '.repeat(Math.max(1, width - ip.length))
+
+	const formatLine = (entry: HostsEntry): string => {
+		const prefix = entry.enabled ? '' : '# '
+		const noteSuffix = entry.note ? `  # ${entry.note}` : ''
+		return `${prefix}${padIp(entry.ip)}${entry.host}${noteSuffix}`
+	}
+
+	const formatSection = (entries: readonly HostsEntry[]): string[] => {
+		if (!compactByIp) {
+			return entries.map(formatLine)
+		}
+
+		const bucketOrder: string[] = []
+		const buckets = new Map<
+			string,
+			{ ip: string; enabled: boolean; note: string; hosts: string[] }
+		>()
+		for (const entry of entries) {
+			const bucketKey = `${entry.enabled ? '1' : '0'}\0${normalizeIpGroupKey(entry.ip)}\0${entry.note}`
+			let bucket = buckets.get(bucketKey)
+			if (!bucket) {
+				bucket = {
+					ip: entry.ip,
+					enabled: entry.enabled,
+					note: entry.note,
+					hosts: [],
+				}
+				buckets.set(bucketKey, bucket)
+				bucketOrder.push(bucketKey)
+			}
+			bucket.hosts.push(entry.host)
+		}
+
+		const lines: string[] = []
+		for (const key of bucketOrder) {
+			const bucket = buckets.get(key)!
+			const prefix = `${bucket.enabled ? '' : '# '}${padIp(bucket.ip)}`
+			const noteSuffix = bucket.note ? `  # ${bucket.note}` : ''
+			let chunk: string[] = []
+
+			const flushChunk = () => {
+				if (chunk.length === 0) return
+				lines.push(`${prefix}${chunk.join(' ')}${noteSuffix}`)
+				chunk = []
+			}
+
+			for (const host of bucket.hosts) {
+				const candidateLen =
+					prefix.length +
+					(chunk.length > 0 ? chunk.join(' ').length + 1 : 0) +
+					host.length +
+					noteSuffix.length
+				if (
+					chunk.length > 0 &&
+					(chunk.length >= maxHostsPerLine || candidateLen > maxLineLength)
+				) {
+					flushChunk()
+				}
+				chunk.push(host)
+			}
+			flushChunk()
+		}
+
+		return lines
+	}
+
+	const ungrouped: HostsEntry[] = []
+	const groupOrder: string[] = []
+	const byGroup = new Map<string, HostsEntry[]>()
+
+	for (const entry of normalized) {
+		if (!entry.group) {
+			ungrouped.push(entry)
+			continue
+		}
+		let list = byGroup.get(entry.group)
+		if (!list) {
+			list = []
+			byGroup.set(entry.group, list)
+			groupOrder.push(entry.group)
+		}
+		list.push(entry)
+	}
+
+	const sections: string[] = []
+	if (ungrouped.length > 0) {
+		sections.push(formatSection(ungrouped).join('\n'))
+	}
+	for (const name of groupOrder) {
+		const entries = byGroup.get(name)
+		if (!entries || entries.length === 0) continue
+		sections.push([`# group: ${name}`, ...formatSection(entries)].join('\n'))
+	}
+
+	return sections.join('\n\n')
+}
+
+export type ParsedHostsLineErrorCode =
+	| 'invalid_address'
+	| 'missing_host'
+	| 'reserved_hostname'
+	| 'invalid_hostname'
+	| 'duplicate_hostname'
+
+export interface ParsedHostsLineError {
+	line: number
+	text: string
+	code: ParsedHostsLineErrorCode
+	value?: string
+}
+
+export interface ParseHostsSourceResult {
+	rows: HostsEntry[]
+	skippedLines: string[]
+	errors: ParsedHostsLineError[]
+}
+
+const GROUP_HEADER_RE = /^#\s*(?:@group(?:\s+(.*)|$)|group\s*:(.*))$/i
+
+function splitInlineComment(raw: string): { mapping: string; note: string } {
+	const hashIdx = raw.indexOf('#')
+	if (hashIdx === -1) {
+		return { mapping: raw.trim(), note: '' }
+	}
+	return {
+		mapping: raw.slice(0, hashIdx).trim(),
+		note: sanitizeSingleLine(raw.slice(hashIdx + 1)),
+	}
+}
+
+export function parseHostsSourceText(text: string): ParseHostsSourceResult {
+	const lines = text.split(/\r?\n/)
+	const rows: HostsEntry[] = []
+	const skippedLines: string[] = []
+	const errors: ParsedHostsLineError[] = []
+	const seenHosts = new Set<string>()
+	let currentGroup = ''
+
+	const pushHostToken = (
+		ip: string,
+		rawHost: string,
+		note: string,
+		enabled: boolean,
+		lineNo: number,
+		lineText: string
+	) => {
+		const host = canonicalHost(rawHost)
+		if (isReservedHostname(host)) {
+			errors.push({
+				line: lineNo,
+				text: lineText,
+				code: 'reserved_hostname',
+				value: host,
+			})
+			return
+		}
+		if (!isValidHostname(host)) {
+			errors.push({
+				line: lineNo,
+				text: lineText,
+				code: 'invalid_hostname',
+				value: host,
+			})
+			return
+		}
+		if (seenHosts.has(host)) {
+			errors.push({
+				line: lineNo,
+				text: lineText,
+				code: 'duplicate_hostname',
+				value: host,
+			})
+			return
+		}
+		seenHosts.add(host)
+		rows.push({
+			ip: ip.trim(),
+			host,
+			note,
+			group: currentGroup,
+			enabled,
+			imported: false,
+		})
+	}
+
+	for (let i = 0; i < lines.length; i++) {
+		const lineNo = i + 1
+		const trimmed = lines[i].trim()
+		if (!trimmed) continue
+
+		if (trimmed === BLOCK_BEGIN || trimmed === BLOCK_END) {
+			skippedLines.push(trimmed)
+			continue
+		}
+
+		const groupMatch = trimmed.match(GROUP_HEADER_RE)
+		if (groupMatch) {
+			currentGroup = sanitizeSingleLine(groupMatch[1] ?? groupMatch[2] ?? '')
+			continue
+		}
+
+		if (trimmed.startsWith('#')) {
+			const uncommented = trimmed.slice(1).trim()
+			const { mapping, note } = splitInlineComment(uncommented)
+			const tokens = mapping.split(/\s+/).filter(Boolean)
+			if (
+				tokens.length >= 2 &&
+				(isValidIpv4(tokens[0]) || isValidIpv6(tokens[0]))
+			) {
+				const ip = tokens[0]
+				for (const rawHost of tokens.slice(1)) {
+					pushHostToken(ip, rawHost, note, false, lineNo, trimmed)
+				}
+			} else {
+				skippedLines.push(trimmed)
+			}
+			continue
+		}
+
+		const { mapping, note } = splitInlineComment(trimmed)
+		const tokens = mapping.split(/\s+/).filter(Boolean)
+		if (tokens.length === 0) continue
+
+		const ip = tokens[0]
+		if (!isValidIpv4(ip) && !isValidIpv6(ip)) {
+			errors.push({
+				line: lineNo,
+				text: trimmed,
+				code: 'invalid_address',
+				value: ip,
+			})
+			continue
+		}
+		if (tokens.length < 2) {
+			errors.push({
+				line: lineNo,
+				text: trimmed,
+				code: 'missing_host',
+			})
+			continue
+		}
+
+		for (const rawHost of tokens.slice(1)) {
+			pushHostToken(ip, rawHost, note, true, lineNo, trimmed)
+		}
+	}
+
+	return { rows, skippedLines, errors }
+}
+
+export type HostsDiffKind = 'added' | 'removed' | 'toggled' | 'modified'
+
+export interface HostsDiffEntry {
+	key: string
+	kind: HostsDiffKind
+	before?: HostsEntry
+	after?: HostsEntry
+}
+
+export interface HostsDiffResult {
+	added: number
+	removed: number
+	toggled: number
+	modified: number
+	unchanged: number
+	entries: HostsDiffEntry[]
+}
+
+export function hostsCanonicalKey(
+	entry: Pick<HostsEntry, 'group' | 'host'>
+): string {
+	return `${sanitizeSingleLine(entry.group).toLowerCase()}\0${canonicalHost(entry.host)}`
+}
+
+export function diffHostsRows(
+	currentRows: readonly HostsEntry[],
+	nextRows: readonly HostsEntry[]
+): HostsDiffResult {
+	const currentMap = new Map<string, HostsEntry>()
+	const nextMap = new Map<string, HostsEntry>()
+
+	for (const row of currentRows) {
+		const norm = normalizeEntry(row)
+		currentMap.set(hostsCanonicalKey(norm), norm)
+	}
+	for (const row of nextRows) {
+		const norm = normalizeEntry(row)
+		nextMap.set(hostsCanonicalKey(norm), norm)
+	}
+
+	let added = 0
+	let removed = 0
+	let toggled = 0
+	let modified = 0
+	let unchanged = 0
+	const entries: HostsDiffEntry[] = []
+
+	for (const [key, before] of currentMap.entries()) {
+		const after = nextMap.get(key)
+		if (!after) {
+			removed += 1
+			entries.push({ key, kind: 'removed', before })
+			continue
+		}
+		const contentChanged =
+			before.ip !== after.ip ||
+			before.note !== after.note ||
+			before.group !== after.group
+		if (contentChanged) {
+			modified += 1
+			entries.push({ key, kind: 'modified', before, after })
+		} else if (before.enabled !== after.enabled) {
+			toggled += 1
+			entries.push({ key, kind: 'toggled', before, after })
+		} else {
+			unchanged += 1
+		}
+	}
+
+	for (const [key, after] of nextMap.entries()) {
+		if (!currentMap.has(key)) {
+			added += 1
+			entries.push({ key, kind: 'added', after })
+		}
+	}
+
+	return { added, removed, toggled, modified, unchanged, entries }
+}
+
+export type RemoteHostsUrlErrorCode =
+	| 'empty'
+	| 'invalid_url'
+	| 'unsupported_scheme'
+	| 'credentials_not_allowed'
+	| 'blocked_host'
+
+export type RemoteHostsUrlValidation =
+	| { ok: true; url: string; hostname: string }
+	| { ok: false; code: RemoteHostsUrlErrorCode }
+
+function isBlockedIpv4(ip: string): boolean {
+	const parts = ip.split('.').map(Number)
+	if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return false
+	const [a, b] = parts
+	if (a === 0 || a === 127 || a === 10) return true
+	if (a === 169 && b === 254) return true
+	if (a === 172 && b >= 16 && b <= 31) return true
+	if (a === 192 && b === 168) return true
+	if (a >= 224) return true
+	return false
+}
+
+function isBlockedIpv6(rawHost: string): boolean {
+	const host = rawHost.toLowerCase()
+	if (host === '::' || host === '::1') return true
+	if (host === '0:0:0:0:0:0:0:0' || host === '0:0:0:0:0:0:0:1') return true
+	// Link-local fe80::/10
+	if (/^fe[89ab][0-9a-f]:/.test(host) || host.startsWith('fe80:')) return true
+	// Unique local fc00::/7
+	if (/^f[cd][0-9a-f]{2}:/.test(host)) return true
+	// Multicast ff00::/8
+	if (host.startsWith('ff')) return true
+	// IPv4-mapped IPv6 ::ffff:a.b.c.d or normalized ::ffff:xxyy:zzww
+	const mappedDotted = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+	if (mappedDotted) return isBlockedIpv4(mappedDotted[1])
+	const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+	if (mappedHex) {
+		const hi = Number.parseInt(mappedHex[1], 16)
+		const lo = Number.parseInt(mappedHex[2], 16)
+		const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+		return isBlockedIpv4(ipv4)
+	}
+	return false
+}
+
+function isBlockedRemoteHostname(rawHostname: string): boolean {
+	const unbracketed = rawHostname
+		.trim()
+		.toLowerCase()
+		.replace(/^\[|\]$/g, '')
+		.replace(/\.$/, '')
+	if (!unbracketed) return true
+	if (unbracketed === 'localhost' || unbracketed.endsWith('.localhost')) {
+		return true
+	}
+	if (isValidIpv4(unbracketed)) {
+		return isBlockedIpv4(unbracketed)
+	}
+	if (unbracketed.includes(':')) {
+		return isBlockedIpv6(unbracketed)
+	}
+	return false
+}
+
+export function validateRemoteHostsUrl(raw: string): RemoteHostsUrlValidation {
+	const trimmed = raw.trim()
+	if (!trimmed) {
+		return { ok: false, code: 'empty' }
+	}
+	for (let i = 0; i < trimmed.length; i++) {
+		const code = trimmed.charCodeAt(i)
+		if (code <= 0x20 || code === 0x7f) {
+			return { ok: false, code: 'invalid_url' }
+		}
+	}
+
+	let parsed: URL
+	try {
+		parsed = new URL(trimmed)
+	} catch {
+		return { ok: false, code: 'invalid_url' }
+	}
+
+	if (parsed.protocol !== 'https:') {
+		return { ok: false, code: 'unsupported_scheme' }
+	}
+	if (parsed.username || parsed.password) {
+		return { ok: false, code: 'credentials_not_allowed' }
+	}
+	if (!parsed.hostname || isBlockedRemoteHostname(parsed.hostname)) {
+		return { ok: false, code: 'blocked_host' }
+	}
+
+	return {
+		ok: true,
+		url: parsed.toString(),
+		hostname: parsed.hostname,
+	}
+}
+
+export function deriveRemoteGroupName(rawUrl: string): string {
+	const check = validateRemoteHostsUrl(rawUrl)
+	if (!check.ok) return 'remote'
+	return sanitizeSingleLine(check.hostname) || 'remote'
+}

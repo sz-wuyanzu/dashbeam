@@ -8,23 +8,25 @@ import {
 	type FloatingAction,
 	type Snapshot,
 } from '@/lib/floating-ball'
-import { copyFloatingText } from '@/lib/floating-ball-api'
+import { setFloatingNotificationReady } from '@/lib/floating-notification'
+import {
+	kvmGetState,
+	kvmReleaseControl,
+	kvmSendTextInput,
+	kvmSwitchToRemote,
+	onKvmSessionChanged,
+	onKvmStateChanged,
+} from '@/lib/kvm-api'
+import type { KvmActiveSessionStatus } from '@/lib/kvm-types'
+import { copyOtpWithAutoClear } from '@/lib/otp-clipboard'
 import {
 	comparePairedDevicesForList,
 	isPairedDeviceActive,
 	respondPairedInvite,
 } from '@/lib/pairing-api'
-import { randomUUID } from '@/lib/utils'
-import {
-	kvmGetState,
-	kvmReleaseControl,
-	onKvmSessionChanged,
-	onKvmStateChanged,
-} from '@/lib/kvm-api'
-import type { KvmActiveSessionStatus } from '@/lib/kvm-types'
 import { SHOW_KVM_SETTINGS } from '@/lib/platform'
 import { invoke } from '@/lib/platform-api'
-import { setFloatingNotificationReady } from '@/lib/floating-notification'
+import { randomUUID } from '@/lib/utils'
 import { useAppSettingStore } from '@/store/app-setting'
 import { useChatStore } from '@/store/chat-store'
 import { useOtpStore } from '@/store/otp-store'
@@ -354,16 +356,41 @@ export function FloatingBallBridge() {
 					(i) => i.id === a.id && i.expiresAt > Date.now()
 				)
 				if (!item) return
-				await copyFloatingText(item.code)
+				await copyOtpWithAutoClear(
+					item.code,
+					useAppSettingStore.getState().otpAutoClearClipboardSeconds
+				)
 				if (useOtpStore.getState().overlayItem?.id === a.id)
 					store.dismissOverlay()
 				return announce(t('floatingBall.feedback.otpCopied'))
+			}
+			case 'kvm-type-otp': {
+				const store = useOtpStore.getState()
+				const item = store.items.find(
+					(i) => i.id === a.id && i.expiresAt > Date.now()
+				)
+				if (!item) return
+				await kvmSendTextInput(item.code)
+				if (useOtpStore.getState().overlayItem?.id === a.id)
+					store.dismissOverlay()
+				return announce(
+					t('floatingBall.feedback.otpTyped', {
+						defaultValue: 'Code typed to remote screen',
+					})
+				)
 			}
 			case 'cancel':
 				if (a.direction !== direction || current.isCompleted) return
 				if (a.direction === 'send') await sender.stopSharing()
 				else await receiver.resetForNewTransfer()
 				return announce(t('floatingBall.feedback.cancelled'))
+			case 'kvm-switch':
+				await kvmSwitchToRemote(a.peer)
+				return announce(
+					t('floatingBall.feedback.kvmSwitched', {
+						defaultValue: 'Switched KVM screen',
+					})
+				)
 			case 'kvm-release':
 				await kvmReleaseControl()
 				return announce(t('floatingBall.feedback.kvmReleased'))
@@ -372,7 +399,17 @@ export function FloatingBallBridge() {
 					await receiver.handleOpenFolder()
 				return
 			case 'navigate':
-				if (!['/', '/chat', '/otp', '/settings', '/transfer'].includes(a.route))
+				if (
+					![
+						'/',
+						'/chat',
+						'/otp',
+						'/settings',
+						'/transfer',
+						'/kvm',
+						'/hosts',
+					].includes(a.route)
+				)
 					return
 				await invoke('floating_ball_hide_panel')
 				await invoke('focus_main_window')

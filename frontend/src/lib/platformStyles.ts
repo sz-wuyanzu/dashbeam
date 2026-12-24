@@ -57,7 +57,9 @@ export function initializePlatformStyles(): void {
 		root.style.setProperty('--web-app-max-height', `${WEB_APP_MAX_HEIGHT}px`)
 	}
 
-	if (IS_TAURI && IS_MACOS) {
+	if (IS_TAURI && (IS_MACOS || IS_WINDOWS)) {
+		root.classList.add('desktop-glass-shell')
+		document.body.classList.add('desktop-glass-shell')
 		root.style.setProperty('--body-bg', 'transparent')
 	}
 }

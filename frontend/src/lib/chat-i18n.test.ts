@@ -9,6 +9,8 @@ const LOCALES = ['en', 'zh-CN', 'zh-TW'] as const
 const CHAT_SOURCE_FILES = [
 	'frontend/src/routes/chat.tsx',
 	'frontend/src/routes/overview.tsx',
+	'frontend/src/components/chat/ChatMessageBody.tsx',
+	'frontend/src/components/chat/ChatSearchBar.tsx',
 	'frontend/src/components/chat/GroupChatDialogs.tsx',
 	'frontend/src/components/chat/ForwardMessagesDialog.tsx',
 	'frontend/src/components/chat/ChatGlobalSync.tsx',
