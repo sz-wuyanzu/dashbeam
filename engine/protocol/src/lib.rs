@@ -46,7 +46,9 @@ pub use nearby::{
     should_run_background_presence, unpaired_message_allowed, Discoverability,
 };
 pub use progress::duration_ms;
-pub use receive::{download_to_store, fetch_metadata, DownloadToStoreResult};
+pub use receive::{
+    download_to_store, download_to_store_with_limit, fetch_metadata, DownloadToStoreResult,
+};
 pub use relay::{
     build_relay_mode, get_relay_status, get_relay_status_with_proxy, is_public_relay_url,
     relay_fallback_policy, resolve_relay_mode_with_fallback,

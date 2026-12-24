@@ -1,0 +1,196 @@
+name: Docker Server (NAS)
+
+on:
+  push:
+    branches:
+      - main
+      - dashbeam-utral
+    tags:
+      - "v*"
+    paths:
+      - "engine/**"
+      - "infra/nas/**"
+      - ".github/workflows/docker-server.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional extra image tag (e.g. edge or v1.1.2)"
+        required: false
+        type: string
+
+concurrency:
+  group: docker-server-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}-server
+
+jobs:
+  build-and-push:
+    name: Build & Push (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v4.2.2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare lowercase image name
+        id: meta
+        env:
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+          REGISTRY: ${{ env.REGISTRY }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          IMAGE_LOWER=$(printf '%s' "${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')
+          echo "image=${REGISTRY}/${IMAGE_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "digest_tag=sha-${GITHUB_SHA::12}-${MATRIX_ARCH}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push arch image by digest
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: infra/nas/Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.digest_tag }}
+          cache-from: type=gha,scope=dashbeam-server-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=dashbeam-server-${{ matrix.arch }}
+
+      - name: Save digest artifact
+        env:
+          BUILD_DIGEST: ${{ steps.build.outputs.digest }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          printf '%s\n' "${BUILD_DIGEST}" > "/tmp/digests/${MATRIX_ARCH}"
+
+      - name: Upload digest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dashbeam-server-digest-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Publish Multi-Arch Manifest
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download digest artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: /tmp/digests
+          pattern: dashbeam-server-digest-*
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare image tags
+        id: tags
+        env:
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+          REGISTRY: ${{ env.REGISTRY }}
+          TARGET_REF: ${{ github.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          IMAGE_LOWER=$(printf '%s' "${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')
+          IMAGE="${REGISTRY}/${IMAGE_LOWER}"
+          TAGS=()
+          if [[ "${TARGET_REF}" == "refs/heads/main" ]]; then
+            TAGS+=("${IMAGE}:latest" "${IMAGE}:main")
+          elif [[ "${TARGET_REF}" == refs/tags/v* ]]; then
+            REF_TAG="${TARGET_REF#refs/tags/}"
+            if [[ ! "${REF_TAG}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+              echo "Invalid ref tag: ${REF_TAG}" >&2
+              exit 1
+            fi
+            TAGS+=("${IMAGE}:latest" "${IMAGE}:${REF_TAG}")
+            if [[ "${REF_TAG}" =~ ^v([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+              TAGS+=("${IMAGE}:v${BASH_REMATCH[1]}")
+            fi
+          elif [[ "${TARGET_REF}" == refs/heads/* ]]; then
+            BRANCH_NAME="${TARGET_REF#refs/heads/}"
+            SANITIZED_BRANCH=$(printf '%s' "${BRANCH_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')
+            TAGS+=("${IMAGE}:edge")
+            if [[ -n "${SANITIZED_BRANCH}" && "${SANITIZED_BRANCH}" != "edge" && "${SANITIZED_BRANCH}" != "latest" ]]; then
+              TAGS+=("${IMAGE}:${SANITIZED_BRANCH}")
+            fi
+          fi
+          if [[ -n "${INPUT_TAG}" ]]; then
+            if [[ ! "${INPUT_TAG}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+              echo "Invalid image tag: ${INPUT_TAG}" >&2
+              exit 1
+            fi
+            TAGS+=("${IMAGE}:${INPUT_TAG}")
+          fi
+          if [[ "${#TAGS[@]}" -eq 0 ]]; then
+            echo "No image tags resolved for ref: ${TARGET_REF}" >&2
+            exit 1
+          fi
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "primary_tag=${TAGS[0]}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            for t in "${TAGS[@]}"; do
+              printf '%s\n' "$t"
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create and push multi-arch manifest
+        env:
+          IMAGE: ${{ steps.tags.outputs.image }}
+          PRIMARY_TAG: ${{ steps.tags.outputs.primary_tag }}
+          TAG_LIST: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          AMD64_DIGEST=$(cat /tmp/digests/amd64)
+          ARM64_DIGEST=$(cat /tmp/digests/arm64)
+          ARGS=()
+          while IFS= read -r tag; do
+            [[ -n "${tag}" ]] || continue
+            ARGS+=(-t "${tag}")
+          done <<< "${TAG_LIST}"
+          docker buildx imagetools create \
+            "${ARGS[@]}" \
+            "${IMAGE}@${AMD64_DIGEST}" \
+            "${IMAGE}@${ARM64_DIGEST}"
+          docker buildx imagetools inspect "${PRIMARY_TAG}"

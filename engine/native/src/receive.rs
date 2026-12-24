@@ -1,5 +1,6 @@
 use protocol::{
-    download_to_store, get_or_create_secret, AppHandle, DiscoveryModeOption, ReceiveOptions,
+    download_to_store_with_limit, get_or_create_secret, AppHandle, DiscoveryModeOption,
+    ReceiveOptions,
 };
 use iroh::endpoint::presets;
 use iroh::{
@@ -27,6 +28,19 @@ pub async fn download(
     options: ReceiveOptions,
     app_handle: AppHandle,
     cancel_rx: tokio::sync::oneshot::Receiver<()>,
+) -> anyhow::Result<ReceiveResult> {
+    download_with_limit(ticket_str, options, app_handle, cancel_rx, None).await
+}
+
+/// Download while enforcing an upper bound derived from receiver policy and
+/// currently available disk space. The bound is checked against the ticket's
+/// actual hash-sequence sizes before the payload stream starts.
+pub async fn download_with_limit(
+    ticket_str: String,
+    options: ReceiveOptions,
+    app_handle: AppHandle,
+    cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    max_payload_bytes: Option<u64>,
 ) -> anyhow::Result<ReceiveResult> {
     let ticket = BlobTicket::from_str(&ticket_str)?;
     let addr = protocol::normalize_endpoint_addr_relays(ticket.addr().clone());
@@ -89,8 +103,15 @@ pub async fn download(
     let keep_for_resume = || !moved_out.load(std::sync::atomic::Ordering::Relaxed);
 
     let transfer = async {
-        let downloaded =
-            download_to_store(ticket, addr, &endpoint, db.as_ref(), &app_handle).await?;
+        let downloaded = download_to_store_with_limit(
+            ticket,
+            addr,
+            &endpoint,
+            db.as_ref(),
+            &app_handle,
+            max_payload_bytes,
+        )
+        .await?;
 
         let export_start = std::time::Instant::now();
         if export_mode == ExportMode::TryReference {

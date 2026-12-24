@@ -1,0 +1,47 @@
+services:
+  dashbeam-server:
+    # 正式发布使用 :latest（由 main 分支或 v* tag 构建）；测试分支镜像使用 :edge 或 :dashbeam-utral
+    image: ghcr.io/sz-wuyanzu/dashbeam-server:latest
+    # 如需本地构建，取消下面两行注释：
+    # build:
+    #   context: ../..
+    #   dockerfile: infra/nas/Dockerfile
+    container_name: dashbeam-server
+    restart: unless-stopped
+    # 推荐 host 网络模式，确保局域网 mDNS 发现和 UDP P2P 直连打洞最顺畅。
+    # 仅支持 bridge 模式的 NAS（如部分路由器/受限 Docker）可改用下方 ports 映射。
+    network_mode: host
+    # ports:
+    #   - "8080:8080"
+    environment:
+      # 显示在手机 / 桌面端 DashBeam 中的设备名
+      DASHBEAM_DEVICE_NAME: "Home-NAS"
+      # 默认 paired：局域网可见，但仅已配对设备可发起控制/传输；可选 everyone / paired / off
+      DASHBEAM_DISCOVERABILITY: "paired"
+      # Web 管理页端口
+      DASHBEAM_HTTP_PORT: "8080"
+      # 配对窗口自动关闭时间（秒，30-3600）
+      DASHBEAM_PAIR_TTL_SECS: "300"
+      # 可选：首次启动自动打开配对窗口（配对完成后建议改回 false）
+      DASHBEAM_OPEN_PAIRING_ON_START: "false"
+      # 必填（当 DASHBEAM_HTTP_BIND 非 loopback 时强制要求，长度至少 16 位）
+      # 建议在同目录 .env 文件中设置：DASHBEAM_WEB_TOKEN=$(openssl rand -hex 16)
+      DASHBEAM_WEB_TOKEN: "${DASHBEAM_WEB_TOKEN:?请设置至少 16 位的 DASHBEAM_WEB_TOKEN}"
+      # 可选：单次接收上限（字节，默认 50 GiB = 53687091200）
+      # DASHBEAM_MAX_RECEIVE_BYTES: "53687091200"
+      # 可选：磁盘最小保留剩余空间（字节，默认 1 GiB = 1073741824）
+      # DASHBEAM_MIN_FREE_BYTES: "1073741824"
+      # 可选：自建 Relay 地址（默认使用内置 n0 公共 Relay，无需域名/SSL）
+      # DASHBEAM_RELAY_URL: ""
+      RUST_LOG: "info"
+    volumes:
+      # 持久化身份密钥（identity.key）、已配对设备、传输历史与默认收件箱
+      - ./data:/data
+      # 可选：把收件箱单独挂到 NAS 共享目录，便于 SMB/Finder 直接查看
+      # - /volume1/Share/DashBeamInbox:/data/inbox
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

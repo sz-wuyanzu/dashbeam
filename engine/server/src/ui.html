@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DashBeam NAS</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f1f5f9;
+    --bg-accent: radial-gradient(circle at 15% 15%, rgba(56,189,248,.18), transparent 45%), radial-gradient(circle at 85% 10%, rgba(99,102,241,.16), transparent 40%);
+    --card: rgba(255,255,255,.78);
+    --border: rgba(15,23,42,.1);
+    --text: #0f172a;
+    --muted: #64748b;
+    --accent: #2563eb;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --danger: #dc2626;
+    --surface: rgba(15,23,42,.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1220;
+      --bg-accent: radial-gradient(circle at 15% 15%, rgba(56,189,248,.16), transparent 45%), radial-gradient(circle at 85% 10%, rgba(99,102,241,.18), transparent 40%);
+      --card: rgba(15,23,42,.72);
+      --border: rgba(148,163,184,.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --surface: rgba(148,163,184,.1);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg-accent), var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    padding: 20px;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
+  .card {
+    background: var(--card);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 18px 20px;
+  }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  .title-group { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 38px; height: 38px; border-radius: 12px;
+    background: linear-gradient(135deg, #0ea5e9, #6366f1);
+    display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 16px;
+  }
+  h1 { margin: 0; font-size: 18px; letter-spacing: -.01em; }
+  h2 { margin: 0 0 12px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .sub { font-size: 12px; color: var(--muted); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: var(--surface);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
+  .stat { background: var(--surface); border-radius: 14px; padding: 10px 12px; }
+  .stat .k { font-size: 11px; color: var(--muted); }
+  .stat .v { font-size: 15px; font-weight: 700; margin-top: 2px; }
+  .bar { height: 6px; border-radius: 999px; background: var(--surface); overflow: hidden; margin-top: 8px; }
+  .bar > div { height: 100%; background: linear-gradient(90deg, #0ea5e9, #6366f1); border-radius: 999px; transition: width .3s; }
+  button {
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    border-radius: 10px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); }
+  .row:first-of-type { border-top: none; padding-top: 2px; }
+  .row-main { min-width: 0; flex: 1; }
+  .row-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .qr-box { display: grid; place-items: center; gap: 10px; padding: 12px 0 4px; }
+  .qr-box svg { width: 196px; height: 196px; border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+  .code {
+    width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    padding: 8px 10px; border-radius: 10px; background: var(--surface); word-break: break-all;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .tabs { display: flex; gap: 6px; }
+  .tab { padding: 5px 10px; border-radius: 999px; font-size: 12px; background: transparent; border-color: transparent; color: var(--muted); }
+  .tab.active { background: var(--surface); color: var(--text); }
+  .empty { padding: 18px 0; text-align: center; color: var(--muted); font-size: 13px; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--surface); font-weight: 600; }
+  .badge.ok { color: var(--ok); }
+  .badge.warn { color: var(--warn); }
+  .badge.danger { color: var(--danger); }
+  .toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    background: #0f172a; color: #f8fafc; padding: 8px 14px; border-radius: 999px;
+    font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .toast.show { opacity: 1; }
+  label.switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="card">
+    <header>
+      <div class="title-group">
+        <div class="logo">DB</div>
+        <div>
+          <h1 id="device-name">DashBeam NAS</h1>
+          <div class="sub" id="endpoint-short">正在连接节点…</div>
+        </div>
+      </div>
+      <div class="actions">
+        <span class="pill"><span class="dot" id="net-dot"></span><span id="net-text">启动中</span></span>
+        <button id="rename-btn">改名</button>
+      </div>
+    </header>
+    <div class="stats">
+      <div class="stat"><div class="k">已配对设备</div><div class="v" id="stat-paired">0</div></div>
+      <div class="stat"><div class="k">当前在线</div><div class="v" id="stat-online">0</div></div>
+      <div class="stat"><div class="k">接收目录</div><div class="v" id="stat-inbox" style="font-size:12px;word-break:break-all">/data/inbox</div></div>
+      <div class="stat"><div class="k">磁盘可用</div><div class="v" id="stat-disk">--</div></div>
+    </div>
+    <div class="bar"><div id="disk-bar" style="width:0%"></div></div>
+  </section>
+
+  <section class="card" id="pending-card" style="display:none">
+    <h2>待确认的接收请求</h2>
+    <div id="pending-list"></div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h2>
+        <span>配对新设备</span>
+        <span class="sub" id="pair-countdown"></span>
+      </h2>
+      <div id="pair-closed">
+        <p class="sub" style="margin:0 0 12px">默认关闭配对窗口，防止陌生人连接。点击下方开启 5 分钟配对，然后用桌面端或手机 DashBeam 扫码 / 粘贴配对码。</p>
+        <button class="primary" id="open-pair-btn">开启配对（5 分钟）</button>
+      </div>
+      <div id="pair-open" style="display:none">
+        <div class="qr-box">
+          <div id="qr-container"></div>
+          <div class="code">
+            <span id="pair-ticket"></span>
+            <button id="copy-ticket-btn">复制</button>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:8px">
+          <button id="close-pair-btn">关闭配对</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>已配对设备</span>
+        <span class="sub">开启“信任”后自动接收文件</span>
+      </h2>
+      <div id="paired-list"><div class="empty">暂无已配对设备</div></div>
+    </section>
+  </div>
+
+  <section class="card" id="active-card" style="display:none">
+    <h2>正在接收</h2>
+    <div id="active-list"></div>
+  </section>
+
+  <section class="card">
+    <h2>
+      <span>接收记录</span>
+      <span class="tabs">
+        <button class="tab active" data-tab="files">最近文件</button>
+        <button class="tab" data-tab="history">传输历史</button>
+      </span>
+    </h2>
+    <div id="files-list"><div class="empty">还没有收到文件</div></div>
+    <div id="history-list" style="display:none"><div class="empty">暂无传输历史</div></div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let currentTab = 'files';
+let pairExpiresAt = null;
+let currentTicket = '';
+let currentDeviceName = 'DashBeam NAS';
+
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function fmtBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return (n / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+}
+
+function fmtTime(ms) {
+  if (!ms) return '';
+  return new Date(ms).toLocaleString();
+}
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') node.className = v;
+      else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v);
+    }
+  }
+  for (const c of children) {
+    if (c == null) continue;
+    node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+  }
+  return node;
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (res.status === 401) { location.reload(); throw new Error('unauthorized'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function renderStatus(s) {
+  currentDeviceName = s.device.display_name || 'DashBeam NAS';
+  $('device-name').textContent = currentDeviceName;
+  $('endpoint-short').textContent = 'EndpointId: ' + s.device.endpoint_id.slice(0, 12) + '…';
+  $('net-dot').className = 'dot ' + (s.networkReady ? 'ok' : 'warn');
+  $('net-text').textContent = s.networkReady ? '在线' : '连接中';
+  $('stat-paired').textContent = s.pairedCount;
+  $('stat-online').textContent = s.onlineCount;
+  $('stat-inbox').textContent = s.inboxDir;
+
+  if (s.disk && s.disk.totalBytes > 0) {
+    const used = Math.max(0, s.disk.totalBytes - s.disk.availableBytes);
+    const pct = Math.min(100, Math.round((used / s.disk.totalBytes) * 100));
+    $('stat-disk').textContent = fmtBytes(s.disk.availableBytes) + ' / ' + fmtBytes(s.disk.totalBytes);
+    $('disk-bar').style.width = pct + '%';
+  } else {
+    $('stat-disk').textContent = '--';
+  }
+
+  pairExpiresAt = s.pairing.open ? s.pairing.expiresAt : null;
+  if (s.pairing.open && s.pairing.ticket) {
+    $('pair-closed').style.display = 'none';
+    $('pair-open').style.display = '';
+    if (currentTicket !== s.pairing.ticket) {
+      currentTicket = s.pairing.ticket;
+      $('pair-ticket').textContent = currentTicket;
+      const qr = $('qr-container');
+      qr.textContent = '';
+      if (s.pairing.qrSvg) {
+        const doc = new DOMParser().parseFromString(s.pairing.qrSvg, 'image/svg+xml');
+        const svg = doc.documentElement;
+        if (svg && svg.nodeName === 'svg') qr.appendChild(svg);
+      } else {
+        qr.appendChild(el('div', { class: 'sub', style: 'text-align:center' }, '当前配对码较长，无法生成二维码，请点击下方复制按钮粘贴配对码'));
+      }
+    }
+  } else {
+    currentTicket = '';
+    $('pair-closed').style.display = '';
+    $('pair-open').style.display = 'none';
+    $('pair-countdown').textContent = '';
+  }
+
+  const pendingCard = $('pending-card');
+  const pendingList = $('pending-list');
+  pendingList.textContent = '';
+  if (s.pendingInvites && s.pendingInvites.length > 0) {
+    pendingCard.style.display = '';
+    for (const p of s.pendingInvites) {
+      pendingList.appendChild(el('div', { class: 'row' },
+        el('div', { class: 'row-main' },
+          el('div', { class: 'row-title' }, p.senderName),
+          el('div', { class: 'row-sub' }, `${p.fileCount} 个文件 · ${fmtBytes(p.totalSize)} · ${fmtTime(p.receivedAt)}`)
+        ),
+        el('div', { class: 'actions' },
+          el('button', { class: 'primary', onclick: () => respondPending(p.id, true) }, '接收'),
+          el('button', { class: 'danger', onclick: () => respondPending(p.id, false) }, '拒绝')
+        )
+      ));
+    }
+  } else {
+    pendingCard.style.display = 'none';
+  }
+
+  const activeCard = $('active-card');
+  const activeList = $('active-list');
+  activeList.textContent = '';
+  if (s.activeTransfers && s.activeTransfers.length > 0) {
+    activeCard.style.display = '';
+    for (const a of s.activeTransfers) {
+      activeList.appendChild(el('div', { class: 'row' },
+        el('div', { class: 'row-main' },
+          el('div', { class: 'row-title' }, a.senderName),
+          el('div', { class: 'row-sub' }, `${a.fileCount} 个文件 · ${fmtBytes(a.totalSize)} · ${a.autoAccepted ? '自动接收中' : '接收中'}`)
+        ),
+        el('span', { class: 'badge warn' }, '下载中')
+      ));
+    }
+  } else {
+    activeCard.style.display = 'none';
+  }
+}
+
+function renderPaired(devices) {
+  const list = $('paired-list');
+  list.textContent = '';
+  if (!devices.length) {
+    list.appendChild(el('div', { class: 'empty' }, '暂无已配对设备'));
+    return;
+  }
+  for (const d of devices) {
+    const name = (d.local_alias && d.local_alias.trim()) || d.display_name || d.endpoint_id.slice(0, 8);
+    const chk = el('input', { type: 'checkbox' });
+    chk.checked = !!d.trusted;
+    chk.addEventListener('change', async () => {
+      try {
+        await api('/api/paired/' + encodeURIComponent(d.endpoint_id) + '/trust', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trusted: chk.checked }),
+        });
+        toast(chk.checked ? '已开启自动接收' : '已关闭自动接收');
+        refresh();
+      } catch (e) {
+        chk.checked = !chk.checked;
+        toast('操作失败: ' + e.message);
+      }
+    });
+    const label = el('label', { class: 'switch' }, chk, '信任');
+    list.appendChild(el('div', { class: 'row' },
+      el('div', { class: 'row-main' },
+        el('div', { class: 'row-title' },
+          el('span', { class: 'dot ' + (d.online ? 'ok' : ''), style: 'display:inline-block;margin-right:6px;vertical-align:middle' }),
+          name
+        ),
+        el('div', { class: 'row-sub' }, `${d.os || d.device_type || 'device'} · ${d.endpoint_id.slice(0, 10)}…`)
+      ),
+      el('div', { class: 'actions' },
+        label,
+        el('button', { class: 'danger', onclick: () => forgetDevice(d.endpoint_id, name) }, '移除')
+      )
+    ));
+  }
+}
+
+function renderFiles(files) {
+  const list = $('files-list');
+  list.textContent = '';
+  if (!files.length) {
+    list.appendChild(el('div', { class: 'empty' }, '还没有收到文件'));
+    return;
+  }
+  for (const f of files) {
+    list.appendChild(el('div', { class: 'row' },
+      el('div', { class: 'row-main' },
+        el('div', { class: 'row-title' }, f.name),
+        el('div', { class: 'row-sub' }, `${f.senderFolder} · ${fmtBytes(f.size)} · ${fmtTime(f.modifiedAt)}`)
+      )
+    ));
+  }
+}
+
+function renderHistory(records) {
+  const list = $('history-list');
+  list.textContent = '';
+  if (!records.length) {
+    list.appendChild(el('div', { class: 'empty' }, '暂无传输历史'));
+    return;
+  }
+  for (const r of records) {
+    const statusMap = {
+      completed: ['已完成', 'ok'],
+      inProgress: ['进行中', 'warn'],
+      failed: ['失败', 'danger'],
+      cancelled: ['已取消', ''],
+      interrupted: ['已中断', 'warn'],
+    };
+    const [label, cls] = statusMap[r.status] || [r.status, ''];
+    const peer = (r.peer && r.peer.displayName) || '未知设备';
+    list.appendChild(el('div', { class: 'row' },
+      el('div', { class: 'row-main' },
+        el('div', { class: 'row-title' }, r.rootName),
+        el('div', { class: 'row-sub' }, `${peer} · ${fmtBytes(r.bytesTransferred || r.payloadBytes)} · ${fmtTime(r.startedAt)}${r.error ? ' · ' + r.error : ''}`)
+      ),
+      el('span', { class: 'badge ' + cls }, label)
+    ));
+  }
+}
+
+async function respondPending(id, accepted) {
+  try {
+    await api('/api/pending/' + encodeURIComponent(id) + '/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accepted }),
+    });
+    toast(accepted ? '开始接收' : '已拒绝');
+    refresh();
+  } catch (e) {
+    toast('操作失败: ' + e.message);
+  }
+}
+
+async function forgetDevice(id, name) {
+  if (!confirm(`确定移除已配对设备「${name}」吗？`)) return;
+  try {
+    await api('/api/paired/' + encodeURIComponent(id), { method: 'DELETE' });
+    toast('已移除设备');
+    refresh();
+  } catch (e) {
+    toast('移除失败: ' + e.message);
+  }
+}
+
+async function refresh() {
+  try {
+    const [status, paired, files, history] = await Promise.all([
+      api('/api/status'),
+      api('/api/paired'),
+      api('/api/files'),
+      api('/api/history'),
+    ]);
+    renderStatus(status);
+    renderPaired(paired.devices || []);
+    renderFiles(files.files || []);
+    renderHistory(history.records || []);
+  } catch (e) {
+    console.warn(e);
+  }
+}
+
+$('open-pair-btn').addEventListener('click', async () => {
+  try {
+    await api('/api/pairing/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl_secs: 300 }),
+    });
+    toast('配对窗口已开启');
+    refresh();
+  } catch (e) {
+    toast('开启失败: ' + e.message);
+  }
+});
+
+$('close-pair-btn').addEventListener('click', async () => {
+  try {
+    await api('/api/pairing/close', { method: 'POST' });
+    toast('配对窗口已关闭');
+    refresh();
+  } catch (e) {
+    toast('关闭失败: ' + e.message);
+  }
+});
+
+$('copy-ticket-btn').addEventListener('click', async () => {
+  if (!currentTicket) return;
+  try {
+    await navigator.clipboard.writeText(currentTicket);
+    toast('已复制配对码');
+  } catch {
+    prompt('请手动复制配对码', currentTicket);
+  }
+});
+
+$('rename-btn').addEventListener('click', async () => {
+  const next = prompt('设置此 NAS 的显示名称', currentDeviceName);
+  if (!next || !next.trim()) return;
+  try {
+    await api('/api/device/name', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ display_name: next.trim() }),
+    });
+    toast('名称已更新');
+    refresh();
+  } catch (e) {
+    toast('修改失败: ' + e.message);
+  }
+});
+
+document.querySelectorAll('.tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    currentTab = btn.dataset.tab;
+    document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
+    $('files-list').style.display = currentTab === 'files' ? '' : 'none';
+    $('history-list').style.display = currentTab === 'history' ? '' : 'none';
+  });
+});
+
+setInterval(() => {
+  if (pairExpiresAt) {
+    const left = Math.max(0, Math.floor((pairExpiresAt - Date.now()) / 1000));
+    const m = Math.floor(left / 60);
+    const s = String(left % 60).padStart(2, '0');
+    $('pair-countdown').textContent = left > 0 ? `剩余 ${m}:${s}` : '';
+  }
+}, 1000);
+
+setInterval(() => {
+  if (document.visibilityState === 'visible') refresh();
+}, 3000);
+
+refresh();
+</script>
+</body>
+</html>

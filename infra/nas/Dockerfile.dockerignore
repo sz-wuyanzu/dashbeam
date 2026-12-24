@@ -1,0 +1,8 @@
+# Sidecar dockerignore for `docker build -f infra/nas/Dockerfile .`
+# Only `engine/` is needed to build dashbeam-server.
+*
+!engine/
+!engine/**
+engine/target/
+engine/**/target/
+engine/wasm-io/pkg/

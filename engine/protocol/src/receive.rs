@@ -120,6 +120,16 @@ pub struct DownloadToStoreResult {
     pub download_duration_ms: u64,
 }
 
+fn ensure_payload_within_limit(payload_size: u64, max_payload_bytes: Option<u64>) -> anyhow::Result<()> {
+    if let Some(limit) = max_payload_bytes {
+        anyhow::ensure!(
+            payload_size <= limit,
+            "transfer payload exceeds receiver limit ({payload_size} > {limit} bytes)"
+        );
+    }
+    Ok(())
+}
+
 /// Download ticket payload into the blob store (no filesystem export).
 pub async fn download_to_store(
     ticket: BlobTicket,
@@ -127,6 +137,20 @@ pub async fn download_to_store(
     endpoint: &Endpoint,
     db: &Store,
     app_handle: &AppHandle,
+) -> anyhow::Result<DownloadToStoreResult> {
+    download_to_store_with_limit(ticket, addr, endpoint, db, app_handle, None).await
+}
+
+/// Download ticket payload while rejecting payloads larger than `max_payload_bytes`
+/// before their blob stream is requested. Existing callers use no limit; headless
+/// receivers can enforce a storage budget without trusting sender-advertised sizes.
+pub async fn download_to_store_with_limit(
+    ticket: BlobTicket,
+    addr: iroh::EndpointAddr,
+    endpoint: &Endpoint,
+    db: &Store,
+    app_handle: &AppHandle,
+    max_payload_bytes: Option<u64>,
 ) -> anyhow::Result<DownloadToStoreResult> {
     let hash_and_format = ticket.hash_and_format();
     let local = db.remote().local(hash_and_format).await?;
@@ -170,6 +194,7 @@ pub async fn download_to_store(
         let root_bytes = (hash_seq.len() as u64).saturating_mul(32);
         let split = split_child_sizes(root_bytes, &sizes);
         let payload_size = split.payload_bytes;
+        ensure_payload_within_limit(payload_size, max_payload_bytes)?;
         let total_files = (sizes.len().saturating_sub(1)) as u64;
 
         emit_progress_event(app_handle, 0, payload_size, 0.0);
@@ -474,4 +499,17 @@ fn show_get_error(e: GetError) -> GetError {
         }
     }
     e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_payload_within_limit;
+
+    #[test]
+    fn payload_limit_rejects_oversized_transfer() {
+        assert!(ensure_payload_within_limit(10, None).is_ok());
+        assert!(ensure_payload_within_limit(10, Some(10)).is_ok());
+        let err = ensure_payload_within_limit(11, Some(10)).unwrap_err();
+        assert!(err.to_string().contains("exceeds receiver limit"));
+    }
 }

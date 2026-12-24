@@ -663,6 +663,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashbeam-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "iroh",
+ "libc",
+ "sendme-native",
+ "sendme-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
