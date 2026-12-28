@@ -76,7 +76,10 @@
 			"endpoints": [
 				"https://github.com/sz-wuyanzu/dashbeam/releases/latest/download/latest.json"
 			],
-			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg0OURBQTE0QUUwNDczNjkKUldScGN3U3VGS3FkaEZ3cm95cXhVZWs2OU45S09WYUFGSHZaS1VCd0pha0JsSkYvWWtxTU5TL2QK"
+			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg0OURBQTE0QUUwNDczNjkKUldScGN3U3VGS3FkaEZ3cm95cXhVZWs2OU45S09WYUFGSHZaS1VCd0pha0JsSkYvWWtxTU5TL2QK",
+			"windows": {
+				"installMode": "passive"
+			}
 		}
 	},
 	"bundle": {
@@ -104,7 +107,9 @@
 			"digestAlgorithm": "sha256",
 			"timestampUrl": "",
 			"nsis": {
-				"installerHooks": "./windows/hooks.nsh"
+				"template": "./windows/installer.nsi",
+				"installerHooks": "./windows/hooks.nsh",
+				"installMode": "currentUser"
 			},
 			"wix": {
 				"language": "en-US",

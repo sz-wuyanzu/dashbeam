@@ -95,7 +95,7 @@ jobs:
             platform: 'macos-latest'
             arch: aarch64
             rust_target: aarch64-apple-darwin
-            args: '--target aarch64-apple-darwin --bundles dmg'
+            args: '--target aarch64-apple-darwin --bundles app,dmg'
             cache_key: macos-aarch64
           - label: windows-x64
             platform: 'windows-latest'
@@ -206,8 +206,20 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychains | sed 's/["]//g')
           security set-key-partition-list -S apple-tool:,apple: -s -k "$APPLE_CERTIFICATE_PASSWORD" "$KEYCHAIN_PATH"
 
+          IDENTITY="$APPLE_SIGNING_IDENTITY"
+          if [ -z "$IDENTITY" ]; then
+            IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+              | sed -n 's/^[[:space:]]*[0-9][0-9]*) [0-9A-Fa-f][0-9A-Fa-f]* "\(.*\)"$/\1/p' \
+              | head -n 1)
+          fi
+          if [ -z "$IDENTITY" ]; then
+            echo "ERROR: no code-signing identity found in imported Apple certificate."
+            exit 1
+          fi
+          echo "Using macOS signing identity: $IDENTITY"
+
           {
-            if [ -n "$APPLE_SIGNING_IDENTITY" ]; then echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"; fi
+            echo "APPLE_SIGNING_IDENTITY=$IDENTITY"
             if [ -n "$APPLE_ID" ]; then echo "APPLE_ID=$APPLE_ID"; fi
             if [ -n "$APPLE_PASSWORD" ]; then echo "APPLE_PASSWORD=$APPLE_PASSWORD"; fi
             if [ -n "$APPLE_TEAM_ID" ]; then echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"; fi
@@ -223,7 +235,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "HAS_UPDATER_KEY=true" >> "$GITHUB_ENV"
+            echo "Updater signing key configured."
             {
               echo "TAURI_SIGNING_PRIVATE_KEY<<EOF"
               echo "$TAURI_SIGNING_PRIVATE_KEY"
@@ -233,9 +245,48 @@ jobs:
             } >> "$GITHUB_ENV"
           else
             echo "TAURI_SIGNING_PRIVATE_KEY not set — disabling updater artifact signing for this release."
-            echo "HAS_UPDATER_KEY=false" >> "$GITHUB_ENV"
             node -e 'const fs=require("fs");const p="src-tauri/tauri.conf.json";const c=JSON.parse(fs.readFileSync(p,"utf8"));c.bundle.createUpdaterArtifacts=false;fs.writeFileSync(p,JSON.stringify(c,null,2)+"\n");'
           fi
+
+      - name: Import Windows code-signing certificate (Windows only, optional)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)) {
+            Write-Host "Windows code-signing secrets not set — building unsigned Windows bundles."
+            exit 0
+          }
+
+          $certificatePath = Join-Path $env:RUNNER_TEMP "dashbeam-signing.pfx"
+          [System.IO.File]::WriteAllBytes(
+            $certificatePath,
+            [System.Convert]::FromBase64String($env:WINDOWS_CERTIFICATE)
+          )
+
+          $password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+          $certificates = Import-PfxCertificate -FilePath $certificatePath -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item -Force $certificatePath
+          $certificate = @($certificates) | Where-Object { $_.HasPrivateKey } | Select-Object -First 1
+          if (-not $certificate) {
+            throw "Imported PFX did not contain a certificate with a private key."
+          }
+
+          $thumbprint = ($certificate.Thumbprint -replace '\s', '').ToUpperInvariant()
+          $timestampUrl = if ([string]::IsNullOrWhiteSpace($env:WINDOWS_TIMESTAMP_URL)) {
+            "http://timestamp.digicert.com"
+          } else {
+            $env:WINDOWS_TIMESTAMP_URL
+          }
+
+          $env:WINDOWS_CERTIFICATE_THUMBPRINT = $thumbprint
+          $env:WINDOWS_CERTIFICATE_TIMESTAMP_URL = $timestampUrl
+          node -e 'const fs = require("node:fs"); const path = "src-tauri/tauri.conf.json"; const config = JSON.parse(fs.readFileSync(path, "utf8")); const windows = config.bundle.windows; windows.certificateThumbprint = process.env.WINDOWS_CERTIFICATE_THUMBPRINT; windows.digestAlgorithm = "sha256"; windows.timestampUrl = process.env.WINDOWS_CERTIFICATE_TIMESTAMP_URL; fs.writeFileSync(path, JSON.stringify(config, null, 2) + "\n");'
+
+          Write-Host "Imported Windows signing certificate $thumbprint (timestamp: $timestampUrl)"
 
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         env:
@@ -248,7 +299,7 @@ jobs:
           args: ${{ matrix.args }}
           releaseDraft: true
           prerelease: false
-          uploadUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}
+          uploadUpdaterJson: false
           retryAttempts: 2
 
   android-release-apks:
@@ -589,8 +640,49 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+
+      - name: setup node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+
+      - name: Generate and upload updater manifest
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "Updater signing key not set — skipping latest.json generation."
+            exit 0
+          fi
+          if [ -z "$RELEASE_ID" ]; then
+            echo "ERROR: release id missing"
+            exit 1
+          fi
+
+          node scripts/generate-updater-manifest.js
+
+          ASSET_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
+            --jq '.[] | select(.name == "latest.json") | .id // empty')
+          if [ -n "$ASSET_ID" ]; then
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" >/dev/null
+          fi
+
+          gh api --method POST \
+            -H "Content-Type: application/json" \
+            --input latest.json \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=latest.json" >/dev/null
+          echo "Uploaded latest.json for ${TAG}"
+
       - name: Publish release
         shell: bash
         env:
