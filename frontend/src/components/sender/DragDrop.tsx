@@ -16,6 +16,8 @@ interface DragDropProps {
 	selectedPath?: string | null
 	isLoading?: boolean
 	onClearSelection: () => void
+	dropEnabled?: boolean
+	onNativeDropBeforeSelect?: () => void
 }
 
 export function DragDrop({
@@ -26,6 +28,8 @@ export function DragDrop({
 	selectedPath,
 	isLoading,
 	onClearSelection,
+	dropEnabled = true,
+	onNativeDropBeforeSelect,
 }: DragDropProps) {
 	const {
 		isDragActive,
@@ -45,7 +49,10 @@ export function DragDrop({
 		closeAlert,
 		checkPathType,
 		dropzoneDragProps,
-	} = useDragDrop(onFileSelect, onFilesSelect)
+	} = useDragDrop(onFileSelect, onFilesSelect, {
+		enabled: dropEnabled,
+		onNativeDropBeforeSelect,
+	})
 
 	useEffect(() => {
 		if (selectedPath) {

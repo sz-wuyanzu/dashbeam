@@ -1,4 +1,4 @@
-import { getCurrentWindow, invoke, openDialog } from '@/lib/platform-api'
+import { invoke, openDialog } from '@/lib/platform-api'
 import { processWebDataTransfer } from '@/lib/web-drag-drop'
 import {
 	consumeShareIntent,
@@ -44,6 +44,11 @@ export interface UseDragDropReturn {
 	}
 }
 
+export interface UseDragDropOptions {
+	enabled?: boolean
+	onNativeDropBeforeSelect?: () => void
+}
+
 export function useDragDrop(
 	onFileSelect: (
 		path: string,
@@ -52,8 +57,10 @@ export function useDragDrop(
 	onFilesSelect?: (
 		paths: string[],
 		pathType?: 'file' | 'directory'
-	) => void | Promise<void>
+	) => void | Promise<void>,
+	options?: UseDragDropOptions
 ): UseDragDropReturn {
+	const enabled = options?.enabled ?? true
 	const { t } = useTranslation()
 	const [isDragActive, setIsDragActive] = useState(false)
 	const [pathType, setPathType] = useState<'file' | 'directory' | null>(null)
@@ -72,6 +79,10 @@ export function useDragDrop(
 	const [copyTotalBytes, setCopyTotalBytes] = useState('0')
 	const cancelRef = useRef<(() => Promise<void>) | null>(null)
 	const webDragDepthRef = useRef(0)
+	const enabledRef = useRef(enabled)
+	enabledRef.current = enabled
+	const onNativeDropBeforeSelectRef = useRef(options?.onNativeDropBeforeSelect)
+	onNativeDropBeforeSelectRef.current = options?.onNativeDropBeforeSelect
 
 	const showAlert = useCallback(
 		(title: string, description: string, type: AlertType = 'info') => {
@@ -287,7 +298,18 @@ export function useDragDrop(
 		}
 	}, [beginAndroidCacheCopy, showAlert, t, triggerFilesSelect])
 
+	const triggerFilesSelectRef = useRef(triggerFilesSelect)
+	triggerFilesSelectRef.current = triggerFilesSelect
+
+	useEffect(() => {
+		if (!enabled) {
+			webDragDepthRef.current = 0
+			setIsDragActive(false)
+		}
+	}, [enabled])
+
 	const handleWebDragEnter = useCallback((event: DragEvent<HTMLElement>) => {
+		if (!enabledRef.current) return
 		event.preventDefault()
 		event.stopPropagation()
 		webDragDepthRef.current += 1
@@ -295,12 +317,14 @@ export function useDragDrop(
 	}, [])
 
 	const handleWebDragOver = useCallback((event: DragEvent<HTMLElement>) => {
+		if (!enabledRef.current) return
 		event.preventDefault()
 		event.stopPropagation()
 		event.dataTransfer.dropEffect = 'copy'
 	}, [])
 
 	const handleWebDragLeave = useCallback((event: DragEvent<HTMLElement>) => {
+		if (!enabledRef.current) return
 		event.preventDefault()
 		event.stopPropagation()
 		webDragDepthRef.current = Math.max(0, webDragDepthRef.current - 1)
@@ -311,6 +335,7 @@ export function useDragDrop(
 
 	const handleWebDrop = useCallback(
 		async (event: DragEvent<HTMLElement>) => {
+			if (!enabledRef.current) return
 			event.preventDefault()
 			event.stopPropagation()
 			webDragDepthRef.current = 0
@@ -321,7 +346,7 @@ export function useDragDrop(
 					event.dataTransfer
 				)
 				if (paths.length > 0) {
-					await triggerFilesSelect(paths, pathType)
+					await triggerFilesSelectRef.current(paths, pathType)
 				}
 			} catch (error) {
 				console.error('Failed to handle dropped files:', error)
@@ -332,7 +357,7 @@ export function useDragDrop(
 				)
 			}
 		},
-		[showAlert, t, triggerFilesSelect]
+		[showAlert, t]
 	)
 
 	// Prevent the browser from opening/navigating to files dropped outside the dropzone.
@@ -358,98 +383,55 @@ export function useDragDrop(
 	}, [])
 
 	useEffect(() => {
-		if (!IS_TAURI) {
+		if (!IS_TAURI || IS_ANDROID || IS_IOS) {
 			return
 		}
 
-		let dropUnlisten: (() => void) | undefined
-		let dragEnterUnlisten: (() => void) | undefined
-		let dragOverUnlisten: (() => void) | undefined
-		let cancelUnlisten: (() => void) | undefined
+		let unlisten: (() => void) | undefined
 		let disposed = false
 
-		const setupWindowListeners = async () => {
-			const window = await getCurrentWindow()
+		const setupWebviewListeners = async () => {
+			const { getCurrentWebview } = await import('@tauri-apps/api/webview')
 			if (disposed) return
 
-			window
-				.listen<{ paths: string[]; position: { x: number; y: number } }>(
-					'tauri://drag-drop',
-					(event) => {
-						setIsDragActive(false)
+			const stop = await getCurrentWebview().onDragDropEvent(({ payload }) => {
+				if (disposed || !enabledRef.current) return
 
-						if (event.payload?.paths && event.payload.paths.length > 0) {
-							void triggerFilesSelect(event.payload.paths)
-						}
-					}
-				)
-				.then((unlisten) => {
-					if (disposed) {
-						unlisten()
-						return
-					}
-					dropUnlisten = unlisten
-				})
-				.catch((err) => {
-					console.error('Failed to register drag-drop listener:', err)
-				})
-
-			window
-				.listen('tauri://drag-enter', () => {
+				if (payload.type === 'enter' || payload.type === 'over') {
 					setIsDragActive(true)
-				})
-				.then((unlisten) => {
-					if (disposed) {
-						unlisten()
-						return
-					}
-					dragEnterUnlisten = unlisten
-				})
-				.catch((err) => {
-					console.error('Failed to register drag-enter listener:', err)
-				})
+					return
+				}
 
-			window
-				.listen('tauri://drag-over', () => {
-					setIsDragActive(true)
-				})
-				.then((unlisten) => {
-					if (disposed) {
-						unlisten()
-						return
-					}
-					dragOverUnlisten = unlisten
-				})
-				.catch((err) => {
-					console.error('Failed to register drag-over listener:', err)
-				})
-
-			window
-				.listen('tauri://drag-leave', () => {
+				if (payload.type === 'leave') {
 					setIsDragActive(false)
-				})
-				.then((unlisten) => {
-					if (disposed) {
-						unlisten()
-						return
+					return
+				}
+
+				if (payload.type === 'drop') {
+					setIsDragActive(false)
+					if (payload.paths.length > 0) {
+						onNativeDropBeforeSelectRef.current?.()
+						void triggerFilesSelectRef.current(payload.paths)
 					}
-					cancelUnlisten = unlisten
-				})
-				.catch((err) => {
-					console.error('Failed to register drag-leave listener:', err)
-				})
+				}
+			})
+
+			if (disposed) {
+				stop()
+				return
+			}
+			unlisten = stop
 		}
 
-		void setupWindowListeners()
+		void setupWebviewListeners().catch((err) => {
+			console.error('Failed to register drag-drop listener:', err)
+		})
 
 		return () => {
 			disposed = true
-			dropUnlisten?.()
-			dragEnterUnlisten?.()
-			dragOverUnlisten?.()
-			cancelUnlisten?.()
+			unlisten?.()
 		}
-	}, [triggerFilesSelect])
+	}, [])
 
 	const addMoreFiles = useCallback(async () => {
 		await browseFile()

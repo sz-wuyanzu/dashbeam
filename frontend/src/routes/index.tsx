@@ -1,5 +1,5 @@
 import { History } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
 	Tabs,
@@ -34,6 +34,10 @@ export function IndexPage() {
 		}
 	}, [requestedTab, clearRequestedTab])
 
+	const handleSwitchToSendTab = useCallback(() => {
+		setActiveTab('send')
+	}, [])
+
 	const transferCard = (
 		<Frame>
 			<Tabs
@@ -56,7 +60,11 @@ export function IndexPage() {
 						value="send"
 						className="data-[state=inactive]:hidden"
 					>
-						<Sender onTransferStateChange={setIsSharing} />
+						<Sender
+							onTransferStateChange={setIsSharing}
+							isReceiving={isReceiving}
+							onSwitchToSendTab={handleSwitchToSendTab}
+						/>
 					</TabsContent>
 					<TabsContent
 						forceMount

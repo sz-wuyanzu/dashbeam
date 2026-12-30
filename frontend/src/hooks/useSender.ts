@@ -583,127 +583,7 @@ export function useSender(): UseSenderReturn {
 		cancelProgressFlush,
 	])
 
-	const handleFilesSelect = async (
-		paths: string[],
-		providedPathType?: 'file' | 'directory'
-	) => {
-		if (!paths.length) {
-			return
-		}
-
-		addSelectedPaths(paths)
-		const nextSelectedCount = useSenderStore.getState().selectedPaths.length
-
-		if (nextSelectedCount > 1) {
-			setPathType(null)
-			return
-		}
-
-		if (providedPathType) {
-			setPathType(providedPathType)
-			return
-		}
-
-		if (pathTypeRef.current) {
-			return
-		}
-
-		try {
-			const type = await invoke<string>('check_path_type', { path: paths[0] })
-			setPathType(type as 'file' | 'directory')
-		} catch (error) {
-			console.error('Failed to check path type:', error)
-			setPathType(null)
-		}
-	}
-
-	const handleFileSelect = async (
-		path: string,
-		providedPathType?: 'file' | 'directory'
-	) => {
-		await handleFilesSelect([path], providedPathType)
-	}
-
-	const clearSelectedPath = () => {
-		setSelectedPaths([])
-		setPathType(null)
-	}
-
-	const removeSelectedPath = (path: string) => {
-		removeSelectedPathFromStore(path)
-		const remaining = useSenderStore.getState().selectedPaths
-
-		if (remaining.length === 0) {
-			setPathType(null)
-			return
-		}
-
-		if (remaining.length === 1) {
-			invoke<string>('check_path_type', { path: remaining[0] })
-				.then((type) => {
-					setPathType(type as 'file' | 'directory')
-				})
-				.catch((error) => {
-					console.error('Failed to check path type:', error)
-					setPathType(null)
-				})
-			return
-		}
-
-		setPathType(null)
-	}
-
-	const startSharing = async (): Promise<string | null> => {
-		const pathsToShare = useSenderStore.getState().selectedPaths
-		if (!pathsToShare.length) {
-			console.warn(
-				'[useSender] startSharing: no selectedPaths, returning early'
-			)
-			return null
-		}
-
-		try {
-			cancelProgressFlush()
-			clearAllTimeouts()
-			setCopySuccess(false)
-			clearAllInviteStatuses()
-			setViewState('IDLE')
-			setTransferMetadata(null)
-			setTransferProgress(null)
-			setActiveConnectionCount(0)
-			transferStartTimeRef.current = null
-			wasManuallyStoppedRef.current = false
-			latestProgressRef.current = null
-
-			setIsLoading(true)
-			const result = await invoke<string>('send_items', {
-				paths: pathsToShare,
-				relay: getRelayConfigArg(),
-				discovery: getDiscoveryConfigArg(),
-				proxy: getProxyConfigArg(),
-			})
-			setTicket(result)
-			setViewState('SHARING')
-			return result
-		} catch (error) {
-			console.error('[useSender] startSharing: failed:', error)
-			showAlert(
-				t('common:errors.sharingFailed'),
-				isWebPreviewError(error)
-					? getWebPreviewErrorMessage(
-							error,
-							t('common:webPreview.transferUnavailable')
-						)
-					: `${t('common:errors.sharingFailedDesc')}: ${error}`,
-				'error'
-			)
-			return null
-		} finally {
-			setIsLoading(false)
-		}
-	}
-
-	const stopSharing = async () => {
+	const stopSharing = useCallback(async () => {
 		// Always disable broadcast mode when stopping
 		setIsBroadcastMode(false)
 		cancelProgressFlush()
@@ -796,10 +676,157 @@ export function useSender(): UseSenderReturn {
 				'error'
 			)
 		}
-	}
+	}, [
+		cancelProgressFlush,
+		clearAllInviteStatuses,
+		clearAllTimeouts,
+		resetForBroadcast,
+		resetToIdle,
+		setActiveConnectionCount,
+		setCopySuccess,
+		setIsBroadcastMode,
+		setPathType,
+		setSelectedPaths,
+		setTicket,
+		setTransferMetadata,
+		setTransferProgress,
+		setViewState,
+		showAlert,
+		t,
+	])
 
-	const resetForNewTransfer = async () => {
+	const resetForNewTransfer = useCallback(async () => {
 		await stopSharing()
+	}, [stopSharing])
+
+	const handleFilesSelect = useCallback(
+		async (paths: string[], providedPathType?: 'file' | 'directory') => {
+			if (!paths.length) {
+				return
+			}
+
+			if (useSenderStore.getState().viewState === 'SUCCESS') {
+				await stopSharing()
+			}
+
+			addSelectedPaths(paths)
+			const nextState = useSenderStore.getState()
+			const nextSelectedCount = nextState.selectedPaths.length
+
+			if (nextSelectedCount > 1) {
+				setPathType(null)
+				return
+			}
+
+			if (providedPathType) {
+				setPathType(providedPathType)
+				return
+			}
+
+			if (nextState.pathType) {
+				return
+			}
+
+			try {
+				const type = await invoke<string>('check_path_type', {
+					path: paths[0],
+				})
+				setPathType(type as 'file' | 'directory')
+			} catch (error) {
+				console.error('Failed to check path type:', error)
+				setPathType(null)
+			}
+		},
+		[addSelectedPaths, setPathType, stopSharing]
+	)
+
+	const handleFileSelect = useCallback(
+		async (path: string, providedPathType?: 'file' | 'directory') => {
+			await handleFilesSelect([path], providedPathType)
+		},
+		[handleFilesSelect]
+	)
+
+	const clearSelectedPath = useCallback(() => {
+		setSelectedPaths([])
+		setPathType(null)
+	}, [setPathType, setSelectedPaths])
+
+	const removeSelectedPath = useCallback(
+		(path: string) => {
+			removeSelectedPathFromStore(path)
+			const remaining = useSenderStore.getState().selectedPaths
+
+			if (remaining.length === 0) {
+				setPathType(null)
+				return
+			}
+
+			if (remaining.length === 1) {
+				invoke<string>('check_path_type', { path: remaining[0] })
+					.then((type) => {
+						setPathType(type as 'file' | 'directory')
+					})
+					.catch((error) => {
+						console.error('Failed to check path type:', error)
+						setPathType(null)
+					})
+				return
+			}
+
+			setPathType(null)
+		},
+		[removeSelectedPathFromStore, setPathType]
+	)
+
+	const startSharing = async (): Promise<string | null> => {
+		const pathsToShare = useSenderStore.getState().selectedPaths
+		if (!pathsToShare.length) {
+			console.warn(
+				'[useSender] startSharing: no selectedPaths, returning early'
+			)
+			return null
+		}
+
+		try {
+			cancelProgressFlush()
+			clearAllTimeouts()
+			setCopySuccess(false)
+			clearAllInviteStatuses()
+			setViewState('IDLE')
+			setTransferMetadata(null)
+			setTransferProgress(null)
+			setActiveConnectionCount(0)
+			transferStartTimeRef.current = null
+			wasManuallyStoppedRef.current = false
+			latestProgressRef.current = null
+
+			setIsLoading(true)
+			const result = await invoke<string>('send_items', {
+				paths: pathsToShare,
+				relay: getRelayConfigArg(),
+				discovery: getDiscoveryConfigArg(),
+				proxy: getProxyConfigArg(),
+			})
+			setTicket(result)
+			setViewState('SHARING')
+			return result
+		} catch (error) {
+			console.error('[useSender] startSharing: failed:', error)
+			showAlert(
+				t('common:errors.sharingFailed'),
+				isWebPreviewError(error)
+					? getWebPreviewErrorMessage(
+							error,
+							t('common:webPreview.transferUnavailable')
+						)
+					: `${t('common:errors.sharingFailedDesc')}: ${error}`,
+				'error'
+			)
+			return null
+		} finally {
+			setIsLoading(false)
+		}
 	}
 
 	const retryTransfer = async () => {

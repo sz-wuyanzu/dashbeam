@@ -2,7 +2,7 @@ import {
 	registerWebDirectory,
 	registerWebFile,
 	webFilePathKey,
-} from './web-file-store'
+} from './web-file-store.js'
 
 export type WebDropResult = {
 	paths: string[]
@@ -88,13 +88,42 @@ function resolvePathType(
 	return undefined
 }
 
+type CapturedDropItem =
+	| { kind: 'entry'; entry: FileSystemEntry }
+	| { kind: 'file'; file: File }
+
 export async function processWebDataTransfer(
 	dataTransfer: DataTransfer
 ): Promise<WebDropResult> {
-	const items = Array.from(dataTransfer.items)
+	// Capture all FileSystemEntry / File handles synchronously before any `await`:
+	// browsers clear `DataTransfer` / `DataTransferItemList` once the drop event
+	// handler yields to the microtask queue.
+	const captured: CapturedDropItem[] = []
+	const items = Array.from(dataTransfer.items ?? [])
 
-	if (items.length === 0) {
-		const paths = registerPlainFiles(Array.from(dataTransfer.files))
+	for (const item of items) {
+		if (item.kind !== 'file') {
+			continue
+		}
+
+		const entry = item.webkitGetAsEntry?.()
+		if (entry) {
+			captured.push({ kind: 'entry', entry })
+			continue
+		}
+
+		const file = item.getAsFile()
+		if (file) {
+			captured.push({ kind: 'file', file })
+		}
+	}
+
+	if (captured.length === 0) {
+		const plainFiles = Array.from(dataTransfer.files ?? [])
+		if (plainFiles.length === 0) {
+			return { paths: [], pathType: undefined }
+		}
+		const paths = registerPlainFiles(plainFiles)
 		return {
 			paths,
 			pathType: paths.length === 1 ? 'file' : undefined,
@@ -105,24 +134,16 @@ export async function processWebDataTransfer(
 	let hasDirectory = false
 	let hasFile = false
 
-	for (const item of items) {
-		if (item.kind !== 'file') {
-			continue
-		}
-
-		const entry = item.webkitGetAsEntry?.()
-		if (!entry) {
-			const file = item.getAsFile()
-			if (!file) {
-				continue
-			}
-			const path = webFilePathKey(file)
-			registerWebFile(path, file)
+	for (const item of captured) {
+		if (item.kind === 'file') {
+			const path = webFilePathKey(item.file)
+			registerWebFile(path, item.file)
 			topLevelPaths.push(path)
 			hasFile = true
 			continue
 		}
 
+		const { entry } = item
 		if (entry.isDirectory) {
 			hasDirectory = true
 			const folderName = entry.name

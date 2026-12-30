@@ -1,5 +1,6 @@
 import { StopCircleIcon } from 'lucide-react'
-import { useEffect } from 'react'
+import { type ReactNode, useEffect } from 'react'
+import { useDragDrop } from '../../hooks/useDragDrop'
 import { useSenderContext } from './SenderProvider'
 import { useTranslation } from '../../i18n/react-i18next-compat'
 import { useSenderStore } from '../../store/sender-store'
@@ -20,9 +21,52 @@ import { SharingActiveCard } from './SharingActiveCard'
 
 interface SenderProps {
 	onTransferStateChange: (isSharing: boolean) => void
+	isReceiving?: boolean
+	onSwitchToSendTab?: () => void
 }
 
-export function Sender({ onTransferStateChange }: SenderProps) {
+function SuccessDropTarget({
+	onFileSelect,
+	onFilesSelect,
+	dropEnabled,
+	onNativeDropBeforeSelect,
+	children,
+}: {
+	onFileSelect: (path: string, pathType?: 'file' | 'directory') => Promise<void>
+	onFilesSelect: (
+		paths: string[],
+		pathType?: 'file' | 'directory'
+	) => Promise<void>
+	dropEnabled: boolean
+	onNativeDropBeforeSelect?: () => void
+	children: ReactNode
+}) {
+	const { isDragActive, dropzoneDragProps } = useDragDrop(
+		onFileSelect,
+		onFilesSelect,
+		{
+			enabled: dropEnabled,
+			onNativeDropBeforeSelect,
+		}
+	)
+
+	return (
+		<div
+			className={`flex-1 flex flex-col rounded-2xl transition-all duration-200 ${
+				isDragActive ? 'ring-2 ring-primary/60 bg-primary/[0.04]' : ''
+			}`}
+			{...dropzoneDragProps}
+		>
+			{children}
+		</div>
+	)
+}
+
+export function Sender({
+	onTransferStateChange,
+	isReceiving = false,
+	onSwitchToSendTab,
+}: SenderProps) {
 	const {
 		viewState,
 		isSharing,
@@ -92,6 +136,8 @@ export function Sender({ onTransferStateChange }: SenderProps) {
 							isLoading={isLoading}
 							onClearSelection={clearSelectedPath}
 							onRemoveSelectedPath={removeSelectedPath}
+							dropEnabled={!isReceiving}
+							onNativeDropBeforeSelect={onSwitchToSendTab}
 						/>
 
 						<ShareActionCard
@@ -106,7 +152,12 @@ export function Sender({ onTransferStateChange }: SenderProps) {
 
 			{/* SUCCESS state: Show transfer success screen (only in non-broadcast mode) */}
 			{viewState === 'SUCCESS' && transferMetadata && !isBroadcastMode && (
-				<div className="flex-1 flex flex-col">
+				<SuccessDropTarget
+					onFileSelect={handleFileSelect}
+					onFilesSelect={handleFilesSelect}
+					dropEnabled={!isReceiving}
+					onNativeDropBeforeSelect={onSwitchToSendTab}
+				>
 					<TransferSuccessScreen
 						metadata={transferMetadata}
 						onDone={resetForNewTransfer}
@@ -116,7 +167,7 @@ export function Sender({ onTransferStateChange }: SenderProps) {
 								: undefined
 						}
 					/>
-				</div>
+				</SuccessDropTarget>
 			)}
 
 			{/* SHARING or TRANSPORTING state: Show active sharing UI */}
