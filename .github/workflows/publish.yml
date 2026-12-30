@@ -92,11 +92,11 @@ jobs:
       matrix:
         include:
           - label: macos-arm64
-            platform: 'macos-latest'
+            platform: 'macos-26-intel'
             arch: aarch64
             rust_target: aarch64-apple-darwin
             args: '--target aarch64-apple-darwin --bundles app,dmg'
-            cache_key: macos-aarch64
+            cache_key: macos-intel-aarch64
           - label: windows-x64
             platform: 'windows-latest'
             arch: x86_64
@@ -160,16 +160,33 @@ jobs:
         shell: bash
         run: |
           set -eux
-          if [ "${{ matrix.platform }}" = "macos-latest" ]; then
-            brew untap aws/tap 2>/dev/null || true
-            brew install llvm
-            echo "CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          if [[ "${{ matrix.platform }}" == macos-* ]]; then
+            LLVM_CLANG=""
+            for candidate in \
+              "$(brew --prefix llvm@20 2>/dev/null || true)/bin/clang" \
+              "$(brew --prefix llvm 2>/dev/null || true)/bin/clang" \
+              /usr/local/opt/llvm@20/bin/clang \
+              /usr/local/opt/llvm/bin/clang \
+              /opt/homebrew/opt/llvm@20/bin/clang \
+              /opt/homebrew/opt/llvm/bin/clang; do
+              if [ -x "$candidate" ]; then
+                LLVM_CLANG="$candidate"
+                break
+              fi
+            done
+            if [ -z "$LLVM_CLANG" ]; then
+              brew untap aws/tap 2>/dev/null || true
+              brew install llvm
+              LLVM_CLANG="$(brew --prefix llvm)/bin/clang"
+            fi
+            echo "Using LLVM clang for wasm32: $LLVM_CLANG"
+            echo "CC_wasm32_unknown_unknown=$LLVM_CLANG" >> "$GITHUB_ENV"
           fi
           rustup target add wasm32-unknown-unknown
           cargo install wasm-bindgen-cli --version 0.2.126 --locked
 
       - name: Ensure macOS targets
-        if: matrix.platform == 'macos-latest'
+        if: startsWith(matrix.platform, 'macos-')
         shell: bash
         run: |
           set -eux
@@ -178,7 +195,7 @@ jobs:
           rustup target list --installed
 
       - name: Import Apple certificate and configure signing (macOS only, optional)
-        if: matrix.platform == 'macos-latest'
+        if: startsWith(matrix.platform, 'macos-')
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}

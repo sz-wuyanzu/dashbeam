@@ -27,13 +27,18 @@ function run(cmd, args, opts = {}) {
 }
 
 function resolveCc(env) {
+	if (env.CC_wasm32_unknown_unknown) {
+		return env.CC_wasm32_unknown_unknown
+	}
 	if (env.CC) {
 		return env.CC
 	}
 	if (process.platform === 'darwin') {
 		for (const candidate of [
 			'/opt/homebrew/opt/llvm/bin/clang',
+			'/opt/homebrew/opt/llvm@20/bin/clang',
 			'/usr/local/opt/llvm/bin/clang',
+			'/usr/local/opt/llvm@20/bin/clang',
 		]) {
 			if (fs.existsSync(candidate)) {
 				return candidate
@@ -74,7 +79,16 @@ function resolveWasmBindgen() {
 const env = { ...process.env }
 const cc = resolveCc(env)
 if (cc) {
-	env.CC = cc
+	env.CC_wasm32_unknown_unknown = cc
+	if (!env.AR_wasm32_unknown_unknown) {
+		const llvmAr = path.join(
+			path.dirname(cc),
+			process.platform === 'win32' ? 'llvm-ar.exe' : 'llvm-ar'
+		)
+		if (fs.existsSync(llvmAr)) {
+			env.AR_wasm32_unknown_unknown = llvmAr
+		}
+	}
 } else if (process.platform === 'darwin') {
 	console.error(
 		'build-wasm-bridge: macOS needs LLVM clang for wasm32 (Apple clang cannot target wasm32-unknown-unknown). Install with: brew install llvm'
